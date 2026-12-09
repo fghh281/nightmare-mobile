@@ -125,7 +125,9 @@ jobs:
       - name: assembleDebug
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
-          ./gradlew --no-daemon --stacktrace assembleDebug
+          # ⚠ bash, not ./gradlew: gradlew is committed 100644 (no exec bit, the same on
+          # a fresh clone and on this runner), so `./gradlew` dies with exit code 126.
+          bash ./gradlew --no-daemon --stacktrace assembleDebug
 
       - name: 失败也留下日志
         if: always()
