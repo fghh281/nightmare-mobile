@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.abrah.nightmare.canvas.asParams
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 
 /**
  * Every harness op, with no UI attached.
@@ -192,6 +194,8 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             // a tab is a download nobody can debug. `--es arg upscaler_anime`.
             "upscalers" -> listUpscalers()
             "upscaler_install" -> installUpscaler(arg)
+            // ⭐ GitHub #189: the model behind a button, the SAME setter Settings calls. `--es arg realistic=upscaler_remacri`.
+            "upscaler_choose" -> chooseUpscaler(arg)
             // ⭐ LivePortrait ([com.abrah.nightmare.portrait.LivePortrait]): fetch this phone's tier; edit a picture file.
             // `--es arg /sdcard/Download/face.jpg@mouth_smile=1,head_yaw=-0.5` (a slider list after `@`).
             "lp_install" -> lpInstall()
@@ -315,8 +319,13 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             "t2i" -> t2i(arg)
             "bench" -> bench()
             "engine_sideload" -> engineSideload(arg)
+            // ⭐ GitHub #104, HexAnima's v69 route ([HexAnima]): `--es arg force_on|force_off|status|sideload[:file.zip]`.
+            // force_on takes the route on a chip HexAnima does not list (the S25 runs its v73+ drain skel).
+            "hexanima" -> hexAnimaOp(arg)
             // ⭐ The GPU route ([DitGpu]) on or off as Settings does it: `--es arg on|off`, then `--es arg taesd_off|taesd_on`.
             "dit_gpu" -> ditGpu(arg)
+            // ⭐ Run on, headless: `run_on <id>:<auto|npu|gpu|cpu>` sets it, `run_on <id>` reads it ([DitRoute]).
+            "run_on" -> runOn(arg)
             // ⭐ Prompt translation, timed (`docs/TRANSLATE.md`). `--es arg "ru|красная шляпа, 8k"`;
             // no arg runs a fixed Russian and Chinese set.
             "translate" -> translateProbe(arg)
@@ -340,13 +349,16 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             }
             "filter_install" -> filterInstall()
             "filter_score" -> filterScore(arg)
-            // ⭐ Settings, Advanced, Duplicate model files, headless: `dup_clean` lists, `dup_clean go` deletes ([SharedParts]).
+            // ⭐ Models / Settings, Free space, headless: `dup_clean` lists, `dup_clean go` replaces the copies with
+            // references ([SharedFiles], by content: size, ends, SHA-256).
             "dup_clean" -> {
-                val dups = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { SharedParts.duplicates(ctx) }
-                dups.forEach { (copy, kept) -> say("  ${copy.absolutePath} (${copy.length() shr 20} MB) = ${kept.absolutePath}") }
+                val t0 = System.currentTimeMillis()
+                val dups = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { SharedFiles.scanInstalled(ctx) }
+                dups.forEach { d -> say("  ${d.copy.absolutePath} (${d.bytes shr 20} MB) = ${d.keep.absolutePath}") }
+                say("dup_clean: scan ${(System.currentTimeMillis() - t0) / 1000} s")
                 if (arg == "go" && RunLock.heldBy == null) {
-                    say("dup_clean: freed ${kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { SharedParts.clean(ctx) } shr 20} MB")
-                } else say("dup_clean: ${dups.size} copies, ${dups.sumOf { it.first.length() } shr 20} MB. `--es arg go` deletes them")
+                    say("dup_clean: freed ${kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { SharedFiles.apply(ModelCatalog.root(ctx), dups) } shr 20} MB")
+                } else say("dup_clean: ${dups.size} copies, ${dups.sumOf { it.bytes } shr 20} MB. `--es arg go` replaces them with references")
             }
             "detail_run" -> detailRun(arg)
             "depth_install" -> depthInstall()
@@ -372,7 +384,9 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             "music_install" -> musicInstall()
             "music_install_xl" -> musicInstallXl()
             "music_install_yue" -> musicInstallYue()
+            "music_install_cover" -> musicInstallCover()
             "music" -> musicSong(arg)
+            "music_import" -> musicImport(arg)
             else -> say("unknown intent op \"$op\"", bad = true)
         }
     }
@@ -484,26 +498,39 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             say("inpaint: nothing in Pictures/${ImageSaver.FOLDER} yet. Run `save_image` first", bad = true)
             return
         }
-        val stitch = arg == "stitch"
-        // ⭐ `--es arg d0.95` overrides the recipe's denoise. Added 2026-09-20:
+        // ⭐ `--es arg` is `;`-separated tokens (one token alone is the old form): `stitch`; `d0.95` the denoise;
+        // `fibo:grey|plain|redraw` how a Fibo inpaint reaches the engine ([SdSampler.FIBO_MASK], GitHub #179);
+        // `dump` writes the engine's input and its patch before the paste ([SdSampler.DUMP_PATCH]); `p:<prompt>`;
+        // `seed:<n>`; `stroke:x1,y1,x2,y2,r` (fractions of the photo; r of its width) in place of the blob.
+        val tokens = arg.orEmpty().split(';').map { it.trim() }.filter { it.isNotEmpty() }
+        fun opt(key: String) = tokens.firstOrNull { it.startsWith("$key:") }?.removePrefix("$key:")
+        val stitch = "stitch" in tokens
+        // ⭐ `d0.95` overrides the recipe's denoise. Added 2026-09-20:
         // the recipe's 0.65 is tuned for SD 1.5, and on Klein a masked redraw
         // binds the base as a clean reference AS WELL AS the init latent, so
         // at 0.65 over four distilled steps the reference wins and the masked
         // area comes back almost unchanged (measured: 1 strongly-changed
         // pixel). This is the knob that says whether that is the cause.
-        val denoiseArg = arg?.removePrefix("d")?.toDoubleOrNull()?.takeIf { arg.startsWith("d") }
+        val denoiseArg = tokens.firstOrNull { it.startsWith("d") && it.drop(1).toDoubleOrNull() != null }?.drop(1)?.toDouble()
+        val stroke = opt("stroke")?.split(',')?.mapNotNull { it.toFloatOrNull() }?.takeIf { it.size == 5 }
         // A small blob up and to the left: small enough that "Only masked" must crop.
         val mask = MaskState(
             ops = listOf(
-                MaskOp.Stroke(MaskStrokeData(listOf(0.30f to 0.35f, 0.38f to 0.40f), 0.04f)),
+                if (stroke != null) MaskOp.Stroke(MaskStrokeData(listOf(stroke[0] to stroke[1], stroke[2] to stroke[3]), stroke[4]))
+                else MaskOp.Stroke(MaskStrokeData(listOf(0.30f to 0.35f, 0.38f to 0.40f), 0.04f)),
             ),
         )
+        val extra = listOfNotNull(
+            opt("fibo")?.let { SdSampler.FIBO_MASK to it },
+            ("dump" in tokens).takeIf { it }?.let { SdSampler.DUMP_PATCH to "true" },
+        ).toMap()
         val w0 = com.abrah.nightmare.canvas.inpaintWorkflow()
         val types = nodeTypes()
         val g = w0.graph.copy(
                 nodes = w0.graph.nodes.map {
                     when (it.type) {
                         "core.image" -> it.copy(params = it.params + ("uri" to uri))
+                        "core.prompt" -> opt("p")?.let { text -> it.copy(params = it.params + ("prompt" to text)) } ?: it
                         // ⚠⚠ The mask, the paste and the framing are all params
                         // on the SAMPLER now (docs/ARCHITECTURE.md §5.7). Left
                         // pointed at `image.mask` this op silently rendered a
@@ -513,8 +540,8 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
                             params = it.params + mapOf(
                                 MaskNode.OPS to mask.encode(),
                                 PasteNode.STITCH to stitch.toString(),
-                                "seed" to "4242",
-                            ) + (denoiseArg?.let { d -> mapOf("denoise" to d.toString()) } ?: emptyMap()) + (
+                                "seed" to (opt("seed") ?: "4242"),
+                            ) + extra + (denoiseArg?.let { d -> mapOf("denoise" to d.toString()) } ?: emptyMap()) + (
                                 // ⚠ Stitching is only a test when the frame is
                                 // SMALLER than the photo — a whole-photo frame
                                 // maps 1:1 and a wrong parent rect would still
@@ -1585,6 +1612,27 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
     }
 
     /**
+     * ⭐ `--es arg <id>[:auto|npu|gpu|cpu]`: a model's Run on pick ([DitRoute]), set if given, then what this phone
+     * makes of it: the pick, the route it takes, and per route the reason it cannot (or ok).
+     */
+    private fun runOn(arg: String?) {
+        val (id, what) = (arg ?: "").split(':', limit = 2).let { it[0].trim() to it.getOrNull(1)?.trim() }
+        val spec = ModelCatalog.byId(id) ?: return say("run_on: --es arg <id>[:auto|npu|gpu|cpu]", bad = true)
+        if (what != null) {
+            val on = RunOn.entries.firstOrNull { it.name.equals(what, ignoreCase = true) } ?: return say("run_on: auto|npu|gpu|cpu", bad = true)
+            DitRoute.set(ctx, spec.id, on)
+            DitEngine.refresh(ctx)
+            BackendProcess.stop()
+        }
+        val caps = DeviceProbe.caps()
+        say(
+            "run_on: ${spec.id} pick=${DitRoute.choice(spec.id)} effective=${DitRoute.effective(spec, caps)} " +
+                "gpu=${DitGpu.runs(spec, caps)} " + RunOn.entries.joinToString(" ") { "${it.name.lowercase()}=${DitRoute.whyNot(spec, it, caps) ?: "ok"}" } +
+                " engine=${DitEngine.URL.substringAfterLast('/')} installed=${DitEngine.isInstalled(ctx)}",
+        )
+    }
+
+    /**
      * ⭐ One timed Text to image render as a person gets it (the demo video's speed table, 2026-10-24): the selected
      * model's own flow, steps, cfg, scheduler, size and negative, with the prompt and seed from `bench/job.txt`
      * (line 1 the tag, line 2 the seed, the rest the prompt; a file, so no shell quoting). Writes `<tag>.png` at full
@@ -1610,6 +1658,36 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             "dit_gpu: pref=${Prefs.ditGpu} taesd=${Prefs.ditTaesd} openCl=${DitGpu.hasOpenCl} wanted=${DitGpu.wanted()} " +
                 "engine=${DitEngine.URL.substringAfterLast('/')} installed=${DitEngine.isInstalled(ctx)} " +
                 "taes=${DitGpu.taesPresent(ctx)} klein build=${klein?.buildFor(DeviceProbe.caps())?.bytes}",
+        )
+    }
+
+    private fun hexAnimaOp(arg: String?) {
+        val a = arg?.trim().orEmpty()
+        when {
+            a == "force_on" || a == "force_off" -> { Prefs.hexAnimaForce = a == "force_on"; BackendProcess.stop() }
+            // ⭐ Anima's decoder on the CPU or the NPU (`dit/112`) on the route, for an A/B: `--es arg vae_cpu|vae_npu`.
+            a == "vae_cpu" || a == "vae_npu" -> { HexAnima.animaVaeOff = a == "vae_cpu"; BackendProcess.stop() }
+            // ⭐ The route switch itself (Settings, Performance), as a failure turns it off: `--es arg switch_on|switch_off`.
+            a == "switch_on" || a == "switch_off" -> { Prefs.setLowRam(ctx, Prefs.KEY_V69_NPU, a == "switch_on"); BackendProcess.stop() }
+            // ⭐ The runners' own logs, which live in the app's private cache: `--es arg log`.
+            a == "log" -> HexAnima.runnerLogs(ctx).forEach { say(it) }
+            a.startsWith("sideload") -> {
+                val f = java.io.File(ctx.getExternalFilesDir(null), a.substringAfter(':', "hexanima-test.zip").ifBlank { "hexanima-test.zip" })
+                val tae = java.io.File(ctx.getExternalFilesDir(null), HexAnima.TAEW21.file)
+                try {
+                    BackendProcess.stop()
+                    if (!f.isFile) return say("hexanima: no ${f.absolutePath}", bad = true)
+                    HexAnima.installFrom(ctx, f.copyTo(java.io.File(HexAnima.dir(ctx).apply { mkdirs() }, "sideload.zip"), overwrite = true))
+                    if (tae.length() == HexAnima.TAEW21.bytes) tae.copyTo(HexAnima.taeFile(ctx), overwrite = true)
+                } catch (e: Exception) {
+                    return say("hexanima sideload FAILED. ${e.message}", bad = true)
+                }
+            }
+        }
+        say(
+            "hexanima: switch=${Prefs.v69Npu} force=${Prefs.hexAnimaForce} chip=${HexAnima.chip(DeviceProbe.caps())} " +
+                "installed=${HexAnima.isInstalled(ctx)} tae=${HexAnima.taeFile(ctx).length()} launched=${BackendProcess.launchedHexAnima} " +
+                "vae=${HexAnima.animaVae(ctx)?.name ?: "none"}${if (HexAnima.animaVaeOff) " (off)" else ""}",
         )
     }
 
@@ -2343,8 +2421,8 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         val spec = ModelCatalog.byId(id ?: "")
         if (spec == null) { say("model_delete needs --es arg <id>", bad = true); return }
         try {
-            ModelInstaller.delete(ctx, spec)
-            say("deleted ${spec.id}")
+            val kept = ModelInstaller.delete(ctx, spec)
+            say("deleted ${spec.id}" + SharedFiles.keptNote(kept))
             // ⚠ The selection moves with it, as the Models screen's delete does ([HarnessViewModel.deleteModel]).
             if (SelectedModel.id == spec.id) {
                 (ModelCatalog.installed(ctx).firstOrNull { it.id != spec.id } ?: ModelCatalog.byId(V1_MODEL))
@@ -2766,12 +2844,8 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             // a `seed` widget and hardcoding one would read the wrong default.
             val seedDefault = nodeTypes()[n.type]?.widgets
                 ?.firstOrNull { it.name == "seed" }?.default
-            val wantsRoll = isSampler(n.type) &&
-                (n.params["seed"] ?: seedDefault).orEmpty().trim().toIntOrNull() == 0
-            if (!wantsRoll) return@map n
-            // ⚠ Never 0, or the next run would read it back as "roll again" if
-            // this value were ever written into a workflow.
-            val seed = pin["seed"]?.toIntOrNull()?.takeIf { it > 0 } ?: (java.util.Random().nextInt(Int.MAX_VALUE - 1) + 1)
+            // ⭐ Samplers and Music ([seedRoll], [ROLLED_SEED_TYPES]).
+            val seed = seedRoll(n.type, n.params["seed"], seedDefault, pin["seed"], java.util.Random()) ?: return@map n
             rolled[n.id] = seed
             n.copy(params = n.params + ("seed" to seed.toString()))
         }
@@ -3542,8 +3616,10 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             say("save_upscaled: nothing in Pictures/${ImageSaver.FOLDER} yet", bad = true)
             return
         }
-        val which = arg?.takeIf { it.isNotBlank() } ?: "upscaler_realistic"
-        say("save_upscaled: $which on $uri")
+        // ⭐ `<upscaler>@<picture path>` upscales that file as it is (no square): a fixed input for an A/B (#189).
+        val which = arg?.substringBefore('@')?.takeIf { it.isNotBlank() } ?: "upscaler_realistic"
+        val given = arg?.substringAfter('@', "")?.takeIf { it.isNotBlank() }
+        say("save_upscaled: $which (runs ${UpscalerChoice.resolve(ctx, which)?.id}) on ${given ?: uri}")
         // ⚠ An upscale-only backend: no checkpoint, because this graph names
         // no context key. Same launch the upscale recipe takes.
         if (!ensureBackend(noModel = true)) {
@@ -3552,7 +3628,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         }
         // ⚠ Squared to 1024 BEFORE the graph, as an SDXL render is — the
         // `image.crop` node that did it in-graph was deleted 2026-09-17.
-        val g = MediaOutputNode.upscaleGraph(square1024(uri), which)
+        val g = MediaOutputNode.upscaleGraph(given ?: square1024(uri), which)
         val r = runWorkflow(
             com.abrah.nightmare.canvas.Workflow(g, emptyMap()),
             onNode = { n ->
@@ -3615,6 +3691,20 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             else ->
                 say("  FAIL expected ${before + 1} files, found $after", bad = true)
         }
+    }
+
+    /** ⭐ `realistic=<id>` / `anime=<id>`: [Prefs.setUpscalerFor], then what each button now runs. */
+    fun chooseUpscaler(arg: String?) {
+        val slot = UpscaleSlot.entries.firstOrNull { it.name.equals(arg?.substringBefore('=')?.trim(), ignoreCase = true) }
+        val id = arg?.substringAfter('=', "")?.trim().orEmpty()
+        UpscalerCatalog.refresh(ctx)
+        if (slot == null || UpscalerCatalog.byId(id)?.let { slot in it.slots } != true) {
+            say("upscaler_choose: want realistic=<id> or anime=<id>, one of " +
+                UpscaleSlot.entries.joinToString("; ") { s -> s.name.lowercase() + ": " + UpscalerChoice.options(s).joinToString { it.id } }, bad = true)
+            return
+        }
+        Prefs.setUpscalerFor(ctx, slot, id)
+        for (s in UpscaleSlot.entries) say("  ${s.name.lowercase()}: chosen ${UpscalerChoice.chosen(s)}, runs ${UpscalerChoice.resolve(ctx, s.id)?.id}")
     }
 
     /** ⭐ What the upscaler catalogue holds and what is on disk. */
@@ -3862,6 +3952,24 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
     }
 
     /** `music_install_yue`: YuE2 3B Q8_0 and its VAE (4.3 GB). */
+    /** `music_install_cover`: YuE2 covers' SheetSage2 and MERT-v2 (1.0 GB, P4). */
+    private suspend fun musicInstallCover() {
+        val m = com.abrah.nightmare.music.MusicModel
+        say("music_install_cover: ${m.COVER_LABEL}, ${m.COVER_FILES.bytes} B")
+        try {
+            var last = -1
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                m.installCover(ctx, onProgress = { p ->
+                    val pc = (p.fraction * 100).toInt()
+                    if (pc / 10 != last / 10) { last = pc; say("  $pc%") }
+                })
+            }
+            say("  ok   ${m.coverOnDisk(ctx)} B")
+        } catch (e: Throwable) {
+            say("  FAIL ${e.javaClass.simpleName}: ${e.message}", bad = true)
+        }
+    }
+
     private suspend fun musicInstallYue() {
         val m = com.abrah.nightmare.music.MusicModel
         say("music_install_yue: ${m.YUE_LABEL}, ${m.YUE_FILES.bytes} B")
@@ -3928,6 +4036,12 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
                             at(7).takeIf { it.isNotEmpty() }?.let { node.PLANNER to it },
                             at(8).takeIf { it.isNotEmpty() }?.let { node.STEPS to it },
                             at(9).takeIf { it.isNotEmpty() }?.let { node.MP3 to it },
+                            at(10).takeIf { it.isNotEmpty() }?.let { com.abrah.nightmare.SdSampler.LORAS to it },
+                            // ⭐ P4: 12 = Cover, a file in the app's external files folder (as a file:// URI); 13 = Score, `\n` for lines.
+                            at(12).takeIf { it.isNotEmpty() }?.let {
+                                node.COVER to android.net.Uri.fromFile(java.io.File(ctx.getExternalFilesDir(null), it)).toString()
+                            },
+                            at(13).takeIf { it.isNotEmpty() }?.let { node.SCORE to it.replace("\\n", "\n") },
                         ))
                         else -> n
                     }
@@ -3938,11 +4052,40 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         val p = wf.graph.nodes.first { it.type == node.name }.params
         say("music: ${p[node.SECONDS]} s, seed ${p["seed"]}, device ${node.deviceOverride ?: "auto"}")
         val t0 = System.currentTimeMillis()
+        // ⭐ The live preview's timeline (P1): when each part of the song became playable, against the run's start.
+        val watch = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+            var last = 0.0
+            var playing = false
+            // ⭐ `listen` (field 11): press Listen at the first playable part, as a person would, and log the player.
+            val listen = at(11) == "listen"
+            // ⚠ The state still holds the previous run's until this run's engine starts ([MusicPreview.begin] empties it).
+            var armed = false
+            com.abrah.nightmare.music.MusicPreview.state.collect { st ->
+                if (!armed) { if (st.seconds == 0.0 && !st.playing) armed = true else return@collect }
+                if (st.seconds > last) {
+                    if (last == 0.0 && listen && !st.playing) com.abrah.nightmare.music.MusicPreview.toggle()
+                    last = st.seconds
+                    say("  preview: ${"%.1f".format(st.seconds)} s playable at ${(System.currentTimeMillis() - t0) / 1000.0} s")
+                }
+                if (st.playing != playing) {
+                    playing = st.playing
+                    say("  preview: player ${if (playing) "started" else "stopped"} at ${(System.currentTimeMillis() - t0) / 1000.0} s")
+                }
+            }
+        }
         val r = try {
             runWorkflow(wf, onNode = { n ->
                 say("  ${n.id.padEnd(8)} ${n.outcome.name.lowercase().padEnd(7)} ${n.ms} ms  ${n.detail}", bad = n.outcome == Outcome.FAILED)
             })
         } finally {
+            // ⭐ With `listen`, the player plays to the end of the song after the render: wait for it (2 min at most).
+            if (at(11) == "listen") {
+                kotlinx.coroutines.withTimeoutOrNull(120_000) {
+                    com.abrah.nightmare.music.MusicPreview.state.first { !it.playing }
+                }
+                kotlinx.coroutines.delay(500)
+            }
+            watch.cancel()
             node.deviceOverride = null
             node.keepWavTo = null
             node.lmDeviceOverride = null
@@ -3952,6 +4095,26 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         say("music: done in ${(System.currentTimeMillis() - t0) / 1000.0} s, ${clip.path} (${java.io.File(clip.path).length() / 1024} KB)")
         com.abrah.nightmare.npu.VideoWriter.publish(ctx, java.io.File(clip.path), "music_${System.currentTimeMillis()}.mp4") { say("  $it") }
         images.get(clip.posterId)?.let { sink.image(it) }
+    }
+
+    /**
+     * `music_import <file>`: a GGUF in the app's external files folder through the Models "+" import's music path
+     * ([com.abrah.nightmare.music.MusicImports]): its kind, its K-quant types if any, then the Model ids the node offers.
+     */
+    private suspend fun musicImport(arg: String?) {
+        val f = java.io.File(ctx.getExternalFilesDir(null), arg.orEmpty().trim())
+        if (!f.isFile) return say("music_import: no ${f.absolutePath}", bad = true)
+        val t0 = System.currentTimeMillis()
+        try {
+            val kind = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.abrah.nightmare.music.MusicImports.import(ctx, f.name, open = { f.inputStream() })
+            }
+            say("music_import: ${f.name} is $kind, ${f.length() shr 20} MB in ${(System.currentTimeMillis() - t0) / 1000.0} s, " +
+                "weight types ${com.abrah.nightmare.GgufHeader.cpuMatmulTypes(f).sorted().joinToString().ifEmpty { "Q8_0/Q4_0/float" }}")
+            say("  Model ids: ${com.abrah.nightmare.music.MusicImports.ids.joinToString()}")
+        } catch (e: Throwable) {
+            say("music_import: FAIL ${e.message}", bad = true)
+        }
     }
 
     /** `describe_install [sentences|tags]` — one of the prompt's describe models, both when blank. */

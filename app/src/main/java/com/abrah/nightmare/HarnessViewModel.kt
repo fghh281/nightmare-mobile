@@ -407,15 +407,17 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
      * clearing its own cache), and reporting the scan would claim bytes that
      * were never freed here.
      */
-    /** ⭐ Settings, Advanced, Duplicate model files ([SharedParts]). ⚠ Refused mid-render: a launch may be reading one. */
-    fun cleanDuplicates() {
+    /** ⭐ Models / Settings, Free space ([SharedFiles], TG-023). ⚠ Refused mid-render: a launch may be reading one. */
+    fun cleanDuplicates(dups: List<SharedFiles.Dup>) {
         if (working || RunLock.heldBy != null) {
             say("not while a render runs", bad = true)
             return
         }
         viewModelScope.launch {
-            val freed = withContext(Dispatchers.IO) { SharedParts.clean(getApplication()) }
-            say("deleted ${freed shr 20} MB of duplicate model files")
+            val freed = withContext(Dispatchers.IO) {
+                runCatching { SharedFiles.apply(ModelCatalog.root(getApplication()), dups) }.getOrElse { e -> say("free space: ${e.message}", bad = true); 0L }
+            }
+            say("freed ${freed shr 20} MB: ${dups.size} second copies now read the copy that stays")
             refreshModels()
         }
     }
@@ -1602,6 +1604,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             id == MUSIC_INSTALL_ID -> musicRow = musicRow?.copy(progress = p)
             id == MUSIC_XL_INSTALL_ID -> musicXlRow = musicXlRow?.copy(progress = p)
             id == MUSIC_YUE_INSTALL_ID -> musicYueRow = musicYueRow?.copy(progress = p)
+            id == MUSIC_COVER_INSTALL_ID -> musicCoverRow = musicCoverRow?.copy(progress = p)
             id.startsWith("mrj_") -> refreshMrj()
             id == DEPTH_INSTALL_ID -> depthRow = depthRow?.copy(progress = p)
             id == DETAILER_INSTALL_ID -> detailerRow = detailerRow?.copy(progress = p)
@@ -1701,6 +1704,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
         id == MUSIC_INSTALL_ID -> musicRow?.label
         id == MUSIC_XL_INSTALL_ID -> musicXlRow?.label
         id == MUSIC_YUE_INSTALL_ID -> musicYueRow?.label
+        id == MUSIC_COVER_INSTALL_ID -> musicCoverRow?.label
         id.startsWith("mrj_") -> mrjRows.firstOrNull { it.entry.id == id }?.entry?.label
         id == DEPTH_INSTALL_ID -> depthRow?.label
         id == DETAILER_INSTALL_ID -> detailerRow?.label
@@ -1803,6 +1807,8 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
         refreshMusic()
         refreshMusicXl()
         refreshMusicYue()
+        refreshMusicCover()
+        refreshMusicImports()
         lap("music")
         refreshDetailer()
         lap("detailer")
@@ -1948,6 +1954,19 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
     fun importModel(uri: android.net.Uri, name: String) {
         if (installing != null) return
         val ctx = getApplication<Application>()
+        // ⭐ A music GGUF (ACE-Step DiT, YuE2) by its own header: the Music tab's, not a picture model (P3).
+        val arch = runCatching {
+            ctx.contentResolver.openInputStream(uri)?.use {
+                com.abrah.nightmare.music.MusicImports.architecture(com.abrah.nightmare.music.MusicImports.head(it, 1 shl 20))
+            }
+        }.getOrNull()
+        if (com.abrah.nightmare.music.MusicImports.kindOf(arch) != null) {
+            val display = runCatching {
+                ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            }.getOrNull() ?: "$name.gguf"
+            return importMusic(uri, display)
+        }
         installing = name
         cancelInstall = false
         modelError = null
@@ -2272,16 +2291,38 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
         UpscalerCatalog.refresh(ctx)
         // ⚠ + the imported ones (`UpscalerCatalog.scanned`), so a custom
         // upscaler gets a row exactly like a catalogue one.
-        upscalerRows = UpscalerCatalog.allSpecs().map { spec ->
-            val here = spec.installed(ctx)
-            com.abrah.nightmare.ui.UpscalerRow(
-                spec = spec,
-                build = spec.buildFor(DeviceProbe.caps()),
-                installed = here,
-                progress = if (spec.id == installing) installProgress else null,
-                onDisk = if (here) spec.bytesOnDisk(ctx) else 0,
-            )
-        }
+        upscalerRows = UpscalerCatalog.allSpecs().map { spec -> upscalerRow(spec) }
+        // ⭐⭐ #189: the pickers show exactly the two buttons, each the model Settings chose for it.
+        upscaleButtonRows = UpscaleSlot.entries.map { slot -> upscalerRow(UpscalerChoice.wanted(slot), slot) }
+        upscalerChoices = UpscaleSlot.entries.associateWith { UpscalerChoice.wanted(it).id }
+    }
+
+    private fun upscalerRow(spec: UpscalerSpec, slot: UpscaleSlot? = null): com.abrah.nightmare.ui.UpscalerRow {
+        val ctx = getApplication<Application>()
+        val here = spec.installed(ctx)
+        return com.abrah.nightmare.ui.UpscalerRow(
+            spec = spec,
+            build = spec.buildFor(DeviceProbe.caps()),
+            installed = here,
+            progress = if (spec.id == installing) installProgress else null,
+            onDisk = if (here) spec.bytesOnDisk(ctx) else 0,
+            slot = slot,
+        )
+    }
+
+    /** ⭐ The upscale pickers' rows (Results, the canvas): one per [UpscaleSlot]. */
+    var upscaleButtonRows by mutableStateOf<List<com.abrah.nightmare.ui.UpscalerRow>>(emptyList())
+        private set
+
+    /** ⭐ Settings' "Realistic upscaler" / "Anime upscaler": the model id behind each button. */
+    var upscalerChoices by mutableStateOf<Map<UpscaleSlot, String>>(emptyMap())
+        private set
+
+    /** ⭐ Settings picked [id] for [slot] ([Prefs.setUpscalerFor]); the pickers follow at once. */
+    fun chooseUpscaler(slot: UpscaleSlot, id: String) {
+        Prefs.setUpscalerFor(getApplication(), slot, id)
+        say("${slot.name.lowercase()} upscaler: $id")
+        refreshUpscalers()
     }
 
     /**
@@ -2478,7 +2519,8 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
         // ⚠⚠ Every way out of here TOASTS: this is started from Results, where
         // the run log is not on screen, and a refusal that only reached the log
         // was a button that did nothing (reported 2026-09-27).
-        val spec = UpscalerCatalog.byId(upscalerId)
+        // ⭐ #189: the model the button runs, so the toast names it.
+        val spec = UpscalerChoice.resolve(getApplication(), upscalerId)
         if (spec == null) {
             toast(text(R.string.upscale_no_upscaler, upscalerId))
             return
@@ -2875,6 +2917,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                 com.abrah.nightmare.NeedsDownload.MUSIC -> "music-tool"
                 com.abrah.nightmare.NeedsDownload.MUSIC_XL -> "music-xl-tool"
                 com.abrah.nightmare.NeedsDownload.MUSIC_YUE -> "music-yue-tool"
+                com.abrah.nightmare.NeedsDownload.MUSIC_COVER -> "music-cover-tool"
                 com.abrah.nightmare.NeedsDownload.FILTER -> "filter-tool"
                 else -> "cn-tool-$key"
             }
@@ -2894,6 +2937,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             com.abrah.nightmare.NeedsDownload.MUSIC -> text(R.string.music_tool_label)
             com.abrah.nightmare.NeedsDownload.MUSIC_XL -> com.abrah.nightmare.music.MusicModel.XL_LABEL
             com.abrah.nightmare.NeedsDownload.MUSIC_YUE -> com.abrah.nightmare.music.MusicModel.YUE_LABEL
+            com.abrah.nightmare.NeedsDownload.MUSIC_COVER -> com.abrah.nightmare.music.MusicModel.COVER_LABEL
             com.abrah.nightmare.NeedsDownload.FILTER -> com.abrah.nightmare.ContentFilter.LABEL
             else -> cnRows[key]?.label ?: key
         },
@@ -2947,8 +2991,8 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                     label(if (on(d.FIX_FACES)) d.FIX_FACES else d.FIX_HANDS) to toolMissing(com.abrah.nightmare.NeedsDownload.DETAILER)
                 (on(SdSampler.HIRES) || on(SdSampler.ENLARGE)) && UpscalerCatalog.installedIds.isEmpty() ->
                     defaultUpscaler()?.let { label(if (on(SdSampler.HIRES)) SdSampler.HIRES else SdSampler.ENLARGE) to MissingModel.Upscale(it) }
-                on(MediaOutputNode.UPSCALE) -> UpscalerCatalog.byId(MediaOutputNode.effectiveParams(n)[MediaOutputNode.UPSCALER].orEmpty())
-                    ?.takeIf { !it.installed(ctx) && it.buildFor(DeviceProbe.caps()) != null }
+                on(MediaOutputNode.UPSCALE) -> UpscalerChoice.missing(ctx, MediaOutputNode.effectiveParams(n)[MediaOutputNode.UPSCALER].orEmpty())
+                    ?.takeIf { it.buildFor(DeviceProbe.caps()) != null }
                     ?.let { label(MediaOutputNode.UPSCALE) to MissingModel.Upscale(it) }
                 (on(SdSampler.TAP_SELECT) || on(com.abrah.nightmare.AddObjects.ENABLE)) &&
                     !com.abrah.nightmare.segment.Segmenter.isInstalled(ctx) ->
@@ -2980,7 +3024,8 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** ⭐ The upscaler Hires fix and Enlarge offer: the first this phone has a build of, as the Output's Upscale offers. */
-    private fun defaultUpscaler(): UpscalerSpec? = UpscalerCatalog.ALL.firstOrNull { it.buildFor(DeviceProbe.caps()) != null }
+    private fun defaultUpscaler(): UpscalerSpec? =
+        UpscaleSlot.entries.map { UpscalerChoice.wanted(it) }.firstOrNull { it.buildFor(DeviceProbe.caps()) != null }
 
     /** ⭐ Bytes the download will cost, for the popup's sentence. */
     fun missingBytes(m: MissingModel): Long = when (m) {
@@ -3004,6 +3049,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             com.abrah.nightmare.NeedsDownload.MUSIC -> com.abrah.nightmare.music.MusicModel.bytes
             com.abrah.nightmare.NeedsDownload.MUSIC_XL -> com.abrah.nightmare.music.MusicModel.xlBytesNeeded(getApplication())
             com.abrah.nightmare.NeedsDownload.MUSIC_YUE -> com.abrah.nightmare.music.MusicModel.YUE_FILES.bytes
+            com.abrah.nightmare.NeedsDownload.MUSIC_COVER -> com.abrah.nightmare.music.MusicModel.COVER_FILES.bytes
             com.abrah.nightmare.NeedsDownload.FILTER -> com.abrah.nightmare.ContentFilter.BYTES
             else -> cnRows[m.key]?.bytes ?: 0L
         }
@@ -3045,6 +3091,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                 com.abrah.nightmare.NeedsDownload.MUSIC -> musicRow?.installed == true
                 com.abrah.nightmare.NeedsDownload.MUSIC_XL -> musicXlRow?.installed == true
                 com.abrah.nightmare.NeedsDownload.MUSIC_YUE -> musicYueRow?.installed == true
+                com.abrah.nightmare.NeedsDownload.MUSIC_COVER -> musicCoverRow?.installed == true
                 com.abrah.nightmare.NeedsDownload.FILTER -> filterRow?.installed == true
                 else -> cnRows[m.key]?.installed == true
             }
@@ -3140,12 +3187,24 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             missingModel = toolMissing(com.abrah.nightmare.NeedsDownload.WHOLE_BODY)
             return false
         }
-        // ⭐ Music's weights, asked for before the run as every tool is.
-        if (graph.nodes.any { it.type == com.abrah.nightmare.music.MusicNode.name } &&
-            !com.abrah.nightmare.music.MusicModel.isInstalled(ctx)
-        ) {
-            missingModel = toolMissing(com.abrah.nightmare.NeedsDownload.MUSIC)
-            return false
+        // ⭐ Music's weights, asked for before the run as every tool is: the chosen model's own ([MusicNode.downloadFor]).
+        val musicNodes = graph.nodes.filter { it.type == com.abrah.nightmare.music.MusicNode.name }
+        if (musicNodes.isNotEmpty()) {
+            val m = com.abrah.nightmare.music.MusicModel
+            val caps = DeviceProbe.caps()
+            val ace = m.isInstalled(ctx)
+            val xl = m.isXlInstalled(ctx)
+            val yue = m.isYueInstalled(ctx)
+            val need = musicNodes.firstNotNullOfOrNull { n ->
+                com.abrah.nightmare.music.MusicNode.downloadFor(
+                    com.abrah.nightmare.music.MusicNode.effectiveParams(n)[com.abrah.nightmare.music.MusicNode.MODEL],
+                    ace, xl, yue, m.xlRuns(caps.arch, caps.known),
+                )
+            }
+            if (need != null) {
+                missingModel = toolMissing(need)
+                return false
+            }
         }
         // ⭐ Smooth motion's IFRNet: asked here, as Pose is, so a clip is never rendered and then left unsmoothed.
         // ⚠ Not on a chip with no build: the run says so and keeps the clip's own rate.
@@ -3216,8 +3275,8 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
         // checkbox that replaced it needs the same weights.
         for (n in graph.nodes.filter { MediaOutputNode.autoUpscales(it) }) {
             val id = MediaOutputNode.effectiveParams(n)[MediaOutputNode.UPSCALER].orEmpty()
-            val spec = UpscalerCatalog.byId(id) ?: continue
-            if (spec.installed(ctx) || spec.buildFor(caps) == null) continue
+            val spec = UpscalerChoice.missing(ctx, id) ?: continue
+            if (spec.buildFor(caps) == null) continue
             missingModel = MissingModel.Upscale(spec)
             return false
         }
@@ -3254,6 +3313,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                 com.abrah.nightmare.NeedsDownload.MUSIC -> installMusic()
                 com.abrah.nightmare.NeedsDownload.MUSIC_XL -> installMusicXl()
                 com.abrah.nightmare.NeedsDownload.MUSIC_YUE -> installMusicYue()
+                com.abrah.nightmare.NeedsDownload.MUSIC_COVER -> installMusicCover()
                 com.abrah.nightmare.NeedsDownload.FILTER -> installFilter()
                 else -> installControlNet(m.key)
             }
@@ -3722,6 +3782,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             installed = ok,
             onDisk = if (ok) m.xlOnDisk(ctx) else 0L,
             progress = if (installing == MUSIC_XL_INSTALL_ID) installProgress else null,
+            supported = DeviceProbe.caps().let { m.xlRuns(it.arch, it.known) },
         )
     }
 
@@ -3946,6 +4007,140 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
         com.abrah.nightmare.music.MusicModel.deleteYue(getApplication())
         say("deleted ${com.abrah.nightmare.music.MusicModel.YUE_LABEL}")
         refreshMusicYue()
+    }
+
+    // ---- Music models imported through "+" ([com.abrah.nightmare.music.MusicImports], P3) ------------------------
+
+    /** ⭐ One imported music GGUF on the Music tab. */
+    data class MusicImportRow(val name: String, val bytes: Long, val kindLabel: String)
+
+    var musicImportRows by mutableStateOf<List<MusicImportRow>>(emptyList())
+        private set
+
+    /** ⚠ Reads each import's header: off the main thread. */
+    fun refreshMusicImports() {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val mi = com.abrah.nightmare.music.MusicImports
+            mi.refresh(ctx)
+            val rows = mi.kinds.toSortedMap().map { (name, kind) ->
+                val f = java.io.File(mi.dir(ctx), name)
+                MusicImportRow(
+                    name, f.length(),
+                    if (kind == com.abrah.nightmare.music.MusicImports.Kind.YUE) com.abrah.nightmare.music.MusicModel.YUE_LABEL
+                    else com.abrah.nightmare.music.MusicModel.LABEL,
+                )
+            }
+            withContext(kotlinx.coroutines.Dispatchers.Main) { musicImportRows = rows }
+        }
+    }
+
+    fun deleteMusicImport(name: String) {
+        com.abrah.nightmare.music.MusicImports.delete(getApplication(), name)
+        say("deleted $name")
+        refreshMusicImports()
+    }
+
+    /** ⭐ A music GGUF picked through "+": its own header routes it here ([importModel]). */
+    private fun importMusic(uri: android.net.Uri, display: String) {
+        val ctx = getApplication<Application>()
+        installing = display
+        cancelInstall = false
+        modelError = null
+        installProgress = ModelInstaller.Progress("importing", 0, 0)
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                val kind = com.abrah.nightmare.music.MusicImports.import(
+                    ctx, display,
+                    open = { ctx.contentResolver.openInputStream(uri) ?: throw java.io.IOException("cannot read the picked file") },
+                    isCancelled = { cancelInstall },
+                )
+                withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    say("imported $display as ${kind.name}")
+                    downloadSucceeded(display)
+                }
+            } catch (e: ModelInstaller.Cancelled) {
+                withContext(kotlinx.coroutines.Dispatchers.Main) { downloadCancelled() }
+            } catch (e: Throwable) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    ErrorReport.record(e)
+                    modelError = text(R.string.models_import_failed, e.message.toString())
+                    downloadFailed(display, modelError!!)
+                }
+            } finally {
+                withContext(kotlinx.coroutines.Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
+                    installing = null
+                    installProgress = null
+                    refreshModels()
+                }
+            }
+        }
+    }
+
+    // ---- YuE2 covers ([com.abrah.nightmare.music.MusicModel.COVER_FILES], P4), its own card ----------------------
+
+    var musicCoverRow by mutableStateOf<com.abrah.nightmare.ui.ToolRow?>(null)
+        private set
+
+    private val MUSIC_COVER_INSTALL_ID = "music-cover-tool"
+
+    fun refreshMusicCover() {
+        if (!com.abrah.nightmare.music.MusicEngine.inThisBuild) { musicCoverRow = null; return }
+        val ctx = getApplication<Application>()
+        val m = com.abrah.nightmare.music.MusicModel
+        val ok = m.isCoverInstalled(ctx)
+        musicCoverRow = com.abrah.nightmare.ui.ToolRow(
+            label = m.COVER_LABEL,
+            bytes = m.COVER_FILES.bytes,
+            installed = ok,
+            onDisk = if (ok) m.coverOnDisk(ctx) else 0L,
+            progress = if (installing == MUSIC_COVER_INSTALL_ID) installProgress else null,
+        )
+    }
+
+    fun installMusicCover() {
+        if (installing != null) return
+        val ctx = getApplication<Application>()
+        val m = com.abrah.nightmare.music.MusicModel
+        installing = MUSIC_COVER_INSTALL_ID
+        cancelInstall = false
+        modelError = null
+        installProgress = ModelInstaller.Progress("starting", 0, m.COVER_FILES.bytes)
+        refreshMusicCover()
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                m.installCover(ctx, onProgress = { p -> viewModelScope.launch { tickProgress(p) } }, isCancelled = { cancelInstall })
+                viewModelScope.launch {
+                    say("installed ${m.COVER_LABEL}")
+                    downloadSucceeded(m.COVER_LABEL)
+                }
+            } catch (e: ModelInstaller.Cancelled) {
+                viewModelScope.launch {
+                    downloadCancelled()
+                    say("download cancelled", bad = true)
+                }
+            } catch (e: Exception) {
+                viewModelScope.launch {
+                    ErrorReport.record(e)
+                    modelError = e.message ?: e.javaClass.simpleName
+                    downloadFailed(m.COVER_LABEL, modelError!!)
+                    say("install failed. $modelError", bad = true)
+                }
+            } finally {
+                viewModelScope.launch {
+                    installing = null
+                    installProgress = null
+                    refreshMusicCover()
+                }
+            }
+        }
+    }
+
+    fun deleteMusicCover() {
+        com.abrah.nightmare.music.MusicModel.deleteCover(getApplication())
+        say("deleted ${com.abrah.nightmare.music.MusicModel.COVER_LABEL}")
+        refreshMusicCover()
     }
 
     fun deleteMusicXl() {
@@ -5458,6 +5653,20 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * ⭐ Run on for one DiT model ([DitRoute], the user 2026-12-13). ⚠ A backend up for it was launched on the old route:
+     * let go (not mid-render), so the next Run launches on the new one. The engine follows ([DitEngine.refresh]): one
+     * model on the GPU fetches the GPU engine, which still runs the NPU.
+     */
+    fun setRunOn(spec: ModelSpec, on: RunOn) {
+        val ctx = getApplication<Application>()
+        DitRoute.set(ctx, spec.id, on)
+        DitEngine.refresh(ctx)
+        if (BackendProcess.launchedKey?.model == spec.id && !working && RunLock.heldBy == null) stopBackend()
+        say("${spec.label}: run on ${on.name.lowercase()}")
+        refreshModels()
+    }
+
     /** ⭐ An imported model's shown name ([CustomModels.Config.writeLabel]), in its own folder ([toggleMossSpeed]'s ⚠). */
     fun renameModel(spec: ModelSpec, name: String) {
         val dir = spec.dir(getApplication())
@@ -5492,7 +5701,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { ModelInstaller.delete(ctx, spec) }
             }
             gone.fold(
-                onSuccess = { afterDelete(ctx, spec) },
+                onSuccess = { kept -> afterDelete(ctx, spec, kept) },
                 onFailure = { e ->
                     modelError = e.message
                     say("could not delete. ${e.message}", bad = true)
@@ -5502,9 +5711,9 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun afterDelete(ctx: Application, spec: ModelSpec) {
+    private fun afterDelete(ctx: Application, spec: ModelSpec, kept: List<SharedFiles.Kept> = emptyList()) {
         try {
-            say("deleted ${spec.label}")
+            say("deleted ${spec.label}" + SharedFiles.keptNote(kept))
             // ⚠⚠ The SELECTION has to move with it. `SelectedModel` names a
             // catalogue entry, which still resolves after the files are gone --
             // so deleting the selected model left it selected, every new node
@@ -7511,6 +7720,8 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
         if (params["scheduler"] !in ModelCatalog.schedulersFor(spec.family)) {
             params["scheduler"] = spec.scheduler
         }
+        // ⭐ A Fill model fills the hole whole ([ModelSpec.fill], GitHub #183): its inpaint at 1.0.
+        if (spec.fill && (nodeTypes[newType] as? SdSampler)?.inpaint == true) params["denoise"] = "1.0"
         // ⭐⭐ The whole photo in view for the NEW shape (the user's call,
         // 2026-09-17) — fitted and padded on inpaint, filling the frame on
         // image-to-image ([com.abrah.nightmare.canvas.wholePhotoFraming]).
@@ -8740,6 +8951,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                     seed = str("seed"), model = str("model"), prompt = str("prompt"),
                     batchLabel = j.optString("batchLabel"), times = times,
                     savedAt = j.optLong("savedAt").takeIf { it > 0 },
+                    version = str("version"),
                 )
                 bmp.recycle()
                 ok++
@@ -8766,6 +8978,8 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
         times: Map<String, Long>,
         savedAt: Long,
         batchLabel: String,
+        /** ⭐ The version that MADE the picture (GitHub #180), not the one saving it. */
+        version: String,
         rolled: (String) -> String?,
     ): PngInfo.Info? {
         if (!Prefs.pngInfo) return null
@@ -8818,11 +9032,11 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             fields += "Chip" to "${caps.soc} HTP v${caps.arch}"
             fields += "Date" to java.time.Instant.ofEpochMilli(savedAt).atZone(java.time.ZoneId.systemDefault())
                 .toLocalDateTime().withNano(0).toString()
-            fields += "Version" to "Nightmare ${BuildConfig.VERSION_NAME}"
+            fields += "Version" to "Nightmare $version"
             val json = org.json.JSONObject()
                 .put("app", "Nightmare")
                 .put("format", 1)
-                .put("version", BuildConfig.VERSION_NAME)
+                .put("version", version)
                 .put("savedAt", savedAt)
                 .put("seed", seed ?: org.json.JSONObject.NULL)
                 .put("model", model ?: org.json.JSONObject.NULL)
@@ -8841,7 +9055,8 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
         if (!Prefs.pngInfo && !always) return null
         val r = kept.firstOrNull { it.id == id } ?: return null
         val loaded = results.flow(id) ?: return null
-        return pngInfoOf(loaded.workflow, loaded.view, null, r.width, r.height, r.times, r.savedAt, r.batchLabel) { r.seed }
+        return pngInfoOf(loaded.workflow, loaded.view, null, r.width, r.height, r.times, r.savedAt, r.batchLabel,
+            r.version ?: BuildConfig.VERSION_NAME) { r.seed }
     }
 
     /** ⭐ [pngInfoOf] for a picture on the canvas, described from the node that shows it. Main thread. */
@@ -8853,7 +9068,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
         val bmp = ops.images.get(imageId)
         val times = buildMap { nodeMs.forEach { (k, v) -> put(k, v) }; lastRunMs?.let { put(TOTAL_MS_KEY, it) } }
         return pngInfoOf(canvas.workflow, canvas.savedView, nodeId, bmp?.width ?: 0, bmp?.height ?: 0, times,
-            System.currentTimeMillis(), "") { id -> com.abrah.nightmare.canvas.seedFor(g, id) { n -> canvasStatus[n]?.detail } }
+            System.currentTimeMillis(), "", BuildConfig.VERSION_NAME) { id -> com.abrah.nightmare.canvas.seedFor(g, id) { n -> canvasStatus[n]?.detail } }
     }
 
     /** ⭐ The model a sampler runs: its `model` knob, or for a video node the node type itself (Saved #7288). */
@@ -8862,10 +9077,12 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
         // ⚠ Music's `model` knob is turbo / xl / yue2, not a catalogue id: name the model, not the knob value.
         if (n.type == com.abrah.nightmare.music.MusicNode.name) {
             val m = com.abrah.nightmare.music.MusicModel
-            return when (applyDefaults(type?.widgets.orEmpty(), n)[com.abrah.nightmare.music.MusicNode.MODEL]) {
+            val id = applyDefaults(type?.widgets.orEmpty(), n)[com.abrah.nightmare.music.MusicNode.MODEL]
+            return when (id) {
                 com.abrah.nightmare.music.MusicNode.XL -> m.XL_LABEL
                 com.abrah.nightmare.music.MusicNode.YUE -> m.YUE_LABEL
-                else -> m.LABEL
+                null, com.abrah.nightmare.music.MusicNode.TURBO -> m.LABEL
+                else -> com.abrah.nightmare.music.MusicNode.modelLabel(id)
             }
         }
         applyDefaults(type?.widgets.orEmpty(), n)["model"]?.takeIf { it.isNotBlank() }?.let { return ModelCatalog.byId(it)?.label ?: it }
@@ -10593,11 +10810,21 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun learnFromFailure(raw: String): String {
         val error = humanized(raw)
+        // ⭐ GitHub #154 on 1.6.369: the first render after a Cancel or a crash failed to map. Not this phone's ceiling:
+        // the engine starts again clean, and "Run again" in the error repeats the Run once by itself.
+        if (BackendProcess.takeCleanRestart()) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { BackendProcess.stop() }
+            backend = BackendState.DOWN
+            say("the NPU was still busy after the last run was stopped: the engine was restarted, nothing learned", bad = true)
+            return error
+        }
         // ⭐ GitHub #104: the 8 Gen 1 trial's NPU process died or refused a batch, said by engine `dit/105` at once (it
         // used to wait for ever until Cancel, which ended the trial). It ends here the same way, and "Run again"
         // starts the Run once more on the GPU or CPU by itself.
-        if (Prefs.v69Npu && BackendProcess.belowDitNpu(DeviceProbe.caps()) &&
-            BackendProcess.npuProcessFailed(BackendProcess.newestLaunch())
+        // ⭐ Since 1.6.370 the switch is the HexAnima route ([HexAnima]): its runner's failure ends it the same way.
+        if (Prefs.v69Npu && BackendProcess.launchedHexAnima && BackendProcess.newestLaunch().let {
+                BackendProcess.npuProcessFailed(it) || BackendProcess.hexAnimaFailed(it)
+            }
         ) {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { BackendProcess.stop() }
             backend = BackendState.DOWN
@@ -10965,7 +11192,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                         BackendProcess.stop()
                         // ⭐ GitHub #104: the v69 NPU trial hung (an 8 Gen 1 in its first encoder segment), so it ends
                         // here and the next Run is the GPU or CPU route, said in the run log, not left for Settings.
-                        if (Prefs.v69Npu && BackendProcess.belowDitNpu(DeviceProbe.caps())) {
+                        if (Prefs.v69Npu && BackendProcess.launchedHexAnima) {
                             Prefs.setLowRam(getApplication(), Prefs.KEY_V69_NPU, false)
                             // ⚠ GitHub #104 retest: the switch WAS off, but Settings draws [lowRam], which only
                             // [chooseLowRam] refreshed, so it still showed on ("switch not turn off itself").

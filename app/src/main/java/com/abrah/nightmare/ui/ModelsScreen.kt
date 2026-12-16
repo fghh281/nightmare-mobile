@@ -72,6 +72,8 @@ data class ToolRow(
     val installed: Boolean,
     val onDisk: Long = 0,
     val progress: ModelInstaller.Progress? = null,
+    /** ⭐ False on a chip it cannot run on (Music XL below v79, GitHub #185): the card says so and offers no download. */
+    val supported: Boolean = true,
 )
 
 /**
@@ -94,6 +96,8 @@ data class UpscalerRow(
     val installed: Boolean,
     val progress: ModelInstaller.Progress? = null,
     val onDisk: Long = 0,
+    /** ⭐ Set on an upscale picker's row: the button it is ([com.abrah.nightmare.UpscaleSlot]), [spec] the model behind it. */
+    val slot: com.abrah.nightmare.UpscaleSlot? = null,
 )
 
 /**
@@ -192,6 +196,10 @@ fun ModelsScreen(
     onSelect: (ModelSpec) -> Unit,
     /** ⭐ An imported model's new shown name ([com.abrah.nightmare.HarnessViewModel.renameModel]). */
     onRename: (ModelSpec, String) -> Unit = { _, _ -> },
+    /** ⭐ Run on for one DiT model ([RunOnDialog], [com.abrah.nightmare.DitRoute]). */
+    onRunOn: (ModelSpec, com.abrah.nightmare.RunOn) -> Unit = { _, _ -> },
+    /** ⭐ Free space ([FreeSpaceSection], TG-023): replaces second copies with references. Null hides the section. */
+    onFreeSpace: ((List<com.abrah.nightmare.SharedFiles.Dup>) -> Unit)? = null,
     /** ⭐ ⋮ "Test the NPU" ([com.abrah.nightmare.HarnessViewModel.diagnoseBlank]), on a [ModelRow.noHmx] row. */
     onTestNpu: (ModelSpec) -> Unit = {},
     /** ⭐ ⋮ "8-step speed-up" on a MOSS import ([com.abrah.nightmare.HarnessViewModel.toggleMossSpeed]). */
@@ -288,6 +296,13 @@ fun ModelsScreen(
     musicYue: ToolRow? = null,
     onInstallMusicYue: () -> Unit = {},
     onDeleteMusicYue: () -> Unit = {},
+    /** ⭐ YuE2 covers' transcriber and audio encoder ([com.abrah.nightmare.music.MusicModel.COVER_FILES], P4). */
+    musicCover: ToolRow? = null,
+    onInstallMusicCover: () -> Unit = {},
+    onDeleteMusicCover: () -> Unit = {},
+    /** ⭐ Music models the user imported through "+" ([com.abrah.nightmare.music.MusicImports], P3). */
+    musicImports: List<com.abrah.nightmare.HarnessViewModel.MusicImportRow> = emptyList(),
+    onDeleteMusicImport: (String) -> Unit = {},
     /** ⭐ Use on ACE-Step: opens the Music flow ([com.abrah.nightmare.HarnessViewModel.askUseMusic]). */
     onUseMusic: () -> Unit = {},
     /** ⭐ Mr.J's models ([com.abrah.nightmare.MrjCatalog]): their own tab, read live from his Hugging Face. */
@@ -390,6 +405,8 @@ fun ModelsScreen(
 
 
     var deleting by remember { mutableStateOf<ModelSpec?>(null) }
+    // ⭐ The model whose Run on dialog is open ([RunOnDialog]).
+    var runOnFor by remember { mutableStateOf<ModelSpec?>(null) }
     var renaming by remember { mutableStateOf<ModelSpec?>(null) }
     // ⚠ The same pattern for the other catalogue: ONE owner of the confirm, so
     // there is exactly one place that can delete an upscaler. It shipped
@@ -409,6 +426,8 @@ fun ModelsScreen(
     var deletingMusic by remember { mutableStateOf(false) }
     var deletingMusicXl by remember { mutableStateOf(false) }
     var deletingMusicYue by remember { mutableStateOf(false) }
+    var deletingMusicCover by remember { mutableStateOf(false) }
+    var deletingMusicImport by remember { mutableStateOf<com.abrah.nightmare.HarnessViewModel.MusicImportRow?>(null) }
     val musicWords = "music song audio ace step lyrics sing"
     var deletingDetailer by remember { mutableStateOf(false) }
     var deletingFilter by remember { mutableStateOf(false) }
@@ -667,9 +686,10 @@ fun ModelsScreen(
                                 busy = busy,
                                 progress = musicXl.progress,
                                 onCancel = onCancel,
-                                onInstall = onInstallMusicXl,
+                                onInstall = onInstallMusicXl.takeIf { musicXl.supported || musicXl.installed },
                                 onDelete = { deletingMusicXl = true },
                                 onUse = onUseMusic,
+                                unsupportedNote = if (!musicXl.installed && !musicXl.supported) stringResource(R.string.cannot_run_it) else null,
                             )
                         }
                     }
@@ -685,6 +705,39 @@ fun ModelsScreen(
                                 onCancel = onCancel,
                                 onInstall = onInstallMusicYue,
                                 onDelete = { deletingMusicYue = true },
+                                onUse = onUseMusic,
+                            )
+                        }
+                    }
+                    if (musicCover != null) {
+                        item {
+                            AddonCard(
+                                title = musicCover.label,
+                                detail = stringResource(R.string.music_cover_about),
+                                installed = musicCover.installed,
+                                sizeBytes = if (musicCover.installed) musicCover.onDisk else musicCover.bytes,
+                                busy = busy,
+                                progress = musicCover.progress,
+                                onCancel = onCancel,
+                                onInstall = onInstallMusicCover,
+                                onDelete = { deletingMusicCover = true },
+                                onUse = onUseMusic,
+                            )
+                        }
+                    }
+                    // ⭐ Imported music GGUFs (P3): each its own card, as an imported checkpoint is; Use opens the Music flow.
+                    for (row in musicImports) {
+                        item(key = "music_import_" + row.name) {
+                            AddonCard(
+                                title = row.name.removeSuffix(".gguf"),
+                                detail = stringResource(R.string.music_import_about, row.kindLabel),
+                                installed = true,
+                                sizeBytes = row.bytes,
+                                busy = busy,
+                                progress = null,
+                                onCancel = onCancel,
+                                onInstall = null,
+                                onDelete = { deletingMusicImport = row },
                                 onUse = onUseMusic,
                             )
                         }
@@ -913,7 +966,7 @@ fun ModelsScreen(
                         }
                     }
                     val card: @Composable (ModelRow) -> Unit = { row ->
-                        ModelCardV2(row, busy, onInstall, onCancel, { deleting = it }, onSelect, onRename = { renaming = it }, onTestNpu = onTestNpu, onToggleSpeed = onToggleSpeed)
+                        ModelCardV2(row, busy, onInstall, onCancel, { deleting = it }, onSelect, onRename = { renaming = it }, onTestNpu = onTestNpu, onToggleSpeed = onToggleSpeed, onRunOn = { runOnFor = it })
                     }
                     // ⭐ All lists the video models too, inside the same three sections as the checkpoints (the user,
                     // 2026-10-24: "video models should show in All"): an installed Wan sits with the installed models,
@@ -953,6 +1006,10 @@ fun ModelsScreen(
                         item { SectionHeader(stringResource(R.string.mb_section_installed, nIn)) }
                         items(sec.installed, key = { "i_" + it.spec.id }) { card(it) }
                         videoPart(neoIn, wansIn)
+                        // ⭐ Models, Free space (TG-023): under what is installed, on the All list only.
+                        if (allVideo && onFreeSpace != null) item(key = "free_space") {
+                            FreeSpaceSection(busy = busy, onFree = onFreeSpace, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
+                        }
                     }
                     if (nOut > 0) {
                         item { SectionHeader(stringResource(R.string.mb_section_available, nOut)) }
@@ -1137,6 +1194,24 @@ fun ModelsScreen(
         )
     }
 
+    deletingMusicImport?.let { row ->
+        ConfirmDelete(
+            title = stringResource(R.string.models_delete_title, row.name.removeSuffix(".gguf")),
+            body = stringResource(R.string.music_import_delete_body, mb(row.bytes)),
+            onConfirm = { onDeleteMusicImport(row.name) },
+            onDismiss = { deletingMusicImport = null },
+        )
+    }
+
+    if (deletingMusicCover && musicCover != null) {
+        ConfirmDelete(
+            title = stringResource(R.string.models_delete_title, musicCover.label),
+            body = stringResource(R.string.models_delete_music_body, mb(musicCover.onDisk), mb(musicCover.bytes)),
+            onConfirm = onDeleteMusicCover,
+            onDismiss = { deletingMusicCover = false },
+        )
+    }
+
     if (deletingMusicYue && musicYue != null) {
         ConfirmDelete(
             title = stringResource(R.string.models_delete_title, musicYue.label),
@@ -1202,8 +1277,21 @@ fun ModelsScreen(
             onConfirm = { name -> onRename(spec, name); renaming = null },
         )
     }
+    runOnFor?.let { spec -> RunOnDialog(spec, onPick = { onRunOn(spec, it) }, onDismiss = { runOnFor = null }) }
     deleting?.let { spec ->
         val row = rows.firstOrNull { it.spec.id == spec.id } ?: wans.firstOrNull { it.spec.id == spec.id }
+        // ⭐ TG-023: files another model reads by reference stay (they move to it); said before the Delete.
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        val kept by androidx.compose.runtime.produceState(emptyList<com.abrah.nightmare.SharedFiles.Kept>(), spec.id) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { com.abrah.nightmare.SharedFiles.wouldKeep(com.abrah.nightmare.ModelCatalog.root(ctx), spec.dir(ctx)) }.getOrDefault(emptyList())
+            }
+        }
+        val keptLine = if (kept.isEmpty()) "" else "\n\n" + stringResource(
+            R.string.models_delete_kept,
+            String.format(java.util.Locale.ROOT, "%.1f GB", kept.sumOf { it.bytes } / 1e9),
+            kept.flatMap { it.by }.distinct().joinToString { id -> com.abrah.nightmare.ModelCatalog.byId(id)?.label ?: id },
+        )
         ConfirmDelete(
             title = stringResource(R.string.models_delete_title, spec.label),
             body = run {
@@ -1217,7 +1305,7 @@ fun ModelsScreen(
                         else -> R.string.models_delete_downloaded_body
                     },
                     mb(row?.onDisk ?: 0L), mb(bytes ?: 0L),
-                )
+                ) + keptLine
             },
             onConfirm = { onDelete(spec) },
             onDismiss = { deleting = null },

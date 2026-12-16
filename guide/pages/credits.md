@@ -22,6 +22,7 @@ the README's [What we built](https://github.com/AbrahamPaulJ/nightmare-mobile#wh
 | [QuickJS](https://bellard.org/quickjs/) | Fabrice Bellard, Charlie Gordon | MIT | plugin nodes |
 | [Foxlet](https://github.com/yinvoke/foxlet-translate) (Bergamot, Marian) | yinvoke; Mozilla; Marian authors | MIT; MPL-2.0; MIT | prompt translation |
 | [Inter](https://github.com/rsms/inter) | Rasmus Andersson | SIL OFL 1.1 | the typeface |
+| [HexAnima](https://github.com/ayanoby/hexanima) | ayanoby; Anima LoRA folding by GrimmDev-Glitch | MIT | on a Snapdragon 8 Gen 1 / 8+ Gen 1 only: its v69 Hexagon kernels and runners for Anima and MOSS-Image, Anima's NPU decoder (its static TAEHV graph, built as a QNN context), the on-phone Anima converter and MOSS LoRA folding, built from source at commit 12b51a7 (`backend-patches/hexanima/`) and downloaded by those phones |
 | [Fancy AI](https://github.com/Mr-J-369/Fancy-Ai) | Mr.J | Apache 2.0 | its OpenCL patches for older drivers and Mali GPUs (the DiT engine's GPU route, `backend-patches/dit/067`) and its Real-ESRGAN x2 / x1 support for imported upscalers (`dit/087`) |
 
 ## Image and video models
@@ -33,6 +34,7 @@ the README's [What we built](https://github.com/AbrahamPaulJ/nightmare-mobile#wh
 | [Z-Image Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) | Tongyi-MAI | Apache 2.0 | fp8 weights by [Kijai](https://huggingface.co/Kijai/Z-Image_comfy_fp8_scaled); [leejet's GGUF](https://huggingface.co/leejet/Z-Image-Turbo-GGUF) on 8 Gen 3 |
 | [NitroFusion 2](https://huggingface.co/ChenDY/NitroFusion2) | ChenDY | Apache 2.0 | a 1-2 step model built on Z-Image Turbo |
 | [FLUX.1 dev](https://huggingface.co/black-forest-labs/FLUX.1-dev) | Black Forest Labs | FLUX.1 [dev] Non-Commercial | [city96's GGUFs](https://huggingface.co/city96/FLUX.1-dev-gguf) and T5; about 6 min at 1024x1024 on an 8 Elite |
+| [FLUX.1 Fill dev](https://huggingface.co/black-forest-labs/FLUX.1-Fill-dev) | Black Forest Labs | FLUX.1 [dev] Non-Commercial | [YarvixPA's GGUF](https://huggingface.co/YarvixPA/FLUX.1-Fill-dev-GGUF); the inpainting model, sharing FLUX.1 dev's T5, CLIP-L and VAE |
 | [MOSS-Image SFT 4 steps](https://huggingface.co/akhaliq/MOSS-Image-SFT-4-steps) | akhaliq | Apache 2.0 | the 4-step speed-up LoRA, applied at run time |
 | [Qwen Image 2.1](https://huggingface.co/Qwen/Qwen-Image-2.1) and [2.1 Turbo](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo) | Qwen team | Qwen Research License | [leejet's GGUF](https://huggingface.co/leejet/Qwen-Image-2.1-GGUF) / [unsloth's FP8](https://huggingface.co/unsloth/Qwen-Image-2.1-FP8); Turbo: [molbal's GGUF](https://huggingface.co/molbal/Qwen-Image-2.1-Turbo-GGUF); VAE by [Comfy-Org](https://huggingface.co/Comfy-Org/Qwen-Image-2.1); [Qwen3-VL-8B](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct) encoder (Apache 2.0, [bartowski](https://huggingface.co/bartowski/Qwen_Qwen3-VL-8B-Instruct-GGUF)) |
 | [Krea 2 Turbo](https://huggingface.co/krea/Krea-2-Turbo) | Krea | [Krea 2 Community License](https://krea.ai/krea-2-licensing) | [gguf-org MXFP4 GGUF](https://huggingface.co/gguf-org/krea-2-gguf); [Qwen3-VL-4B](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct) encoder (Apache 2.0, [bartowski](https://huggingface.co/bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF)); [Wan 2.1 VAE](https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged) (Apache 2.0) |
@@ -55,6 +57,7 @@ the README's [What we built](https://github.com/AbrahamPaulJ/nightmare-mobile#wh
 | [Anima 2.9B (preview)](https://huggingface.co/Gazingstars123/Anima-2.9B) | Gazingstars123, a depth expansion of CircleStone Labs' Anima | [CircleStone Labs Non-Commercial License](https://huggingface.co/circlestone-labs/Anima/blob/main/LICENSE.md) (derivative model) | downloaded as published and converted to Q8_0 on the phone; Anima Turbo's encoder and VAE |
 | [Anima 2.9B Turbo LoRA](https://civitai.com/models/2857451/anima-29b-turbo-lora-remapped) | Karely_ai | CivitAI permissions: re-hosting, derivatives and commercial use allowed, no credit required | re-hosted unchanged at [AbrahamPJ/nightmare-anima-turbo-lora](https://huggingface.co/AbrahamPJ/nightmare-anima-turbo-lora); on every Anima 2.9B render |
 | SD 1.5, SDXL, Anima catalogue and upscalers | their authors, converted by xororz | each model's licence | via local-dream |
+| [4x-Remacri](https://openmodeldb.info/models/4x-Remacri), [4x-UltraSharp](https://openmodeldb.info/models/4x-UltraSharp) | foolhardy; Kim2091 | [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) | re-hosted unchanged at [AbrahamPJ/nightmare-upscalers](https://huggingface.co/AbrahamPJ/nightmare-upscalers) (SHA-256 as OpenModelDB publishes them); the Remacri 4x and UltraSharp 4x upscalers |
 | [Mr.J's phone builds](https://huggingface.co/Mr-J-369) | each base model's authors; converted for phone NPUs by Mr.J, the author of [Fancy AI](https://github.com/Mr-J-369/Fancy-Ai) | each model's licence (on its page) | the **Mr.J** tab in Models: DiT checkpoints as Q4_0 GGUF, SD 1.5 and SDXL QNN builds per chip, upscalers; downloaded from his Hugging Face at the user's request |
 | AbsoluteReality v1.8.1 / Inpaint, CuteYukiMix, Anything V5 | Lykon, kemiaomiao, Yuno779 | CreativeML OpenRAIL-M | SD 1.5 Swap defaults, [our conversions](https://huggingface.co/AbrahamPJ/nightmare-sd15-swap-models) |
 | Illustrious XL v1.0, Juggernaut XL Ragnarok | OnomaAI Research, RunDiffusion | OpenRAIL++-M; OpenRAIL-M + RunDiffusion's terms | SDXL Swap defaults, [our conversions](https://huggingface.co/AbrahamPJ/nightmare-sdxl-swap-models) |
@@ -66,6 +69,7 @@ the README's [What we built](https://github.com/AbrahamPaulJ/nightmare-mobile#wh
 |---|---|---|---|
 | [ACE-Step 1.5](https://github.com/ace-step/ACE-Step-1.5) turbo and XL turbo | ACE Studio, StepFun | MIT | [Serveurperso's GGUFs](https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF); run by [acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp) (MIT) on ggml's Hexagon backend; [Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) text encoder (Apache 2.0) |
 | [YuE2 3B](https://huggingface.co/m-a-p/YuE2-3B) | M-A-P | weights CC BY-NC 4.0 | [Serveurperso's GGUFs](https://huggingface.co/Serveurperso/YuE2-GGUF); run by [yue2.cpp](https://github.com/ServeurpersoCom/yue2.cpp) (MIT) |
+| [SheetSage2](https://huggingface.co/m-a-p/SheetSage2) and [MERT-v2-FullSong](https://huggingface.co/m-a-p/MERT-v2-FullSong) | M-A-P | weights CC BY-NC 4.0 | YuE2 covers: a song into its score; [Serveurperso's GGUFs](https://huggingface.co/Serveurperso/YuE2-GGUF), run by yue2.cpp's `yue-transcribe` |
 
 ## Control, reference and picture helpers
 
@@ -89,3 +93,8 @@ the README's [What we built](https://github.com/AbrahamPaulJ/nightmare-mobile#wh
 | [Firefox Translations](https://github.com/mozilla/firefox-translations-models) (ru, zh → en) | Mozilla | MPL-2.0 | prompt translation |
 | [T5 tokenizer](https://huggingface.co/google-t5/t5-base) (`tokenizer.json`) | Google | Apache 2.0 | counting Anima prompt tokens (n/512) |
 | [Danbooru tag list](https://github.com/DominikDoom/a1111-sd-webui-tagcomplete) (`danbooru.csv`) | Dominik Reh (a1111-sd-webui-tagcomplete) | MIT | tag autocomplete, [hosted here](https://huggingface.co/AbrahamPJ/nightmare-tags) |
+
+## Translations
+
+- **Japanese**: [BlackCatLove2222](https://github.com/BlackCatLove2222) (PR #138).
+- **Korean**: [hyoe00-svg](https://github.com/hyoe00-svg) (PR #181).

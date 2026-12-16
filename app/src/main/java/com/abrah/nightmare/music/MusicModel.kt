@@ -46,6 +46,18 @@ object MusicModel {
     const val XL_LABEL = "ACE-Step 1.5 XL"
     internal val XL_FILES = ModelFiles(ID, BASE, listOf(XL_DIT to 5_305_828_736L))
 
+    /**
+     * ⚠ Pure: whether XL can run on this chip. GitHub #185 (Poco F7 Pro, SM8650, v75, 11.6 GB): its DiT is one
+     * ~982 MB weight buffer, and `ace-synth` aborted at `HTP0 buffer mapping failed ... possibly out of IOVA space`
+     * at 10 s and 30 s alike: a v73 or v75 NPU cannot map it beside the rest ([MusicNode.deviceFor] puts both on
+     * HTP0). Measured on v75 only; v73 maps less, so it is refused too. An unknown chip is offered it, as every flow
+     * is ([com.abrah.nightmare.DeviceProbe.Caps.known]); a chip whose music runs on the CPU never maps it.
+     */
+    fun xlRuns(arch: Int, known: Boolean): Boolean = !known || arch !in 73 until XL_MIN_ARCH
+
+    /** ⭐ The 8 Elite's v79: the lowest NPU XL has run on (the S25). */
+    const val XL_MIN_ARCH = 79
+
     /** What XL still needs: the shared files too when the base set is missing. */
     fun xlBytesNeeded(context: Context): Long = XL_FILES.bytes + if (isInstalled(context)) 0L else bytes
 
@@ -73,6 +85,29 @@ object MusicModel {
     )
 
     fun isYueInstalled(context: Context): Boolean = YUE_FILES.isInstalled(context)
+
+    /**
+     * ⭐ P4, YuE2 covers: the SheetSage2 transcriber (m-a-p, CC BY-NC 4.0) and the MERT-v2 audio encoder it runs on, at
+     * the same pinned commit, in YuE2's own folder: `yue-transcribe` finds MERT BESIDE the transcriber. 1.0 GB.
+     */
+    const val COVER_LABEL = "YuE2 covers"
+    const val COVER_TRANSCRIBER = "SheetSage2-Q8_0.gguf"
+    internal val COVER_FILES = ModelFiles(
+        "yue2",
+        "https://huggingface.co/Serveurperso/YuE2-GGUF/resolve/e630f2b8f6aedf8254c3186438633c1b5eeaf80a/",
+        listOf(COVER_TRANSCRIBER to 105_629_856L, "MERT-v2-FullSong-Q8_0.gguf" to 902_283_712L),
+    )
+
+    fun isCoverInstalled(context: Context): Boolean = COVER_FILES.isInstalled(context)
+
+    fun coverOnDisk(context: Context): Long = COVER_FILES.files.sumOf { (p, _) -> COVER_FILES.file(context, p).length() }
+
+    fun installCover(context: Context, onProgress: (ModelInstaller.Progress) -> Unit, isCancelled: () -> Boolean = { false }) =
+        COVER_FILES.install(context, COVER_LABEL, onProgress, isCancelled)
+
+    fun deleteCover(context: Context) {
+        COVER_FILES.files.forEach { (p, _) -> COVER_FILES.file(context, p).delete() }
+    }
 
     fun yueOnDisk(context: Context): Long = YUE_FILES.bytesOnDisk(context)
 

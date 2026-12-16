@@ -180,8 +180,8 @@ fun SettingsScreen(
      * what was freed.
      */
     onCleanTemp: () -> Unit = {},
-    /** ⭐ Deletes [com.abrah.nightmare.SharedParts.duplicates] (`docs/ALPHA.md` §2); the scan happens here, as [onCleanTemp]'s. */
-    onCleanDuplicates: () -> Unit = {},
+    /** ⭐ Replaces the second copies [FreeSpaceSection] found with references (`docs/ALPHA.md` §2). */
+    onCleanDuplicates: (List<com.abrah.nightmare.SharedFiles.Dup>) -> Unit = {},
     /** ⚠⚠ True while a model install is running — [TempCleaner] then
      * leaves the download scratch alone rather than pulling a live transfer
      * out from under itself. */
@@ -216,6 +216,13 @@ fun SettingsScreen(
     /** True = the translation dictionary. */
     onImportTags: (Boolean) -> Unit = {},
     onClearTags: (Boolean) -> Unit = {},
+    /**
+     * ⭐ GitHub #189: the model behind each upscale button, and every upscaler (installed or downloadable) to choose
+     * from. ⚠ Parameters, for the reason [downloadBase] is one. Null [upscalerChoices] hides the section.
+     */
+    upscalerChoices: Map<com.abrah.nightmare.UpscaleSlot, String>? = null,
+    upscalerRows: List<UpscalerRow> = emptyList(),
+    onChooseUpscaler: (com.abrah.nightmare.UpscaleSlot, String) -> Unit = { _, _ -> },
     /** ⚠ For a golden, which cannot swipe. */
     initialPage: Int = 0,
     modifier: Modifier = Modifier,
@@ -233,8 +240,6 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     var scanned by remember { mutableStateOf<Long?>(null) }
     var scanning by remember { mutableStateOf(false) }
-    var dupScanned by remember { mutableStateOf<Long?>(null) }
-    var dupScanning by remember { mutableStateOf(false) }
     // ⚠⚠⚠ Laid out like [LibraryScreen] minus its `TabRow` — see the class
     // note. `statusBarsPadding().padding(16.dp)`, then `ScreenHeader`; if
     // Library's own inset changes, this must change with it.
@@ -606,6 +611,8 @@ fun SettingsScreen(
                     )
                 }
             }
+            // ⭐⭐ GitHub #189: which model each upscale button runs.
+            if (upscalerChoices != null) UpscalerChoiceSection(upscalerChoices, upscalerRows, onChooseUpscaler)
             // ⭐⭐ LoRAs — import / list / delete, above the embeddings and
             // built from the same two pieces ([ImportCallout] + a row card).
             //
@@ -820,43 +827,8 @@ fun SettingsScreen(
                     )
                 }
             }
-            // ⭐⭐ **Duplicate model files** (`docs/ALPHA.md` §2): Clean temp files' shape exactly. Models that list one
-            // file (an encoder, a VAE) each fetched their own copy before 1.6.348; one stays and the others read it.
-            Column(
-                Modifier.fillMaxWidth().padding(top = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    stringResource(R.string.dup_title),
-                    style = MaterialTheme.typography.labelLarge,
-                )
-                Text(
-                    stringResource(R.string.dup_body),
-                    style = NoteTextStyle,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                StudioOutlinedButton(
-                    enabled = !dupScanning,
-                    onClick = {
-                        dupScanning = true
-                        scope.launch {
-                            // ⚠ Off the main thread: it stats every model file and reads two MiB of each pair.
-                            val bytes = withContext(Dispatchers.IO) {
-                                com.abrah.nightmare.SharedParts.duplicates(ctx).sumOf { it.first.length() }
-                            }
-                            dupScanning = false
-                            dupScanned = bytes
-                        }
-                    },
-                ) { Text(stringResource(R.string.dup_action)) }
-                if (dupScanned == 0L) {
-                    Text(
-                        stringResource(R.string.dup_none),
-                        style = NoteTextStyle,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+            // ⭐⭐ **Free space** (`docs/ALPHA.md` §2, TG-023): the Models list's section, the one place ([FreeSpaceSection]).
+            FreeSpaceSection(busy = installing, onFree = onCleanDuplicates, modifier = Modifier.padding(top = 16.dp))
         }
         }
         }
@@ -867,17 +839,6 @@ fun SettingsScreen(
     // a Delete button on a dialog that deletes nothing — the dialog's own
     // contract says its verb is always Delete (`docs/UI.md` §8.2). It is
     // reported inline under the button instead.
-    dupScanned?.takeIf { it > 0L }?.let { bytes ->
-        ConfirmDelete(
-            title = stringResource(R.string.dup_confirm, bytes shr 20),
-            body = stringResource(R.string.dup_confirm_body),
-            onConfirm = {
-                dupScanned = null
-                onCleanDuplicates()
-            },
-            onDismiss = { dupScanned = null },
-        )
-    }
     scanned?.takeIf { it > 0L }?.let { bytes ->
         ConfirmDelete(
             title = stringResource(R.string.clean_temp_confirm, bytes shr 20),
@@ -1217,9 +1178,49 @@ private fun TagDictionaryCard(
  */
 /**
  * ⭐ The app's own language (Android 13+, `LocaleManager`, which keeps it across launches and recreates the screen):
- * the phone's, or one of the four the app is written in, each named in itself. Hidden below Android 13, where there
- * is no per-app language to set. `res/xml/locales_config.xml` lists the same four for the system's App languages.
+ * the phone's, or one of the five the app is written in, each named in itself. Hidden below Android 13, where there
+ * is no per-app language to set. `res/xml/locales_config.xml` lists the same five for the system's App languages.
  */
+/**
+ * ⭐⭐ **Realistic upscaler / Anime upscaler** (GitHub #189): the model behind each of the two upscale buttons, from
+ * every upscaler that fits it ([com.abrah.nightmare.UpscalerChoice.options]: built-in, the hosted ESRGANs, imports).
+ * ⚠ The SAME [com.abrah.nightmare.canvas.Chooser] the node's knobs draw, always a dropdown (the list grows with
+ * imports). A model not on the phone says its size; the picker downloads it on first use.
+ */
+@Composable
+internal fun UpscalerChoiceSection(
+    choices: Map<com.abrah.nightmare.UpscaleSlot, String>,
+    rows: List<UpscalerRow>,
+    onChoose: (com.abrah.nightmare.UpscaleSlot, String) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(stringResource(R.string.upscaler_choice_title), style = MaterialTheme.typography.labelLarge)
+        Text(stringResource(R.string.upscaler_choice_note), style = NoteTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        // ⭐ Realistic first, as the user names them ("Realistic and Anime").
+        for (slot in listOf(com.abrah.nightmare.UpscaleSlot.REALISTIC, com.abrah.nightmare.UpscaleSlot.ANIME)) {
+            // ⚠ Rows this phone has no build of are left out: choosing one would fall back on every run.
+            val options = rows.filter { slot in it.spec.slots && (it.installed || it.build != null) }
+            val names = options.map { r ->
+                val name = r.spec.model ?: (r.spec.labelRes?.let { stringResource(it) } ?: r.spec.label)
+                when {
+                    r.spec.id == slot.id -> stringResource(R.string.upscaler_choice_builtin, name)
+                    r.installed -> name
+                    else -> stringResource(R.string.upscaler_choice_download, name, (r.build?.bytes ?: 0L) shr 20)
+                }
+            }
+            val current = choices[slot] ?: slot.id
+            com.abrah.nightmare.canvas.Chooser(
+                label = stringResource(if (slot == com.abrah.nightmare.UpscaleSlot.REALISTIC) R.string.upscaler_choice_realistic else R.string.upscaler_choice_anime),
+                hint = null,
+                options = names,
+                current = names.getOrNull(options.indexOfFirst { it.spec.id == current }) ?: current,
+                onPick = { picked -> options.getOrNull(names.indexOf(picked))?.let { onChoose(slot, it.spec.id) } },
+                variesInLength = true,
+            )
+        }
+    }
+}
+
 @Composable
 private fun AppLanguageCard() {
     if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) return
@@ -1242,7 +1243,8 @@ private fun AppLanguageCard() {
 }
 
 /** ⚠ Each language named in itself, never translated; null = the phone's ([R.string.language_system]). */
-private val APP_LANGUAGES = listOf("" to null, "en" to "English", "ru" to "Русский", "zh" to "中文", "ja" to "日本語")
+private val APP_LANGUAGES =
+    listOf("" to null, "en" to "English", "ru" to "Русский", "zh" to "中文", "ja" to "日本語", "ko" to "한국어")
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable

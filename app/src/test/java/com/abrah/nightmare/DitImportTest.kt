@@ -7,7 +7,6 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -57,17 +56,8 @@ class DitImportTest {
         assertTrue("the engine fixture does not read as installed", DitEngine.isInstalled(ctx))
     }
 
-    private val realCopy = CustomModels.copyPart
-
-    /** ⚠ A sparse copy: the real one writes each fixture's gigabytes out ([CustomModels.copyPart]). */
-    @Before
-    fun sparseCopies() {
-        CustomModels.copyPart = { from, to -> sparseFile(to, from.length()) }
-    }
-
     @After
     fun clean() {
-        CustomModels.copyPart = realCopy
         ModelCatalog.root(ctx).deleteRecursively()
         // ⚠⚠ `CustomModels.scanned` is object state and OUTLIVES the test,
         // so a leftover entry would let [itIsInTheCatalogueAfterImporting]
@@ -94,10 +84,13 @@ class DitImportTest {
             "the shared parts were copied into the model instead of shared",
             !File(spec.dir(ctx), "llm.gguf").exists(),
         )
-        assertTrue(
-            "the shared parts are missing",
-            File(File(ModelCatalog.root(ctx), CustomModels.DIT_SHARED), "llm.gguf").exists(),
+        // ⭐ TG-023: the built-in's copy, read through a reference ([SharedFiles]), not a second copy anywhere.
+        assertEquals(
+            "the import should point at the built-in's encoder",
+            File(ModelCatalog.byId("z_image_turbo")!!.dir(ctx), "llm.gguf").absolutePath,
+            SharedFiles.resolve(spec.dir(ctx), "llm.gguf")?.absolutePath,
         )
+        assertTrue("no copy in the shared folder", !File(File(ModelCatalog.root(ctx), CustomModels.DIT_SHARED), "llm.gguf").exists())
     }
 
     /**
@@ -166,11 +159,9 @@ class DitImportTest {
             ctx, "myzit", Family.ZIMAGE,
             open = { ByteArrayInputStream(safetensors("""{"a.weight":{"dtype":"F8_E4M3"}}""")) },
         )
-        // ⚠⚠ The TWO family-agnostic files, not three. The VAE moved into the
-        // model's own directory on 2026-09-21 — it differs per family and one
-        // shared copy could only ever be right for one of them — so it is
-        // counted by [ModelSpec.bytesOnDisk] rather than borrowed.
-        val shared = listOf("llm.gguf", "tokenizer.json")
+        // ⭐ All three parts since TG-023: the encoder and tokenizer, and the VAE the import now READS from the
+        // built-in by reference ([SharedFiles]) instead of copying; none of them is disk here, all of them load.
+        val shared = listOf("llm.gguf", "tokenizer.json", "vae.safetensors")
             .sumOf { n -> zimage.files.first { it.name == n }.bytes }
         assertTrue(
             "the shared parts must not count as disk in this directory",
@@ -273,7 +264,7 @@ class DitImportTest {
         )
     }
 
-    /** ⭐ A second import of the same family costs nothing: it copies. */
+    /** ⭐ A second import of the same family costs nothing: every part comes from a copy already here. */
     @Test
     fun aSecondImportOfTheSameFamilyCopiesEverything() {
         fakeEngine()
@@ -283,9 +274,10 @@ class DitImportTest {
             open = { ByteArrayInputStream(safetensors("""{"a.weight":{"dtype":"F8_E4M3"}}""")) },
         )
         val plan = CustomModels.ditPartsPlan(ctx, Family.ZIMAGE, File(ModelCatalog.root(ctx), "other"))
-        assertEquals("only the VAE is not already in place", 1, plan.size)
-        assertEquals("vae.safetensors", plan[0].file.name)
-        assertTrue("it should be copied from the first import, not fetched", plan[0].from != null)
+        assertTrue("the VAE is in the plan", plan.any { it.file.name == "vae.safetensors" })
+        assertTrue("nothing should be fetched", plan.all { it.from != null })
+        // ⚠ A reference points at a real file, never at another reference.
+        assertTrue(plan.all { it.from!!.isFile && !it.from!!.name.endsWith(SharedFiles.REF) })
     }
 
     /** ⚠ A zip, or anything that is not a safetensors, is refused up front. */
@@ -594,6 +586,19 @@ class DitImportTest {
         // ⚠ FLUX.2 itself is untouched.
         val klein = """{"double_blocks.0.img_attn.qkv.weight":{},"single_blocks.0.linear1.weight":{},"img_in.weight":{},"txt_in.weight":{}}"""
         assertEquals(Family.FLUX2, CustomModels.ditFamilyOf(klein))
+    }
+
+    /** ⭐ FLUX.1 Fill (GitHub #183): `img_in` 384 wide in either dimension order; dev's 64 is not Fill. */
+    @Test fun fluxFillIsToldApartByItsImgIn() {
+        val fill = """{"double_blocks.0.img_attn.qkv.weight":{},"vector_in.in_layer.weight":{},"time_in.in_layer.weight":{},""" +
+            """"img_in.weight":{"dtype":"F32","shape":[3072,384]},"guidance_in.in_layer.weight":{}}"""
+        assertEquals(Family.FLUX1, CustomModels.ditFamilyOf(fill))
+        assertTrue(CustomModels.isFluxFill(fill))
+        assertTrue(CustomModels.isFluxFill(fill.replace("[3072,384]", "[384, 3072]")))
+        assertFalse("FLUX.1 dev is not Fill", CustomModels.isFluxFill(fill.replace("384", "64")))
+        assertFalse("prefixed names count, other numbers do not", CustomModels.isFluxFill(
+            fill.replace("\"img_in.weight\"", "\"model.diffusion_model.img_in.weight\"").replace("384", "128")))
+        assertTrue(CustomModels.isFluxFill(fill.replace("\"img_in.weight\"", "\"model.diffusion_model.img_in.weight\"")))
     }
 
     /** ⭐ Fibo 2.0 (1.6.249): a Z-Image DiT with a perceiver, so Z-Image's two hits must not win. */

@@ -574,7 +574,7 @@ fun HarnessScreen(
         // dialog wherever they start an upscale from.
         vm.upscaleNodePick?.let { node ->
             com.abrah.nightmare.ui.UpscalePicker(
-                upscalers = vm.upscalerRows,
+                upscalers = vm.upscaleButtonRows,
                 onPick = { id, scale -> vm.upscaleFromNode(node, id, scale) },
                 // ⭐ So the scales past the cap are dimmed, as Results' are.
                 width = vm.upscaleNodeSize?.first,
@@ -912,6 +912,8 @@ fun HarnessScreen(
                     // ⚠ Same reasoning: `.bin` has no registered MIME type either.
                     ModelsScreen(
                         onRename = vm::renameModel,
+                        onFreeSpace = vm::cleanDuplicates,
+                        onRunOn = vm::setRunOn,
                         onTestNpu = { vm.diagnoseBlank(it.id) },
                         onToggleSpeed = vm::toggleMossSpeed,
                         rows = vm.modelRows,
@@ -970,6 +972,11 @@ fun HarnessScreen(
                         musicYue = vm.musicYueRow,
                         onInstallMusicYue = { askToNotify(); vm.installMusicYue() },
                         onDeleteMusicYue = vm::deleteMusicYue,
+                        musicCover = vm.musicCoverRow,
+                        onInstallMusicCover = vm::installMusicCover,
+                        onDeleteMusicCover = vm::deleteMusicCover,
+                        musicImports = vm.musicImportRows,
+                        onDeleteMusicImport = vm::deleteMusicImport,
                         onUseMusic = vm::askUseMusic,
                         mrjRows = vm.mrjRows,
                         mrjStatus = vm.mrjStatus,
@@ -1039,7 +1046,7 @@ fun HarnessScreen(
                         onUltraFix = vm::ultrafixResult,
                         onEditFace = vm::faceEditResult,
                         onEditFaceAsk = vm::askFaceModel,
-                        upscalers = vm.upscalerRows,
+                        upscalers = vm.upscaleButtonRows,
                         onInstallUpscaler = { askToNotify(); vm.installUpscaler(it) },
                         upscaling = vm.upscalingResult,
                         onShareResults = { ids, asFlow -> vm.shareResults(ids, asFlow) },
@@ -1110,7 +1117,7 @@ fun HarnessScreen(
                         onSendTo = { r -> vm.offerSendResult(r.id) },
                         // ⭐⭐ The same upscale the Results row offers, from the
                         // viewer — one picker, one refusal, one in-flight name.
-                        upscalers = vm.upscalerRows,
+                        upscalers = vm.upscaleButtonRows,
                         upscaling = vm.upscalingResult,
                         onUpscale = { r, u, s -> vm.upscaleResult(r.id, u, s) },
                         onUltraFix = vm::ultrafixResult,
@@ -1189,7 +1196,7 @@ fun HarnessScreen(
             lifecycleOwner.lifecycle.addObserver(observer)
             onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
         }
-        androidx.compose.runtime.LaunchedEffect(Unit) { vm.refreshApi() }
+        androidx.compose.runtime.LaunchedEffect(Unit) { vm.refreshApi(); vm.refreshUpscalers() }
         val askApiNotify = com.abrah.nightmare.ui.rememberNotifyAsk()
         com.abrah.nightmare.ui.SettingsScreen(
             theme = vm.theme,
@@ -1226,6 +1233,10 @@ fun HarnessScreen(
             // ⭐ The LoRA browser's two settings (`docs/LORA-BROWSER.md`).
             civitaiKey = vm.civitaiKey,
             onCivitaiKey = vm::chooseCivitaiKey,
+            // ⭐ GitHub #189: the model behind each upscale button.
+            upscalerChoices = vm.upscalerChoices,
+            upscalerRows = vm.upscalerRows,
+            onChooseUpscaler = vm::chooseUpscaler,
             shareName = vm.shareName,
             onShareName = vm::chooseShareName,
             matureContent = vm.matureContent,

@@ -91,7 +91,8 @@ object Prefs {
         runSound = p.getBoolean(KEY_RUN_SOUND, false)
         chipTemps = p.getBoolean(KEY_CHIP_TEMPS, false)
         ditGpu = p.getBoolean(KEY_DIT_GPU, ditGpuDefault())
-        v69Npu = p.getBoolean(KEY_V69_NPU, false)
+        ditGpuSetByHand = p.contains(KEY_DIT_GPU)
+        v69Npu = p.getBoolean(KEY_V69_NPU, true)
         ditTaesd = p.getBoolean(KEY_DIT_TAESD, true)
         ditSpectrum = p.getBoolean(KEY_DIT_SPECTRUM, false)
         pngInfo = p.getBoolean(KEY_PNG_INFO, true)
@@ -99,6 +100,35 @@ object Prefs {
         shareCredit = p.getBoolean(KEY_SHARE_CREDIT, true)
         shareText = p.getBoolean(KEY_SHARE_TEXT, false)
         shareName = p.getString(KEY_SHARE_NAME, null).orEmpty().take(SHARE_NAME_MAX)
+        upscalerFor = UpscaleSlot.entries.mapNotNull { s -> p.getString(KEY_UPSCALER_FOR + s.name.lowercase(), null)?.let { s to it } }.toMap()
+    }
+
+    // ---- the model behind each upscale button (GitHub #189, [UpscalerChoice]) ----
+
+    private const val KEY_UPSCALER_FOR = "upscaler_for_"
+
+    /** ⚠ Only the buttons changed by hand; a missing one is its built-in ([UpscalerChoice.chosen]). */
+    @Volatile private var upscalerFor: Map<UpscaleSlot, String> = emptyMap()
+
+    fun upscalerFor(slot: UpscaleSlot): String? = upscalerFor[slot]
+
+    /** ⭐ Choosing the built-in REMOVES the key, so the default stays "whatever ships" rather than a stored copy. */
+    fun setUpscalerFor(context: Context, slot: UpscaleSlot, id: String) {
+        val key = KEY_UPSCALER_FOR + slot.name.lowercase()
+        val e = context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
+        upscalerFor = if (id == slot.id) {
+            e.remove(key)
+            upscalerFor - slot
+        } else {
+            e.putString(key, id)
+            upscalerFor + (slot to id)
+        }
+        e.apply()
+    }
+
+    /** ⚠ Tests only: the cache without a Context. */
+    internal fun setUpscalerForTest(slot: UpscaleSlot, id: String?) {
+        upscalerFor = if (id == null) upscalerFor - slot else upscalerFor + (slot to id)
     }
 
     /** ⭐ A sampler's "More options" fold open (the user, 2026-10-17: closed by default, remembered). */
@@ -441,15 +471,23 @@ object Prefs {
     @Volatile var ditGpu: Boolean = false
         private set
 
+    /** ⚠ [KEY_DIT_GPU] was set (Settings, the API, a backup): the HMX self-test's default no longer applies ([DitGpu.noHmxDefault]). */
+    @Volatile var ditGpuSetByHand: Boolean = false
+        private set
+
     /**
-     * ⭐ An 8 Gen 1's DiT on its NPU, a trial and off by default: every one so far hung there ([BackendProcess.ditOnCpu]),
-     * and HexAnima's notes blame more than 3 HVX workers + main on v69. Shown only on such a chip.
+     * ⭐ GitHub #104: an 8 Gen 1's NPU for Anima through HexAnima's kernels ([HexAnima]), on by default; a failure on
+     * the route turns it off and the next Run takes the GPU or CPU. ⚠ Until 1.6.370 this key was the ggml-hexagon trial
+     * (every one hung on a real v69), which now lives only in Diagnose. Shown only on such a chip.
      */
     const val KEY_V69_NPU = "dit_v69_npu"
 
     /** ⚠ [KEY_V69_NPU] held in memory, as [ditGpu]. */
-    @Volatile var v69Npu: Boolean = false
-        private set
+    @Volatile var v69Npu: Boolean = true
+        @androidx.annotation.VisibleForTesting internal set
+
+    /** ⚠ Test only (the harness's `hexanima_force`): the route on a chip HexAnima does not list, e.g. the S25's v73+ drain. */
+    @Volatile var hexAnimaForce: Boolean = false
 
     /** ⭐ On the GPU route, the tiny decoder instead of the VAE ([DitGpu.Tae], the user 2026-10-31): on by default. */
     const val KEY_DIT_TAESD = "dit_fast_decoder"
@@ -578,7 +616,7 @@ object Prefs {
             runSound = read(KEY_RUN_SOUND, false),
             chipTemps = read(KEY_CHIP_TEMPS, false),
             ditGpu = read(KEY_DIT_GPU, ditGpuDefault()),
-            v69Npu = read(KEY_V69_NPU, false),
+            v69Npu = read(KEY_V69_NPU, true),
             ditTaesd = read(KEY_DIT_TAESD, true),
             ditSpectrum = read(KEY_DIT_SPECTRUM, false),
             pngInfo = read(KEY_PNG_INFO, true),
@@ -593,7 +631,7 @@ object Prefs {
         if (key == KEY_HEAT_PAUSE) heatPause = on
         if (key == KEY_RUN_SOUND) runSound = on
         if (key == KEY_CHIP_TEMPS) chipTemps = on
-        if (key == KEY_DIT_GPU) ditGpu = on
+        if (key == KEY_DIT_GPU) { ditGpu = on; ditGpuSetByHand = true }
         if (key == KEY_V69_NPU) v69Npu = on
         if (key == KEY_DIT_TAESD) ditTaesd = on
         if (key == KEY_DIT_SPECTRUM) ditSpectrum = on

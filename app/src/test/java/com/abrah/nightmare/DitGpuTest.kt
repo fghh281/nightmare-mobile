@@ -35,7 +35,8 @@ class DitGpuTest {
     /** ⭐ LIST item 33: the run log warns before a DiT that runs wholly on the CPU, and only then. */
     @Test
     fun aWholeCpuRenderIsKnownBeforeItStarts() {
-        val cpuOnly = ModelCatalog.all.first { it.isDit && !it.gpu }
+        // ⚠ Not Anima or MOSS SFT: on an SM8450 those take the HexAnima route (NPU), [HexAnima.wants].
+        val cpuOnly = ModelCatalog.all.first { it.isDit && !it.gpu && !HexAnima.wants(it, caps(69)) }
         val s25 = DeviceProbe.Caps(arch = 79, vtcmMb = 8, measured = true, soc = "SM8750")
         DitGpu.openClForTest = true
         assertFalse("the GPU takes Klein on a v69", SdSampler.FLUX2.ditAllOnCpu(klein, caps(69)))
@@ -58,6 +59,41 @@ class DitGpuTest {
         Prefs.setLowRam(ctx, Prefs.KEY_DIT_GPU, false)
         assertFalse("no GPU route, nothing to leave", SdSampler.editOnNpu(Family.FLUX2, 2, klein, s25))
         assertEquals("flux2/flux2_klein_4b/1024x1024 (NPU)", ContextKey("flux2", "flux2_klein_4b", 1024, 1024, npu = true).toString())
+    }
+
+    /**
+     * ⭐⭐ GitHub #105: Klein 9B takes the GPU route on a chip whose NPU runs it without HMX (an 8s Gen 4: ~23 min on HVX,
+     * 299 s streamed on the S25's Adreno), only with the room its streamed footprint needs free at launch, and always
+     * streamed. Elsewhere it keeps the NPU.
+     */
+    @Test
+    fun klein9bTakesTheGpuOnlyWhereHmxIsOffAndFreeRamHoldsIt() {
+        val k9 = ModelCatalog.byId("flux2_klein_9b")!!
+        val s8g4 = DeviceProbe.Caps(arch = 73, vtcmMb = 8, measured = true, soc = "SM8735", ramBytes = 11L shl 30)
+        val s25 = DeviceProbe.Caps(arch = 79, vtcmMb = 8, measured = true, soc = "SM8750", ramBytes = 11L shl 30)
+        DitGpu.openClForTest = true
+        Prefs.setLowRam(ctx, Prefs.KEY_DIT_GPU, true)
+        assertTrue("the 8s Gen 4 with the GPU on", DitGpu.runs(k9, s8g4))
+        assertTrue("still offered: its one build is the Q4_0 GGUF", k9.buildFor(s8g4) != null)
+        assertFalse("the S25's HMX works: the NPU, ~7 s a step", DitGpu.runs(k9, s25))
+        assertFalse("no v69 phone was measured", DitGpu.runs(k9, s8g4.copy(arch = 69, soc = "SM8450")))
+        assertTrue("Klein 4B unchanged", DitGpu.runs(klein, s25))
+        Prefs.setLowRam(ctx, Prefs.KEY_DIT_GPU, false)
+        assertFalse("the switch off: the NPU as before", DitGpu.runs(k9, s8g4))
+        // Free RAM at launch decides; measured lowest 2.68 GB from 7.14 free, so ~4.5 GB over the 2 GB floor.
+        val req = DitMemoryPlan.Request(k9, width = 512, height = 768, gpu = true)
+        fun fits(free: Long) = DitMemoryPlan.gpuRouteFits(req, DitMemoryPlan.Device(73, true, 11L shl 30, free))
+        assertTrue("the S25's run: 7.14 GB free", fits(7_140_000_000L))
+        assertFalse("the #105 report's 8s Gen 4: 4.92 GB free", fits(4_920_000_000L))
+        assertFalse("run 1's 5.9 GB free", fits(5_920_000_000L))
+        assertFalse("unknown free RAM", fits(0L))
+        assertTrue("Klein 4B has no such check", DitMemoryPlan.gpuRouteFits(req.copy(spec = klein), DitMemoryPlan.Device(73, true, 0, 0)))
+        // ⚠ Never whole on the GPU, whatever is free or the RAM reading (whole it was killed in step 1).
+        for (ram in listOf(0L, 15L shl 30)) {
+            val p = DitMemoryPlan.plan(req, DitMemoryPlan.Device(73, true, ram, 12_000_000_000L))
+            assertEquals("2.75", p.budget)
+            assertTrue(p.allDisk)
+        }
     }
 
     /** ⭐ The user, 2026-11-14: each flip of the GPU switch overwrote the other engine, and the next Run fetched it again. */
@@ -179,6 +215,24 @@ class DitGpuTest {
         assertNotEquals(npu, DitEngine.URL)
         assertTrue(DitEngine.URL.contains("-gpu"))
         assertEquals("one archive, two hosts", DitEngine.URL.substringAfterLast('/'), DitEngine.HF_URL.substringAfterLast('/'))
+    }
+
+    /**
+     * ⭐ Telegram Saved #8955: the switch flipped during the engine download, and the NPU archive was checked against
+     * the GPU's size on both hosts. An install reads its variant once: sources, sizes and hash stay one archive's.
+     */
+    @Test
+    fun anInstallKeepsTheVariantItStartedWith() {
+        DitGpu.openClForTest = true
+        Prefs.setLowRam(ctx, Prefs.KEY_DIT_GPU, false)
+        val started = DitEngine.current()
+        Prefs.setLowRam(ctx, Prefs.KEY_DIT_GPU, true)
+        assertNotEquals("the switch did move the wanted variant", started.url, DitEngine.URL)
+        val hosts = DitEngine.sources(Prefs.HF_ORIGIN, started)
+        assertEquals(listOf(started.url, started.hfUrl), hosts)
+        assertTrue("both hosts serve the archive the install started with", hosts.all { it.endsWith(started.url.substringAfterLast('/')) })
+        assertFalse(hosts.any { "-gpu" in it })
+        assertNotEquals("its size is the NPU archive's, not the GPU's", DitEngine.BYTES, started.bytes)
     }
 
     @Test

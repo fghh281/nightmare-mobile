@@ -561,7 +561,7 @@ object BackendProcess {
      * launch). ⚠⚠ `known` first ([DeviceProbe.Caps.known]): an unrecognised chip reads as the v68 floor, and 1.6.212's
      * `arch < 73` alone put every such phone's Klein 4B encoder on the CPU (a tester: 50 s to 6 min, 2026-10-22).
      */
-    internal fun ditOnCpu(caps: DeviceProbe.Caps): Boolean = belowDitNpu(caps) && !Prefs.v69Npu
+    internal fun ditOnCpu(caps: DeviceProbe.Caps): Boolean = belowDitNpu(caps)
 
     /**
      * ⭐ GitHub #104: the 8 Gen 1 trial's map limits (engine `dit/105`). A real v69 process maps far fewer buffers than
@@ -569,8 +569,8 @@ object BackendProcess {
      * that killed it 300 ms into its first graph, on 1.6.293 and 1.6.307 alike. At most 6 buffers a batch and 640 MB
      * mapped make the DSP drop idle mappings before it holds ten blocks. Empty off the trial; an older engine ignores it.
      */
-    internal fun v69MapEnv(caps: DeviceProbe.Caps): Map<String, String> =
-        if (belowDitNpu(caps) && Prefs.v69Npu) mapOf("GGML_HEXAGON_MAX_BUFS" to "6", "GGML_HEXAGON_VMEM" to "640") else emptyMap()
+    internal fun v69MapEnv(caps: DeviceProbe.Caps, trial: Boolean = false): Map<String, String> =
+        if (belowDitNpu(caps) && trial) mapOf("GGML_HEXAGON_MAX_BUFS" to "6", "GGML_HEXAGON_VMEM" to "640") else emptyMap()
 
     /**
      * ⚠ Pure: the launch log says the NPU process died or refused a batch (engine `dit/105`), the failures a real
@@ -579,6 +579,14 @@ object BackendProcess {
     internal fun npuProcessFailed(lines: Iterable<String>): Boolean = lines.any {
         "the NPU process stopped" in it || "dsp-rsp MMAP-FAILED" in it || "dsp-rsp VTCM-ACQUIRE-FAILED" in it
     }
+
+    /** ⭐ GitHub #104: the HexAnima route's runner failed in this launch (engine `dit/109`'s error lines). */
+    internal fun hexAnimaFailed(lines: Iterable<String>): Boolean = lines.any { "anima extern:" in it && "ready in" !in it }
+
+    /** ⭐ The newest launch ran Anima's DiT on HexAnima's kernels ([HexAnima]). */
+    @Volatile
+    var launchedHexAnima: Boolean = false
+        private set
 
     /** ⭐ A chip whose NPU has only ever hung on a DiT; [Prefs.v69Npu] is the trial that asks again. */
     internal fun belowDitNpu(caps: DeviceProbe.Caps): Boolean = caps.known && caps.arch < ModelCatalog.DIT_V73_MIN_ARCH
@@ -625,6 +633,23 @@ object BackendProcess {
         // PSNR 26-29 dB against off, the same picture a little softer).
         if (spectrum && spec?.family in SPECTRUM_FAMILIES) put("NM_SPECTRUM", "4")
     }
+
+    /**
+     * ⭐ Pure: the engine's HVX thread count, when the app sets one.
+     * - The v69 trial ([Prefs.v69Npu]): at most 3 workers + main, or main's HVX deadlocks (HexAnima's `docs/PITFALLS.md`).
+     * - ⭐ Video ([Family.WAN]: Wan 2.2 and MiniMax H3 video), 4, the S25's own count: RedMagic 8 Elite phones report
+     *   `hwinfo: threads 6, hvx 6` and render every clip as a flashing colour grid; `GGML_HEXAGON_NHVX=4` in the
+     *   diagnostic env file gave a clean H3 video on a RedMagic 10 Pro (GitHub #169, #186), and its hwinfo line then read
+     *   `threads 4, hvx 4`. Stills are clean at 6, so only video is capped. A no-op where the chip has 4 already.
+     */
+    internal fun hvxEnv(family: Family?, v69Trial: Boolean): Map<String, String> = when {
+        v69Trial -> mapOf(NHVX_KEY to "3")
+        family == Family.WAN -> mapOf(NHVX_KEY to VIDEO_NHVX)
+        else -> emptyMap()
+    }
+
+    internal const val NHVX_KEY = "GGML_HEXAGON_NHVX"
+    internal const val VIDEO_NHVX = "4"
 
     /** ⭐ The families [Prefs.ditSpectrum] reaches: the ones measured with it. */
     internal val SPECTRUM_FAMILIES = setOf(Family.ANIMA_DIT, Family.MOSS)
@@ -700,6 +725,14 @@ object BackendProcess {
     /** ⭐ FLUX.1's text encoders on the CPU, as measured (`docs/IMPORTS.md`). */
     private const val FLUX1_BACKEND = "diffusion=HTP0,te=CPU,vae=HTP0"
 
+    /**
+     * ⭐ FLUX.1 Fill's distilled guidance (`NM_DIT_GUIDANCE`, engine `dit/114`): BFL's 30, where the backend sends 3.5 for
+     * every guidance-distilled model. S25 A/B (`docs/IMPORTS.md`): same time, 30 draws what the prompt says. Null for
+     * every other model. ⚠ An engine without 114 ignores it and renders at 3.5.
+     */
+    internal fun ditGuidance(spec: ModelSpec?): String? = if (spec?.fill == true) FILL_GUIDANCE else null
+    internal const val FILL_GUIDANCE = "30"
+
     /** ⚠ Moved to [DitMemoryPlan.importBudget] (the reasons live there); kept for its callers. */
     internal fun importBudget(spec: ModelSpec?, ditBytes: Long, ramBytes: Long, availBytes: Long): String? =
         DitMemoryPlan.importBudget(spec, ditBytes, ramBytes, availBytes)
@@ -754,6 +787,26 @@ object BackendProcess {
      * when adb writes the file as the app's own uid, and costs nothing when it
      * does not.
      */
+    /** ⚠ Diagnostic: `nightmare-gpu-families.txt`, family names ([Family.name]) tried on the GPU ([DitRoute.trialFamilies]). */
+    internal fun readGpuFamilies(context: Context): Set<Family> =
+        readDiagnosticFile(context, "nightmare-gpu-families.txt")?.split(',', ' ', '\n')
+            ?.mapNotNull { n -> Family.entries.firstOrNull { it.name.equals(n.trim(), ignoreCase = true) } }?.toSet().orEmpty()
+
+    /**
+     * ⭐ Pure: the run log's route line, "route: GPU (Auto)", "route: NPU without HMX (Run on: NPU)". The same decisions the
+     * launch makes: [gpuRoute] (the GPU and the free RAM), a CPU pick or a chip whose DiTs run on the CPU, else the NPU.
+     */
+    internal fun routeLine(spec: ModelSpec, gpuRoute: Boolean, caps: DeviceProbe.Caps): String {
+        val where = when {
+            gpuRoute -> if (DitGpu.failed) "CPU (this GPU would not start)" else "GPU"
+            DitRoute.cpu(spec, caps) || ditOnCpu(caps) || !caps.qualcomm -> "CPU"
+            spec.noHmxOn(caps) -> "NPU without HMX"
+            else -> "NPU"
+        }
+        val pick = DitRoute.effective(spec, caps)
+        return "route: $where (" + (if (pick == RunOn.AUTO) "Auto" else "Run on: ${pick.name}") + ")"
+    }
+
     private fun readDiagnosticFile(context: Context, name: String): String? {
         val places = listOf(
             File(context.getExternalFilesDir(null), name),
@@ -865,7 +918,15 @@ object BackendProcess {
             // ⚠ A self-test line from a previous launch must not relaunch this one.
             hmxFailedThisLaunch = false
             launchedDitBudget = null
+            launchedDitCeiling = null
             launchedDitModel = modelId.takeUnless { upscalerOnly }
+            launchedHexAnima = false
+            // ⭐ GitHub #154 on 1.6.369: the launch after a Cancel or a crash carries the doubt ([restartCleanInstead]).
+            // ⚠ Kept pending until a render finishes or a clean restart spends it: on the S25 (1.6.370) a launch after a
+            // Cancel served a cached picture and was released without rendering, and cleared here it took the doubt along.
+            launchAfterAbnormalEnd = abnormalEndPending
+            cleanRestartWanted = false
+            if (launchAfterAbnormalEnd) Log.i(TAG, "launch after an abnormal end: a map failure before the first render restarts the engine")
             // ⚠ Nor its arch / hwinfo / HMX lines reach this launch's error report.
             engineNpu = emptyMap()
             try {
@@ -905,18 +966,35 @@ object BackendProcess {
                 val budget = memoryBudget
                 // ⭐⭐ The launch's memory, decided in ONE place ([DitMemoryPlan]): `all=disk`, `DIT_MAX_VRAM`, the VAE tile and
                 // the reference cap below all read this plan. Free RAM is read now, at launch, as it always was.
+                // ⚠ Diagnostic: families tried on the GPU before they are measured ([DitRoute.trialFamilies]).
+                DitRoute.trialFamilies = readGpuFamilies(context)
+                val ditDevice = DitMemoryPlan.Device.of(DeviceProbe.caps(), ErrorReport.availableRamBytes())
+                val ditReq = DitMemoryPlan.Request(
+                    spec,
+                    // ⭐ The launch's size: Klein 4B's whole cost grows with it ([DitMemoryPlan.footprint], GitHub #170).
+                    width = res.width, height = res.height,
+                    ditBytes = ditBytesOf(context, spec) + ownLoraBytesOf(context, spec),
+                    gpuWhole = gpuWhole(spec),
+                    gpu = dit && !npu && !diagnosing && DitGpu.runs(spec),
+                )
+                // ⭐⭐ GitHub #105: Klein 9B on the GPU route only when free RAM holds its streamed footprint now; short of it
+                // this launch takes the NPU route, as every launch did before ([DitMemoryPlan.gpuRouteFits]).
+                val gpuRoute = ditReq.gpu && DitMemoryPlan.gpuRouteFits(ditReq, ditDevice)
+                if (ditReq.gpu && !gpuRoute) say(
+                    "GPU route skipped: ${"%.1f".format(ditDevice.availBytes / 1e9)} GB free, ${spec?.label} needs " +
+                        "~${"%.1f".format((DitMemoryPlan.gpuNeed(ditReq) ?: 0L) / 1e9)} GB on the GPU; the NPU renders it this time (GitHub #105)",
+                )
+                // ⭐ The run log says which route ran and why (the user, 2026-12-13).
+                if (dit && spec != null) say(routeLine(spec, gpuRoute, DeviceProbe.caps()))
                 val memPlan = if (dit) DitMemoryPlan.launch(
                     keyBudget = budget,
-                    req = DitMemoryPlan.Request(
-                        spec,
-                        // ⭐ The launch's size: Klein 4B's whole cost grows with it ([DitMemoryPlan.footprint], GitHub #170).
-                        width = res.width, height = res.height,
-                        ditBytes = ditBytesOf(context, spec) + ownLoraBytesOf(context, spec),
-                        gpuWhole = gpuWhole(spec),
-                    ),
-                    device = DitMemoryPlan.Device.of(DeviceProbe.caps(), ErrorReport.availableRamBytes()),
+                    req = ditReq.copy(gpu = gpuRoute),
+                    device = ditDevice,
                     maxVramOverride = readDitMaxVramOverride(context),
                 ) else null
+                launchedDitCeiling = if (dit) DeviceProbe.caps().let { c ->
+                    DitMemoryPlan.lowArchDitBudget(spec, c.arch).takeIf { c.known && c.arch < ModelCatalog.DIT_MIN_ARCH && spec?.family != Family.WAN }
+                } else null
                 // ⚠⚠ The engine is DOWNLOADED, not shipped (`DitEngine`), so
                 // "missing" is an ordinary state and not a broken build: an
                 // app update replaces the native dir, and before 1.5.502 this
@@ -929,6 +1007,30 @@ object BackendProcess {
                             "download it from the model this flow names"
                     )
                 }
+                // ⭐⭐ GitHub #104: Anima's DiT on HexAnima's v69 kernels ([HexAnima]): the ~1 MB asset and, once per model,
+                // the tiles. A failure here is said and the switch goes off, so the next Run takes the GPU or CPU.
+                // ⭐ MOSS-Image SFT too: its pack (`mossconv`, minutes once) and the decoder context ([HexAnima.prepareMoss]).
+                val hexTiles = if (dit && !diagnosing && DitRoute.hexAnima(spec)) {
+                    try {
+                        HexAnima.install(context)
+                        if (HexAnima.wantsMossSpec(spec)) HexAnima.prepareMoss(context, model) { Log.i(TAG, "mossconv: $it") }
+                        else HexAnima.prepareAnima(context, model) { Log.i(TAG, "animaconv: $it") }
+                            .also { HexAnima.ensureAnimaVae(context) }
+                    } catch (e: HexAnima.NoRoom) {
+                        return@withContext Start.Failed(e.message ?: "not enough storage")
+                    } catch (e: Exception) {
+                        Prefs.setLowRam(context, Prefs.KEY_V69_NPU, false)
+                        return@withContext Start.Failed(
+                            "the 8 Gen 1 NPU route could not start (${e.message}). It is now off: press Run again for the GPU or CPU"
+                        )
+                    }
+                } else null
+                launchedHexAnima = hexTiles != null
+                // ⚠ MOSS whose originals gave way to the pack ([HexAnima.slimMoss]) has nothing else to run on.
+                if (dit && hexTiles == null && spec?.family == Family.MOSS && HexAnima.mossSlimmed(model)) return@withContext Start.Failed(
+                    "${spec.label} on this phone was converted for the NPU and its original files were removed to save space. " +
+                        "Turn on NPU for Anima and MOSS in Settings, or download the model again"
+                )
 
                 // ⚠⚠ **A missing patch is FATAL here, and that is a deliberate
                 // departure from both upstreams.** `local-dream`'s
@@ -965,8 +1067,12 @@ object BackendProcess {
                         "${spec.label} is missing $name. Download it again in Models"
                     )
                 }
+                // ⭐⭐ A model reading shared parts ([SharedFiles], TG-023) launches from an app-private folder of links (the
+                // models folder is FUSE: no links there); every part path below reads through it. Without a `.ref`, [model].
+                val look = if (!upscalerOnly && spec?.isDit == true) runCatching { SharedFiles.launchDir(context, model) }
+                    .onFailure { android.util.Log.w(TAG, "shared parts: no link folder for ${model.name}", it) }.getOrDefault(model) else model
                 if (!upscalerOnly && spec?.family?.dit == true && spec.family != Family.WAN) {
-                    val te = File(model, "llm.gguf")
+                    val te = File(look, "llm.gguf")
                     val bad = if (te.isFile && !shipsThisEncoder(spec, te.length())) GgufHeader.unrunnableBlockTypes(te) else emptySet()
                     if (bad.isNotEmpty()) return@withContext Start.Failed(
                         "${te.name} in ${spec.label} uses ${bad.sorted().joinToString()}, which the NPU cannot run. " +
@@ -982,7 +1088,9 @@ object BackendProcess {
                         // else about a diffusion launch is skipped.
                         add("--upscaler_mode")
                     } else {
-                        addAll(modelLaunchArgs(ModelCatalog.backendTypeOf(modelId), ModelCatalog.byId(modelId)?.launchDir(model) ?: model))
+                        // ⭐ The donor's folder when the DiT is the donor's file ([ModelSpec.launchDir]); either through its links.
+                        val dir = ModelCatalog.byId(modelId)?.launchDir(model) ?: model
+                        addAll(modelLaunchArgs(ModelCatalog.backendTypeOf(modelId), if (dir == model) look else runCatching { SharedFiles.launchDir(context, dir) }.getOrDefault(dir)))
                     }
                     // ⭐ Always the runtime dir. ⚠ It used to be the NATIVE
                     // dir for DiT types (upstream BackendService's shape),
@@ -1021,7 +1129,8 @@ object BackendProcess {
                     // weights on disk are mapped per step, as Qwen always runs (`docs/DIT.md` §9e).
                     if (!upscalerOnly && spec?.family?.dit == true) {
                         // ⭐ A memory budget only evicts with `all=disk`; below v79 and Z-Image like Krea 2 too ([DitMemoryPlan.launch]).
-                        (readDitParamsOverride(context) ?: "all=disk".takeIf { memPlan?.allDisk == true })
+                        // ⭐ …and on the HexAnima route, where the DiT is never computed here, so never staged ([HexAnima]).
+                        (readDitParamsOverride(context) ?: "all=disk".takeIf { memPlan?.allDisk == true || hexTiles != null })
                             ?.let { add("--dit_params_backend"); add(it) }
                     }
                     // ⭐ Only meaningful WITH --lowram, as upstream passes it.
@@ -1073,31 +1182,37 @@ object BackendProcess {
                         // ⭐ GitHub #143: Qwen 2.1's decode on a v73 NPU (8 Gen 2, 8s Gen 3, 8s Gen 4) stacks the picture
                         // into copies, full-frame or tiled. On the CPU it is the v79 picture ([v73CpuVae], `docs/DEVICES.md` §3b).
                         if (v73CpuVae(spec, DeviceProbe.caps()) && !diagnosing) put("NM_DIT_BACKEND", BlankDiagnosis.CPU_VAE)
-                        // ⭐ The trial ([Prefs.v69Npu]): at most 3 workers + main on v69, or main's HVX deadlocks (HexAnima's
-                        // `docs/PITFALLS.md`).
-                        if (Prefs.v69Npu && belowDitNpu(DeviceProbe.caps())) put("GGML_HEXAGON_NHVX", "3")
+                        // ⭐ The NPU's HVX thread count: video's 4 ([hvxEnv]). The v69 trial's 3 is Diagnose-only since the
+                        // HexAnima route took [Prefs.v69Npu] (GitHub #104). ⚠ Before the diagnostic file, which still beats it.
+                        putAll(hvxEnv(spec?.family, false))
                         // ⭐⭐ …unless the GPU takes it ([DitGpu]): there, and wherever the person turned it on, a
                         // measured model renders on the Adreno with `dit/080`'s cuts and the tiny decoder (backend 052).
                         // ⚠ Not for a render that asked for the NPU ([ContextKey.npu]): the GPU route's tiny decoder
                         // (`NM_DIT_TAESD`) does not decode on HTP (a grey frame, demo night 3), so none of it is sent.
-                        if (!diagnosing && !npu) putAll(DitGpu.launchEnv(context, spec))
+                        // ⭐ [gpuRoute] (not diagnosing, not [npu], [DitGpu.runs]): and not a Klein 9B launch short of free
+                        // RAM (GitHub #105). ⚠ Nor the HexAnima route ([HexAnima]), whose DiT is not this engine's.
+                        if (gpuRoute && hexTiles == null) putAll(DitGpu.launchEnv(context, spec))
                         // ⭐ FLUX.1 ([Family.FLUX1], `dit/092`): CLIP-L's path, this model's or its donor's, and both its text
                         // encoders on the CPU, which is how it was measured. ⚠ Before the diagnostic override, which beats it.
                         if (spec?.family == Family.FLUX1) {
-                            (listOf(model) + spec.donorDirs(model)).map { File(it, ModelCatalog.FLUX1_CLIP_L) }.firstOrNull { it.isFile }
+                            (listOf(look) + spec.donorDirs(model)).map { File(it, ModelCatalog.FLUX1_CLIP_L) }.firstOrNull { it.isFile }
                                 ?.let { put("NM_DIT_CLIP_L", it.absolutePath) }
                             put("NM_DIT_BACKEND", FLUX1_BACKEND)
                         }
+                        ditGuidance(spec)?.let { put("NM_DIT_GUIDANCE", it) }
                         // ⭐ MiniMax H3 Image ([Family.H3IMAGE]): FastH3's text route, Qwen3-VL-4B through ClipProj (`dit/076`).
                         // The `krea2` launch has no ClipProj argument; the engine reads its path here.
                         if (spec?.family == Family.H3IMAGE) {
-                            (listOf(model) + spec.donorDirs(model)).map { File(it, ModelCatalog.H3_CLIPPROJ) }.firstOrNull { it.isFile }
+                            (listOf(look) + spec.donorDirs(model)).map { File(it, ModelCatalog.H3_CLIPPROJ) }.firstOrNull { it.isFile }
                                 ?.let { put("NM_H3_CLIPPROJ", it.absolutePath) }
                         }
+                        // ⭐ Run on: CPU ([DitRoute], the person's pick): the whole DiT on the CPU, whatever the chip.
+                        // ⚠ After FLUX.1's backend line, before the diagnostic override (which still beats it).
+                        if (!diagnosing && DitRoute.cpu(spec)) put("NM_DIT_BACKEND", BlankDiagnosis.CPU_ALL)
                         // ⭐ A model's own flow shift ([ModelSpec.flowShift]), or the node's (GitHub #129).
                         (flowShift ?: spec?.flowShift)?.let { put("NM_DIT_FLOW_SHIFT", it) }
                         // ⭐ Weights kept between renders, and Spectrum where it is turned on ([ditSpeedEnv]).
-                        if (!diagnosing) putAll(ditSpeedEnv(spec, DeviceProbe.caps().ramBytes, Prefs.ditSpectrum))
+                        if (!diagnosing && hexTiles == null) putAll(ditSpeedEnv(spec, DeviceProbe.caps().ramBytes, Prefs.ditSpectrum))
 
                         // ⚠ Diagnostic only, and absent on every ordinary launch.
                         readDitBackendOverride(context)?.let { put("NM_DIT_BACKEND", it) }
@@ -1154,7 +1269,7 @@ object BackendProcess {
                         // ⭐ Its own tokenizer, else its donor's ([ModelSpec.partsFrom]: MOSS Base borrows SFT's, backend 040).
                         if (spec?.family == Family.MOSS) put(
                             "SD_QWEN35_TOKENIZER",
-                            (File(model, "tokenizer.json").takeIf { it.isFile } ?: spec.donorDir(model)?.let { File(it, "tokenizer.json") }
+                            (File(look, "tokenizer.json").takeIf { it.isFile } ?: spec.donorDir(model)?.let { File(it, "tokenizer.json") }
                                 ?: File(model, "tokenizer.json")).absolutePath,
                         )
                         // ⭐ Wan 2.2 A14B (engine `dit/044`): its high-noise expert and Lightning's two halves, one per
@@ -1163,12 +1278,18 @@ object BackendProcess {
                         // ⭐ The arch from the chip table, so a failed DSP query cannot fall back to v73 ([ditArchEnv]).
                         ditArchEnv(DeviceProbe.caps())?.let { put("GGML_HEXAGON_ARCH", it) }
                         putAll(v69MapEnv(DeviceProbe.caps()))
+                        // ⭐ GitHub #104: the route's runners, tiles, skel path and CPU text encoder and decoder ([HexAnima.animaEnv]).
+                        hexTiles?.let {
+                            putAll(if (HexAnima.wantsMossSpec(spec)) HexAnima.mossEnv(context, model, it) else HexAnima.animaEnv(context, model, it))
+                        }
                         putAll(readDitEnvOverride(context))
                         // ⭐ Last, so a Diagnose leg wins over everything above ([BlankDiagnosis]).
                         putAll(diagnosticEnv - BlankDiagnosis.OPFILTER_ADD)
-                        val dsp = listOf(
+                        // ⭐ GitHub #104: the HexAnima skel's folder first on the route. ⚠ FastRPC reads DSP_LIBRARY_PATH before
+                        // ADSP_LIBRARY_PATH, and the runners inherit it: without it `mega_open` failed 0x80000406 (S25, 1.6.372).
+                        val dsp = (listOfNotNull(hexTiles?.let { HexAnima.skelDir(context, if (HexAnima.wantsMossSpec(spec)) "moss" else "anima", DeviceProbe.caps()).absolutePath }) + listOf(
                             runtime.absolutePath, "/vendor/lib/rfsa/adsp", "/vendor/dsp/cdsp", "/dsp",
-                        ).joinToString(";")
+                        )).joinToString(";")
                         put("ADSP_LIBRARY_PATH", dsp)
                         put("DSP_LIBRARY_PATH", dsp)
                     }
@@ -1304,6 +1425,8 @@ object BackendProcess {
                 }
             }
             val byApp = stopping === p
+            // ⭐ A crash leaves the next launch in doubt ([endWasAbnormal]); [stop] marks a stop mid-render itself.
+            if (!byApp && endWasAbnormal(byApp = false, streaming = false, lines = newestLaunch())) abnormalEndPending = true
             say("[exited $code]" + if (byApp) " (stopped by the app)" else "")
             lastExit = Exit(code, System.currentTimeMillis(), byApp, System.identityHashCode(p))
         }.apply { isDaemon = true; name = "backend-monitor" }.start()
@@ -1320,6 +1443,8 @@ object BackendProcess {
         appContext?.let { BackendKeepAliveService.release(it, BackendKeepAliveService.BACKEND) }
         p?.let {
             say("[stopping]")
+            // ⭐ Stopped with a render still streaming (the stuck-engine stop): the next launch is in doubt ([endWasAbnormal]).
+            if (Backend.streaming()) abnormalEndPending = true
             stopping = it
             it.destroy()
             // ⚠ Wait for it to be GONE before anyone relaunches: until then it
@@ -1403,10 +1528,74 @@ object BackendProcess {
     }
     private val workingBufferFails = HashMap<String, ArrayDeque<Long>>()
 
+    /**
+     * ⚠ Pure: whether a backend's end leaves the NPU in doubt for the launch after it (GitHub #154 on 1.6.369): stopped
+     * while a render was [streaming] (Cancel, the stuck-engine stop), or a crash. ⚠ Not a death FROM a map failure
+     * (GitHub #115): that is the phone's ceiling and must keep teaching, or a phone whose engine dies of it would be told
+     * "Run again" for ever.
+     */
+    internal fun endWasAbnormal(byApp: Boolean, streaming: Boolean, lines: List<String>): Boolean {
+        if (byApp && !streaming) return false
+        val mine = lines.subList(lines.indexOfLast { "Req Rcvd" in it }.coerceAtLeast(0), lines.size)
+        return mine.none { "buffer mapping failed" in it || "fastrpc_mmap failed" in it || "dsp-rsp MMAP-FAILED" in it }
+    }
+
+    /** ⭐ The last backend ended abnormally ([endWasAbnormal]) and no launch has taken that over yet. */
+    @Volatile
+    private var abnormalEndPending = false
+
+    /** ⭐ This launch followed an abnormal end, and has not rendered since: its first map failure teaches nothing. */
+    @Volatile
+    private var launchAfterAbnormalEnd = false
+
+    /** ⭐ A map failure asked for a clean restart instead of a smaller budget ([takeCleanRestart]). */
+    @Volatile
+    private var cleanRestartWanted = false
+
+    /** ⭐ Cancel cut a render ([Backend.abortInFlight]): the engine goes on in doubt, and so does the next launch. */
+    fun renderInterrupted() {
+        abnormalEndPending = true
+        launchAfterAbnormalEnd = true
+    }
+
+    /** ⭐ A render finished: the doubt is over, and the budget it ran at is one that renders ([DeviceProbe.recordDitRendered]). */
+    fun renderSucceeded() {
+        launchAfterAbnormalEnd = false
+        abnormalEndPending = false
+        val ctx = appContext ?: return
+        // ⭐ GitHub #104: MOSS's first good render on the HexAnima route frees its originals ([HexAnima.slimMoss]), only
+        // once [HexAnima.SLIM_MOSS] is on: OFF until a tester confirms a clean MOSS picture (the user, 2026-12-13).
+        if (HexAnima.SLIM_MOSS && launchedHexAnima && launchedDitModel == HexAnima.MOSS_ID) {
+            val dir = ModelCatalog.byId(HexAnima.MOSS_ID)?.dir(ctx)
+            if (dir != null) Thread { runCatching { HexAnima.slimMoss(dir) }.onFailure { Log.w(TAG, "slimMoss: ${it.message}") } }.start()
+        }
+        val caps = DeviceProbe.caps()
+        if (caps.known && caps.arch < ModelCatalog.DIT_MIN_ARCH) DeviceProbe.recordDitRendered(ctx, launchedDitModel, launchedDitBudget)
+    }
+
+    /**
+     * ⭐ [npuSpaceRefused]'s question: is this map failure the first after an abnormal end? Then the engine restarts clean
+     * ([takeCleanRestart]) and nothing is learned. Idempotent: an error explained twice gets the same answer.
+     */
+    fun restartCleanInstead(): Boolean {
+        if (!launchAfterAbnormalEnd) return false
+        // ⚠ Spent: the restart's own launch is clean, so a second map failure there teaches (a ceiling, not a Cancel).
+        abnormalEndPending = false
+        cleanRestartWanted = true
+        return true
+    }
+
+    /** ⭐ True once after [restartCleanInstead] said yes: the caller stops the backend so the next Run launches fresh. */
+    fun takeCleanRestart(): Boolean = cleanRestartWanted.also { cleanRestartWanted = false }
+
+    /** ⭐ This launch's chip budget for its model, without the learned cap: no lift goes over it ([DeviceProbe.liftFrom]). */
+    @Volatile
+    private var launchedDitCeiling: String? = null
+
     /** ⭐ A block needed more than the learned cap ([DeviceProbe.liftDitMapCap]); the changed budget relaunches. */
     fun liftDitMapCap(shortMb: Double): String? {
         val ctx = appContext ?: return null
-        return DeviceProbe.liftDitMapCap(ctx, launchedDitModel, shortMb, launchedDitBudget)
+        return DeviceProbe.liftDitMapCap(ctx, launchedDitModel, shortMb, launchedDitBudget, launchedDitCeiling)
     }
 
     /** ⚠ Moved to [DitMemoryPlan.cappedDitBudget]; a launch key applies it through [DitMemoryPlan.keyBudget]. */
