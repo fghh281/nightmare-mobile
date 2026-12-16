@@ -1,7 +1,7 @@
-# 文生图 APK —— 精简版（补丁压成 gzip，整份文件约 8 KB，手机上粘贴/上传都轻松）。
+# 文生图 APK —— 精简版（补丁压成 gzip，整份文件约 9 KB）。
 # 用法：把本文件内容整个替换掉仓库里的 .github/workflows/app-apk.yml → Commit 到 main
 #      → 自动触发一次运行 → 跑完在运行页面底部 Artifacts 下 wenshengtu-debug-apk（zip 里是 app-debug.apk）。
-# 自带补丁：提示词数量不限 + applicationId com.abrah.wenshengtu + 应用名 文生图。
+# 自带补丁（针对 1.6.389 重新生成）：提示词数量不限 + applicationId com.abrah.wenshengtu + 应用名 文生图。
 # ⚠ 必须在 GitHub 的 x86-64 runner 上编：aapt2 只有 x86-64 的 ELF，NDK 也没有 aarch64 Linux 宿主。
 name: app-apk
 on:
@@ -12,89 +12,89 @@ permissions:
   contents: read
 env:
   PATCH_GZ: |
-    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
+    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
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -102,10 +102,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # ⚠⚠ JDK 17, pinned. The runner's default is now JDK 25 (25.0.5.1), and Kotlin 2.0.21's
-      # embedded IntelliJ version parser cannot read a four-part version: it throws
-      # `IllegalArgumentException: 25.0.5.1` at CONFIGURATION time, and the build dies in 17 s
-      # before compiling anything. This step sets JAVA_HOME for every step after it, Foxlet included.
+      # ⚠⚠ JDK 17, pinned. The runner's default JDK is 25 and Kotlin 2.0.21 cannot parse its
+      # four-part version ("25.0.5.1") -> IllegalArgumentException in configuration, 17 s to fail.
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -122,7 +120,8 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ninja-build patch
-          rustup target add aarch64-linux-android
+          # docs/BUILDING.md §2 (1.6.389): Rust 1.91.0, what the release backend is built with.
+          rustup toolchain install 1.91.0 --profile minimal --target aarch64-linux-android
 
       - name: NDK 与 SDK
         run: |
@@ -141,14 +140,29 @@ jobs:
           bash tools/fetch_prebuilt_assets.sh
 
       # ⚠ bash, not ./gradlew: gradlew is committed 100644 (no exec bit) -> exit code 126.
+      # ⚠ 签名：仓库 Secret `WENSIGN_KEYSTORE_B64` 在就用它（固定密钥 —— 以后的升级可以直接覆盖安装）；
+      #   不在就用 runner 的临时 debug 密钥（每次构建都不同 —— 升级前必须先卸载旧版）。
+      #   构建完打印签名者指纹，运行日志里能看出用的是哪把钥匙。
       # ⚠ 失败时把最后 120 行写进这次运行的 Summary（运行页面顶上就能看到），不必再下载 artifact。
       - name: assembleDebug
+        env:
+          KEYSTORE_B64: ${{ secrets.WENSIGN_KEYSTORE_B64 }}
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
+          SIGN=""
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > /tmp/wenshengtu.jks
+            SIGN="-Pandroid.injected.signing.store.file=/tmp/wenshengtu.jks -Pandroid.injected.signing.store.password=wenshengtu -Pandroid.injected.signing.key.alias=wenshengtu -Pandroid.injected.signing.key.password=wenshengtu"
+            echo "签名：固定密钥（Secret WENSIGN_KEYSTORE_B64）"
+          else
+            echo "签名：runner 临时 debug 密钥 —— 升级前必须先卸载旧版"
+          fi
           set +e
-          bash ./gradlew --no-daemon --stacktrace assembleDebug > /tmp/gradle.log 2>&1
+          bash ./gradlew --no-daemon --stacktrace $SIGN assembleDebug > /tmp/gradle.log 2>&1
           code=$?
-          if [ "$code" -ne 0 ]; then
+          if [ "$code" -eq 0 ]; then
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk 2>&1 | head -4
+          else
             { echo '## assembleDebug 失败，最后 120 行'; echo '```'; tail -n 120 /tmp/gradle.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           fi
           tail -n 60 /tmp/gradle.log
