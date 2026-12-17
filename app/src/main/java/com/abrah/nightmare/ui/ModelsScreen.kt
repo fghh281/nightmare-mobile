@@ -77,6 +77,16 @@ data class ToolRow(
 )
 
 /**
+ * ⭐ GitHub #189: what a surface needs to draw the two upscale buttons as split buttons ([UpscaleSplitButton]): the
+ * rows ([com.abrah.nightmare.HarnessViewModel.upscaleButtonRows]) and the write Settings' chooser does too
+ * ([com.abrah.nightmare.HarnessViewModel.chooseUpscaler]). One value so it passes through the canvas in one parameter.
+ */
+class UpscaleButtons(
+    val rows: List<UpscalerRow>,
+    val onChoose: (com.abrah.nightmare.UpscaleSlot, String) -> Unit,
+)
+
+/**
  * ⭐ One textual-inversion embedding, listed, imported and deleted in Settings.
  *
  * ⚠ Upstream `local-dream` has an Embedding Manager (import/list/delete a
@@ -98,6 +108,11 @@ data class UpscalerRow(
     val onDisk: Long = 0,
     /** ⭐ Set on an upscale picker's row: the button it is ([com.abrah.nightmare.UpscaleSlot]), [spec] the model behind it. */
     val slot: com.abrah.nightmare.UpscaleSlot? = null,
+    /**
+     * ⭐ GitHub #189: on a picker's button row, every upscaler its dropdown offers: the same list Settings' chooser
+     * draws ([upscalerChoiceOptions]). Empty hides the dropdown.
+     */
+    val choices: List<UpscalerRow> = emptyList(),
 )
 
 /**
@@ -226,6 +241,8 @@ fun ModelsScreen(
     onCloseImport: () -> Unit = {},
     /** ⭐ "Choose a file" with the name typed (empty = the file's own). Null draws no popup. */
     onImportFile: ((name: String) -> Unit)? = null,
+    /** ⭐ TG-049: the import's "Find a model on CivitAI" ([ImportDialog]). */
+    onFindCheckpoint: (() -> Unit)? = null,
     /** ⭐ A checkpoint whose weights named no family is waiting for one ([FamilyAskDialog]). */
     familyAsk: Boolean = false,
     onAnswerFamily: (Family?) -> Unit = {},
@@ -1076,7 +1093,7 @@ fun ModelsScreen(
         }
     }
 
-    if (importOpen && onImportFile != null) ImportDialog(onDismiss = onCloseImport, onChoose = onImportFile)
+    if (importOpen && onImportFile != null) ImportDialog(onDismiss = onCloseImport, onChoose = onImportFile, onFindOnline = onFindCheckpoint)
     if (familyAsk) FamilyAskDialog(onAnswerFamily)
 
     // ⚠ All three kinds of model ask through [ConfirmDelete] — one dialog, one

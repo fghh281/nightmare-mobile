@@ -86,6 +86,7 @@
 <string name="in_use">使用中</string>
 <string name="rename_node">ノード名</string>
 <string name="run_starting">開始中…</string>
+<string name="run_forming_cd">生成中の画像</string>
 <string name="run_preparing">準備中</string>
 <string name="cancel_run">キャンセル</string>
 <string name="stop_run_title">この実行を停止しますか？</string>
@@ -332,8 +333,13 @@
 <string name="flows_open">開く</string>
 <!-- LoRA browser (docs/LORA-BROWSER.md) -->
 <string name="lb_title">LoRA を入手</string>
+<string name="lb_title_checkpoints">チェックポイントを入手</string>
+<string name="lb_checkpoint_about">これらのチェックポイントについて</string>
+<string name="lb_checkpoint_note">これらはコミュニティのチェックポイントで、アプリが提供・検証したモデルではないため、取り込めなかったり、うまく描画されなかったりする場合があります。そのまま取り込めるシリーズ（Anima、FLUX.2 Klein、Z-Image、Krea 2）向けの CivitAI のチェックポイントです。ダウンロードしたものはモデルに取り込まれ、ダウンロードしたファイルは削除されます。SD 1.5 と SDXL のチェックポイントは先に PC で変換が必要です。</string>
+<string name="import_find_online">CivitAI でモデルを探す</string>
 <string name="lb_open">オンラインで検索</string>
 <string name="lb_search_hint">LoRA を検索、または CivitAI / Hugging Face のリンクを貼り付け</string>
+<string name="lb_search_hint_checkpoints">チェックポイントを検索、または CivitAI のリンクを貼り付け</string>
 <string name="lb_sort_downloads">人気</string>
 <string name="lb_sort_rated">高評価</string>
 <string name="lb_sort_newest">新着</string>
@@ -354,6 +360,7 @@
 <string name="lb_err_bad_key">CivitAI に API キーが拒否されました。下記、または設定 → ダウンロードで確認してください。</string>
 <string name="lb_err_network">サイトに接続できませんでした：%1$s</string>
 <string name="lb_key_banner">ほとんどの CivitAI LoRA は、無料の API キーでのみダウンロードできます：civitai.com → Account settings → API Keys。</string>
+<string name="lb_key_link_checkpoints">一部のチェックポイントには CivitAI キーが必要です：設定で追加</string>
 <string name="lb_key_label">CivitAI API キー</string>
 <string name="lb_key_saved">キーを保存しました</string>
 <string name="lb_civitai_title">CivitAI</string>
@@ -576,6 +583,10 @@
 <string name="results_tri_yes">はい</string>
 <string name="results_tri_no">いいえ</string>
 <string name="results_filter_none">なし</string>
+<string name="live_preview_title">生成途中のプレビュー</string>
+<string name="live_preview_note">DiT モデル（Anima、MOSS、FLUX.2、Z-Image など）の生成中に画像ができていく様子を表示し、うまくいかない生成を早めに止められます。</string>
+<string name="live_preview_label">生成途中の画像を表示</string>
+<string name="live_preview_hint">各ステップで出力ノードに簡易プレビューを表示します。実測では、オンでもオフでも生成時間は同じで、完成画像も同一です。</string>
 <string name="png_info_title">保存される画像</string>
 <string name="png_info_note">画像がアプリの外に出るときに一緒に記録される情報です。</string>
 <string name="png_info">作り方を画像に書き込む</string>
@@ -725,6 +736,7 @@
 <string name="models_no_engine_arch">%1$s はまだこの端末の NPU（v%2$d）では動作しません：これらのモデルが使うエンジンがまだビルドされていません。SD 1.5、SDXL、Anima のモデルは動作します</string>
 <string name="dit_no_engine_arch">この NPU（v%1$d）にはまだ対応していません：これらのモデルが使うエンジンがまだビルドされていません</string>
 <string name="dit_no_hmx">%1$s では NPU の行列ユニットをオフにして動作し、CPU でデコードします：正しい画像になりますが、はるかに低速です（8s Gen 4 の Z-Image：512 で約 23 分、1024 で約 47 分）。⋮ 「NPU をテスト」はより速い修正方法を見つける助けになります</string>
+<string name="dit_i8_hmx">%1$s では NPU の行列ユニットを 8 ビットモードで使い（16 ビットモードは絵が正しくなりません）、CPU でデコードします。起動のたびに確認し、8 ビットモードも正しくなければユニットをオフにして動作します（絵は正しいが、ずっと遅くなります）</string>
 <string name="dit_hvx_only">%1$s では DiT モデルは CPU で動作します：そこの NPU は最初のステップを終えられません。低速です：512x512 の画像に約 15〜20 分かかります</string>
 <string name="dit_chip_blocked">まだ %1$s では動作しません：そこでのテストはどれもノイズになりました。インストールされている場合は、削除すると容量が空きます</string>
 <string name="test_npu">NPU をテスト</string>
@@ -785,7 +797,7 @@
 <string name="hint_mask_feather">マスクの縁をぼかします</string>
 <string name="hint_only_masked_full">マスク周辺の切り抜き範囲で生成します：塗った場所はより精細に、画像の残りはフル解像度を保ちます。マスクが画像の大部分を覆う場合は無視されます。</string>
 <string name="hint_stitch_full">オフ：結果は選んだフレームです。オン：元の写真全体に、写真自体のサイズで貼り戻されます。</string>
-<string name="hint_upscaler">実写かアニメか。それぞれが使うモデルは「設定」の「モデル」で選べます</string>
+<string name="hint_upscaler">実写かアニメか。それぞれの矢印で使うモデルを選べます(「設定」の「モデル」と同じ)</string>
 <string name="hint_tap_select">手で塗る代わりに、マスクエディタでオブジェクトをタップして選択します</string>
 <string name="hint_pick_select">手で塗る代わりに、新しい写真ごとに服、顔、髪、靴、バッグを自動でマスクします</string>
 <string name="hint_auto_crop_inpaint">写真全体が収まるようにし、フレームに入らない部分はパディングします。クロップウィンドウはありません</string>
@@ -1439,6 +1451,7 @@
 <string name="mb_badge_8steps">8 ステップ</string>
 <string name="picture_cd_save_frame">このフレームをギャラリーに保存</string>
 <string name="clip_frame_saved">フレームをギャラリーに保存しました</string>
+<string name="clip_cd_seek">クリップの再生位置</string>
 <string name="clip_frame_failed">このフレームは保存できませんでした</string>
 <string name="theme_black">ブラック (AMOLED)</string>
 <string name="theme_black_note">完全な黒の背景によるダークテーマ：OLED 画面で電力を節約できます</string>
@@ -1680,4 +1693,17 @@ Nightmare は、このモデルを使用する箇所に \"Powered by MiniMax-H3-
     <string name="music_cover_choose">曲を選ぶ</string>
     <string name="music_cover_none">曲なし。YuE2 が自分でメロディを書きます。曲を選ぶと、そのメロディで歌詞を歌います。</string>
     <string name="music_cover_clear">カバーの曲を外す</string>
+    <string name="results_cd_upscale_selected">選択した画像をアップスケール</string>
+    <string name="upscale_batch_notice">%3$s でアップスケール中（%1$d / %2$d）… 完了したものから新しい結果としてここに表示されます。</string>
+    <string name="upscale_batch_done">%2$d 枚中 %1$d 枚をアップスケールしました。新しい結果として保存されました</string>
+    <string name="upscale_batch_done_some">%2$d 枚中 %1$d 枚をアップスケールしました。失敗：%3$d。スキップ：%4$d（クリップ、またはその倍率では大きすぎる画像）</string>
+    <string name="upscale_batch_stopped">停止しました。%2$d 枚中 %1$d 枚をアップスケール済み。失敗：%3$d。スキップ：%4$d</string>
+    <plurals name="upscale_batch_title">
+        <item quantity="other">%1$d 枚の画像をアップスケール</item>
+    </plurals>
+    <string name="upscale_batch_body">1 枚ずつ順に処理し、それぞれ新しい項目として保存します。元の画像は残ります。クリップと、その倍率では大きすぎる画像はスキップされます。キャンセルで停止できます。</string>
+    <string name="upscale_model_using">使用中：%1$s</string>
+    <string name="upscale_cd_choose_model">%1$s のモデルを選ぶ</string>
+<string name="fold_expanded">展開済み</string>
+<string name="fold_collapsed">折りたたみ済み</string>
 </resources>

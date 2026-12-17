@@ -327,6 +327,8 @@ fun NodeInspector(
     onUpscale: ((String) -> Unit)? = null,
     /** ⭐ Apply one post-processing step to the last picture now ([com.abrah.nightmare.HarnessViewModel.applyPostNow]). */
     onApplyPostNow: ((String) -> Unit)? = null,
+    /** ⭐ GitHub #189: the two upscale buttons as split buttons in the Output's Upscale settings; null keeps plain chips. */
+    upscaleButtons: com.abrah.nightmare.ui.UpscaleButtons? = null,
     /** ⭐⭐⭐ Drop the enlargement, keeping what the node received. */
     onDropEnlargement: ((String) -> Unit)? = null,
     /** ⭐⭐⭐ Drop what the node received, keeping the enlargement. */
@@ -557,6 +559,7 @@ fun NodeInspector(
             installedModels = installedModels,
             onSetModel = onSetModel,
             preview = shownId?.let(imageFor),
+            previewLive = isLiveFrame(shownId),
             onViewFullscreen = { shownId?.let(onViewFullscreen) },
             // ⭐ Upscale's BEFORE half — see [beforeId] above.
             beforeImage = beforeId?.let(imageFor),
@@ -797,6 +800,7 @@ fun NodeInspector(
                 ?.let { up -> { up(nodeId) } },
             onDropEnlargement = onDropEnlargement?.let { d -> { d(nodeId) } },
             onApplyPostNow = onApplyPostNow,
+            upscaleButtons = upscaleButtons,
             // ⚠⚠ Dimmed only while an enlargement is ON the node — the user's
             // call, 2026-09-23: after the Made picture is binned, the Received
             // one must be upscalable again, even with the box still ticked.
@@ -1008,6 +1012,8 @@ internal fun NodeInspectorBody(
     onSetModel: (String, String) -> Unit = { _, _ -> },
     /** The picture this node is showing, if any. */
     preview: ImageBitmap? = null,
+    /** ⭐ [preview] is a sampler's picture forming ([isLiveFrame]), not a result. */
+    previewLive: Boolean = false,
     onViewFullscreen: () -> Unit = {},
     /**
      * ⭐ What a before/after node RECEIVED (`image.upscale` only) — drawn
@@ -1193,6 +1199,8 @@ internal fun NodeInspectorBody(
     busy: Boolean = false,
     /** ⭐ A post-processing card's button: apply that step to the last picture now ([com.abrah.nightmare.HarnessViewModel.applyPostNow]). */
     onApplyPostNow: ((String) -> Unit)? = null,
+    /** ⭐ GitHub #189: the two upscale buttons as split buttons in the Output's Upscale settings; null keeps plain chips. */
+    upscaleButtons: com.abrah.nightmare.ui.UpscaleButtons? = null,
     /** ⭐⭐ What made this picture — the rows for [com.abrah.nightmare.ui.ResultInfoDialog]. */
     onInfo: (() -> List<Pair<String, String>>)? = null,
     /** ⚠ For a golden only: draw the inpaint popup's tab INLINE, since a Dialog is a window a screenshot cannot reach. */
@@ -2378,7 +2386,7 @@ internal fun NodeInspectorBody(
         NodeResultPreview(
             node = node, preview = preview, cropSource = cropSource, maskSource = maskSource,
             beforeImage = beforeImage, clip = clip, hasClip = hasClip, upscaledFocus = upscaledFocus,
-            runFrame = runFrame, runFrameAspect = runFrameAspect, faceNode = faceNode, drivingVideo = drivingVideo,
+            runFrame = runFrame, runFrameAspect = runFrameAspect, previewLive = previewLive, faceNode = faceNode, drivingVideo = drivingVideo,
             onViewFullscreen = onViewFullscreen, onEditFace = { faceEditing = true },
             onSaveImage = onSaveImage, onShareImage = onShareImage, onSendImage = onSendImage,
             onStarImage = onStarImage, favourite = favourite, keepDisabledReason = keepDisabledReason,
@@ -2406,7 +2414,11 @@ internal fun NodeInspectorBody(
         // screen by hand is how you get a different picture and no idea why.
         // ⚠⚠ On the OUTPUT node only — the one place a result is shown
         // (§5.7). An inpaint node carried it too (the user, 2026-09-17).
-        preview?.takeIf { cropSource == null && maskSource == null }?.let { sizeAndSeed(it) }
+        // ⚠ Only under a RESULT ([outputSlot]): during a run the picture forming is the 128x128 projection, and its
+        // size read as the render's (the user, 1.6.404 walkthrough).
+        if (node.type != "core.output" || outputSlot(runFrame != null, previewLive) == OutputSlot.RESULT) {
+            preview?.takeIf { cropSource == null && maskSource == null }?.let { sizeAndSeed(it) }
+        }
 
         // ⭐ The popup for whichever knob's BAT icon was tapped.
         // ⭐ The LoRA picker, opened from the knob's own row below.
@@ -2796,9 +2808,7 @@ internal fun NodeInspectorBody(
                     summary = outputPostSummary(w.name, widgets, node.params),
                     settings = if (settingWidgets.isEmpty()) null else {
                         {
-                            for (s in settingWidgets) OutputPostSetting(s, node.params[s.name] ?: s.default.orEmpty()) {
-                                onSetParam(nodeId, s.name, it)
-                            }
+                            for (s in settingWidgets) OutputPostSetting(s, node.params[s.name] ?: s.default.orEmpty(), { onSetParam(nodeId, s.name, it) }, upscaleButtons)
                         }
                     },
                 )

@@ -73,6 +73,7 @@
     <string name="in_use">Используется</string>
     <string name="rename_node">Имя узла</string>
     <string name="run_starting">запуск…</string>
+    <string name="run_forming_cd">Изображение формируется</string>
     <string name="run_preparing">подготовка</string>
     <string name="cancel_run">Отмена</string>
     <string name="stop_run_title">Остановить запуск?</string>
@@ -320,8 +321,13 @@
     <string name="flows_open">Открыть</string>
     <!-- LoRA browser (docs/LORA-BROWSER.md) -->
     <string name="lb_title">Найти LoRA</string>
+    <string name="lb_title_checkpoints">Найти чекпойнты</string>
+    <string name="lb_checkpoint_about">Об этих чекпойнтах</string>
+    <string name="lb_checkpoint_note">Это чекпойнты сообщества, а не модели, которые приложение поставляет или проверяет, поэтому некоторые могут не импортироваться или давать плохой результат. Чекпойнты с CivitAI для семейств, которые импортируются как есть: Anima, FLUX.2 Klein, Z-Image и Krea 2. Загруженный файл импортируется в «Модели» и затем удаляется. Чекпойнты SD 1.5 и SDXL сначала нужно сконвертировать на ПК.</string>
+    <string name="import_find_online">Найти модель на CivitAI</string>
     <string name="lb_open">Искать онлайн</string>
     <string name="lb_search_hint">Поиск LoRA или ссылка на CivitAI / Hugging Face</string>
+    <string name="lb_search_hint_checkpoints">Искать чекпойнты или вставьте ссылку CivitAI</string>
     <string name="lb_sort_downloads">Популярные</string>
     <string name="lb_sort_rated">Лучшие</string>
     <string name="lb_sort_newest">Новые</string>
@@ -342,6 +348,7 @@
     <string name="lb_err_bad_key">CivitAI отклонил API-ключ. Проверьте его ниже или в Настройки → Загрузки.</string>
     <string name="lb_err_network">Не удалось связаться с сайтом: %1$s</string>
     <string name="lb_key_banner">Большинство LoRA с CivitAI скачиваются только с вашим бесплатным API-ключом: civitai.com → Account settings → API Keys.</string>
+    <string name="lb_key_link_checkpoints">Некоторым чекпойнтам нужен ключ CivitAI: добавьте его в Настройках</string>
     <string name="lb_key_label">API-ключ CivitAI</string>
     <string name="lb_key_saved">Ключ сохранён</string>
     <string name="lb_civitai_title">CivitAI</string>
@@ -577,6 +584,10 @@
     <string name="results_tri_yes">Да</string>
     <string name="results_tri_no">Нет</string>
     <string name="results_filter_none">Ничего</string>
+    <string name="live_preview_title">Картинка в процессе</string>
+    <string name="live_preview_note">Смотрите, как картинка складывается, пока работает DiT-модель (Anima, MOSS, FLUX.2, Z-Image и другие), чтобы вовремя остановить неудачный запуск.</string>
+    <string name="live_preview_label">Показывать картинку в процессе</string>
+    <string name="live_preview_hint">Грубый предпросмотр на узле вывода на каждом шаге. Измерено: с ним и без него генерация занимает одинаковое время, а готовая картинка та же самая.</string>
     <string name="png_info_title">Сохранённые картинки</string>
     <string name="png_info_note">Что картинка несёт с собой, покидая приложение.</string>
     <string name="png_info">Записывать в картинку, как она сделана</string>
@@ -726,6 +737,7 @@
     <string name="models_no_engine_arch">%1$s пока не работает на NPU этого телефона (v%2$d): движок этих моделей для него ещё не собран. Модели SD 1.5, SDXL и Anima работают</string>
     <string name="dit_no_engine_arch">Пока не на этом NPU (v%1$d): движок этих моделей для него ещё не собран</string>
     <string name="dit_no_hmx">На %1$s работает с выключенным матричным блоком NPU и декодирует на CPU: картинки правильные, но намного медленнее (Z-Image на 8s Gen 4: около 23 мин при 512, 47 мин при 1024). ⋮ Проверить NPU поможет найти более быстрое решение</string>
+    <string name="dit_i8_hmx">На %1$s работает на матричном блоке NPU в 8-битном режиме (16-битный даёт неверные картинки) и декодирует на CPU. Проверяется при каждом запуске: если и 8-битный режим неверен, блок выключается, картинки верные, но намного медленнее</string>
     <string name="dit_hvx_only">На %1$s DiT-модели работают на CPU: NPU там не завершает даже первый шаг. Медленно: картинка 512x512 занимает примерно 15–20 минут</string>
     <string name="dit_chip_blocked">Пока не работает на %1$s: каждый тест там давал шум. Если модель установлена, удаление освободит место</string>
     <string name="test_npu">Проверить NPU</string>
@@ -786,7 +798,7 @@
     <string name="hint_mask_feather">смягчить край маски</string>
     <string name="hint_only_masked_full">Генерировать в области вокруг маски: больше деталей там, где вы рисовали, а остальная часть сохраняет полное разрешение. Игнорируется, если маска покрывает почти всё изображение.</string>
     <string name="hint_stitch_full">Выкл.: результатом будет выбранный кадр. Вкл.: он вставляется обратно в исходное фото с его размером.</string>
-    <string name="hint_upscaler">«Реализм» или «Аниме»: модель за каждой кнопкой выбирается в Настройках, раздел «Модели»</string>
+    <string name="hint_upscaler">«Реализм» или «Аниме»: стрелка рядом с каждой кнопкой выбирает её модель, как в Настройках, раздел «Модели»</string>
     <string name="hint_tap_select">нажмите объект в редакторе маски, чтобы выбрать его вместо рисования вручную</string>
     <string name="hint_pick_select">автоматически маскировать одежду, лицо, волосы, обувь или сумку на каждом новом фото вместо рисования вручную</string>
     <string name="hint_auto_crop_inpaint">вместить всё фото с заполнением пустот: без окна обрезки</string>
@@ -1452,6 +1464,7 @@
     <string name="mb_badge_8steps">8 шагов</string>
     <string name="picture_cd_save_frame">Сохранить этот кадр в галерею</string>
     <string name="clip_frame_saved">Кадр сохранён в галерею</string>
+    <string name="clip_cd_seek">Позиция в клипе</string>
     <string name="clip_frame_failed">Не удалось сохранить этот кадр</string>
     <string name="theme_black">Чёрная (AMOLED)</string>
     <string name="theme_black_note">Тёмная с настоящим чёрным фоном: экономит заряд на OLED-экранах</string>
@@ -1686,4 +1699,20 @@
     <string name="music_cover_choose">Выбрать песню</string>
     <string name="music_cover_none">Песни нет. YuE2 пишет свою мелодию; выберите песню, чтобы спеть ваши слова на её мелодию.</string>
     <string name="music_cover_clear">Убрать песню для кавера</string>
+    <string name="results_cd_upscale_selected">увеличить выбранные изображения</string>
+    <string name="upscale_batch_notice">Увеличиваю %1$d из %2$d с помощью %3$s… каждый результат появится здесь.</string>
+    <string name="upscale_batch_done">Увеличено %1$d из %2$d. Сохранено как новые результаты</string>
+    <string name="upscale_batch_done_some">Увеличено %1$d из %2$d. Не удалось: %3$d. Пропущено: %4$d (клипы или слишком большие для этого размера)</string>
+    <string name="upscale_batch_stopped">Остановлено. Увеличено %1$d из %2$d. Не удалось: %3$d. Пропущено: %4$d</string>
+    <plurals name="upscale_batch_title">
+        <item quantity="one">Увеличить %1$d изображение</item>
+        <item quantity="few">Увеличить %1$d изображения</item>
+        <item quantity="many">Увеличить %1$d изображений</item>
+        <item quantity="other">Увеличить %1$d изображения</item>
+    </plurals>
+    <string name="upscale_batch_body">По очереди, каждое сохраняется как новый элемент; оригиналы остаются. Клипы и слишком большие для выбранного размера изображения пропускаются. Отмена останавливает работу.</string>
+    <string name="upscale_model_using">Модель: %1$s</string>
+    <string name="upscale_cd_choose_model">выбрать модель для %1$s</string>
+    <string name="fold_expanded">Развёрнуто</string>
+    <string name="fold_collapsed">Свёрнуто</string>
 </resources>

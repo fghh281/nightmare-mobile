@@ -6,6 +6,8 @@ import com.abrah.nightmare.ui.StudioTextButton
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -109,15 +111,23 @@ fun LoraBrowserContent(
     onSaveKey: (String) -> Unit,
     onDownload: (label: String, version: Version) -> Unit,
     onCancel: () -> Unit,
+    /**
+     * ⭐ TG-049: LoRAs (a node's list) or checkpoints (the Models import). Checkpoints: CivitAI only, the families that
+     * import a CivitAI file as it is ([LoraSources.CHECKPOINT_TARGETS]), no LoRA size cap; [onDownloadCheckpoint] imports.
+     */
+    kind: LoraSources.Kind = LoraSources.Kind.LORA,
+    onDownloadCheckpoint: (label: String, version: Version, target: Target) -> Unit = { _, _, _ -> },
+    /** ⭐ Checkpoints: the key link opens Settings on its CivitAI key ([SettingsFocus.CIVITAI_KEY]). */
+    onOpenKeySettings: () -> Unit = {},
     search: suspend (Source, Target, String, Sort, String?) -> Page = { src, t, q, s, c ->
-        withContext(Dispatchers.IO) { LoraSources.search(src, t, q, s, c, mature, civitaiKey.ifBlank { null }) }
+        withContext(Dispatchers.IO) { LoraSources.search(src, t, q, s, c, mature, civitaiKey.ifBlank { null }, kind) }
     },
     details: suspend (Hit, Target) -> Hit = { h, t -> withContext(Dispatchers.IO) { LoraSources.details(h, t) } },
     /** ⚠ A pasted link → the one model it names. */
     resolveLink: suspend (LoraSources.Link, Target) -> Hit? = { link, t ->
         withContext(Dispatchers.IO) {
             when (link) {
-                is LoraSources.Link.Civitai -> LoraSources.civitaiModel(link.modelId, t, mature, civitaiKey.ifBlank { null })
+                is LoraSources.Link.Civitai -> LoraSources.civitaiModel(link.modelId, t, mature, civitaiKey.ifBlank { null }, kind)
                 is LoraSources.Link.HuggingFace -> LoraSources.hfRepo(link.repo, t)
             }
         }
@@ -126,6 +136,13 @@ fun LoraBrowserContent(
 ) {
     var target by remember { mutableStateOf(initialTarget) }
     var source by remember { mutableStateOf(Source.CIVITAI) }
+    val checkpoints = kind == LoraSources.Kind.CHECKPOINT
+    val targets = if (checkpoints) LoraSources.CHECKPOINT_TARGETS else Target.entries
+    // ⭐ What "Added" is decided by, the size cap and the download: a checkpoint is imported, not kept as a file here.
+    val shownInstalled = if (checkpoints) emptySet() else installed
+    val sizeCap = if (checkpoints) Long.MAX_VALUE else LoraSources.MAX_LORA_BYTES
+    val download: (String, Version) -> Unit =
+        if (checkpoints) { label, v -> onDownloadCheckpoint(label, v, target) } else onDownload
     var sort by remember { mutableStateOf(Sort.DOWNLOADS) }
     var query by remember { mutableStateOf("") }
     // ⚠ Bumped by Enter and by a pill: the next search skips the debounce.
@@ -136,6 +153,8 @@ fun LoraBrowserContent(
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<Throwable?>(null) }
     var selected by remember { mutableStateOf<Hit?>(null) }
+    // ⭐ Checkpoints: the description is folded until asked for.
+    var aboutOpen by remember { mutableStateOf(false) }
     // ⚠ Out here, not in the list: opening a LoRA takes the list out of composition, and a state
     // remembered inside it came back at the top every time (a tester, 2026-10-17).
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -157,7 +176,7 @@ fun LoraBrowserContent(
         listState.scrollToItem(0)
         loading = true
         error = null
-        val key = "$source|$target|$sort|$q|$mature|${civitaiKey.isNotBlank()}"
+        val key = "$kind|$source|$target|$sort|$q|$mature|${civitaiKey.isNotBlank()}"
         val result = runCatching {
             cache[key] ?: run {
                 val link = LoraSources.parseLink(q)
@@ -188,64 +207,105 @@ fun LoraBrowserContent(
         // ⚠ Back leaves the LoRA before it leaves the sheet, as a Models family page does.
         BackHandler { selected = null }
         LoraDetail(
-            shown, target, installed, fetch, fetchError, busy, civitaiKey, onSaveKey, onDownload, onCancel,
-            details = details, onBack = { selected = null },
+            shown, target, shownInstalled, fetch, fetchError, busy, civitaiKey, onSaveKey, download, onCancel,
+            details = details, onBack = { selected = null }, sizeCap = sizeCap,
         )
         return@Column
     }
 
     // ⭐ The family pills, then search, then source and sort.
-    ScreenHeader(stringResource(R.string.lb_title), onClose = null)
-    // ⚠ Its own scrolling row under the title since 1.6.146: seven families do not fit beside it,
-    // and a scrolling row in the header's slot took the whole width and hid the title.
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(androidx.compose.foundation.rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        for (t in Target.entries) Pill(t.label, t == target) { immediate = true; target = t }
-    }
-    if (target.experimental) {
-        com.abrah.nightmare.canvas.ExperimentalLoraNote(Modifier.fillMaxWidth().padding(top = 8.dp))
-    }
-    SearchBox(
-        query, { query = it },
-        modifier = Modifier.padding(top = 8.dp),
-        hint = stringResource(R.string.lb_search_hint),
-        onSubmit = { immediate = true; now++ },
-    )
-    Row(
-        Modifier.fillMaxWidth().padding(top = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        for (s in Source.entries) Pill(sourceLabel(s), s == source) { immediate = true; source = s }
-        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-            PillMenu(Sort.entries, sort, { sortLabel(it) }) { immediate = true; sort = it }
-        }
-    }
-    if (source == Source.CIVITAI && civitaiKey.isBlank()) {
-        // ⭐ The [FamilyHeader] note's card: grey prose on `surfaceContainer`.
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-        ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    stringResource(R.string.lb_key_banner),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+    // ⭐ Checkpoints: the title, the fold, the pills, the search and the key line are the FIRST ITEM of the list, so they
+    // scroll away and the results get the whole height (1.6.408). The LoRA browser keeps them pinned, as before.
+    val header: @Composable ColumnScope.() -> Unit = {
+        ScreenHeader(stringResource(if (checkpoints) R.string.lb_title_checkpoints else R.string.lb_title), onClose = null)
+        if (checkpoints) {
+            // ⭐ The description folds to one line (1.6.408, the user's walkthrough: five lines of prose left the list no
+            // room). The SAME fold header the node inspector's More options uses; its first sentence is the disclaimer.
+            // ⚠ The colour SET: the fold's title takes the inherited content colour, which is black outside a Surface.
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.material3.LocalContentColor provides MaterialTheme.colorScheme.onSurface,
+            ) {
+                com.abrah.nightmare.canvas.MoreOptionsHeader(
+                    open = aboutOpen, on = emptyList(), onToggle = { aboutOpen = !aboutOpen },
+                    title = R.string.lb_checkpoint_about, minHeight = 48.dp,
                 )
-                CivitaiKeyField(civitaiKey, onSaveKey)
+            }
+            if (aboutOpen) Text(
+                stringResource(R.string.lb_checkpoint_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 8.dp),
+            )
+        }
+        // ⚠ Its own scrolling row under the title since 1.6.146: seven families do not fit beside it,
+        // and a scrolling row in the header's slot took the whole width and hid the title.
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(androidx.compose.foundation.rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            for (t in targets) Pill(t.label, t == target) { immediate = true; target = t }
+        }
+        if (target.experimental && !checkpoints) {
+            com.abrah.nightmare.canvas.ExperimentalLoraNote(Modifier.fillMaxWidth().padding(top = 8.dp))
+        }
+        SearchBox(
+            query, { query = it },
+            modifier = Modifier.padding(top = 8.dp),
+            hint = stringResource(if (checkpoints) R.string.lb_search_hint_checkpoints else R.string.lb_search_hint),
+            onSubmit = { immediate = true; now++ },
+        )
+        Row(
+            Modifier.fillMaxWidth().padding(top = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            for (s in Source.entries) {
+                if (checkpoints && s != Source.CIVITAI) continue
+                Pill(sourceLabel(s), s == source) { immediate = true; source = s }
+            }
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                PillMenu(Sort.entries, sort, { sortLabel(it) }) { immediate = true; sort = it }
             }
         }
+        if (checkpoints && civitaiKey.isBlank()) {
+            // ⭐ Checkpoints: one line to Settings' key, not the key card (1.6.407, the user's walkthrough: the card left
+            // the list barely visible). Most checkpoints download without a key; a version that needs one asks on its card.
+            Text(
+                stringResource(R.string.lb_key_link_checkpoints),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.studio.accentText,
+                maxLines = 2,
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                    .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onOpenKeySettings)
+                    .heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically),
+            )
+        } else if (source == Source.CIVITAI && civitaiKey.isBlank()) {
+            // ⭐ The [FamilyHeader] note's card: grey prose on `surfaceContainer`.
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        stringResource(R.string.lb_key_banner),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    CivitaiKeyField(civitaiKey, onSaveKey)
+                }
+            }
+        }
+
     }
+    if (!checkpoints) header()
 
     LazyColumn(
-        Modifier.weight(1f).fillMaxWidth().padding(top = 12.dp),
+        Modifier.weight(1f).fillMaxWidth().padding(top = if (checkpoints) 0.dp else 12.dp),
         state = listState,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        if (checkpoints) item(key = "header") { Column(Modifier.fillMaxWidth()) { header() } }
         if (loading && hits.isEmpty()) {
             item { Status(stringResource(R.string.lb_searching), spinner = true) }
         }
@@ -258,7 +318,7 @@ fun LoraBrowserContent(
             item { Status(stringResource(R.string.lb_no_results)) }
         }
         items(hits, key = { "${it.source}|${it.id}" }) { hit ->
-            LoraHitCard(hit, target, installed) { selected = hit }
+            LoraHitCard(hit, target, shownInstalled) { selected = hit }
         }
         val cursor = next
         if (cursor != null && hits.isNotEmpty()) {
@@ -404,6 +464,7 @@ private fun ColumnScope.LoraDetail(
     onCancel: () -> Unit,
     details: suspend (Hit, Target) -> Hit,
     onBack: () -> Unit,
+    sizeCap: Long = LoraSources.MAX_LORA_BYTES,
 ) {
     val uri = LocalUriHandler.current
     val full by produceState<Result<Hit>?>(initialValue = if (hit.versions.isNotEmpty()) Result.success(hit) else null, hit) {
@@ -446,7 +507,7 @@ private fun ColumnScope.LoraDetail(
                 item { ErrorNotice(failureText(e), Modifier.fillMaxWidth(), reportable = e !is LoraSources.Failure) }
             }
             else -> items(result.getOrThrow().versions, key = { it.id }) { v ->
-                VersionCard(hit, v, installed, fetch, fetchError, busy, civitaiKey, onSaveKey, onDownload, onCancel)
+                VersionCard(hit, v, installed, fetch, fetchError, busy, civitaiKey, onSaveKey, onDownload, onCancel, sizeCap)
             }
         }
     }
@@ -465,11 +526,12 @@ private fun VersionCard(
     onSaveKey: (String) -> Unit,
     onDownload: (String, Version) -> Unit,
     onCancel: () -> Unit,
+    sizeCap: Long = LoraSources.MAX_LORA_BYTES,
 ) {
     val file = v.file
     val here = file?.name?.let { it in installed } == true
     val progress = fetch?.takeIf { it.first == v.id }?.second
-    val tooLarge = file != null && file.bytes > LoraSources.MAX_LORA_BYTES
+    val tooLarge = file != null && file.bytes > sizeCap
     val size = file?.let { "${it.bytes shr 20} MB" }
     val status = when {
         here -> listOfNotNull(stringResource(R.string.mb_status_installed), size)

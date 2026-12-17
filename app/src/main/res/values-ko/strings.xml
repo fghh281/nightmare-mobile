@@ -79,6 +79,7 @@
     <string name="in_use">사용 중</string>
     <string name="rename_node">노드 이름</string>
     <string name="run_starting">시작 중…</string>
+    <string name="run_forming_cd">만들어지는 중인 그림</string>
     <string name="run_preparing">준비 중</string>
     <string name="cancel_run">취소</string>
     <string name="stop_run_title">실행을 중지할까요?</string>
@@ -316,8 +317,13 @@
     <string name="models_rename_title">이 모델 이름 바꾸기</string>
     <string name="flows_open">열기</string>
     <string name="lb_title">LoRA 받기</string>
+    <string name="lb_title_checkpoints">체크포인트 받기</string>
+    <string name="lb_checkpoint_about">이 체크포인트 안내</string>
+    <string name="lb_checkpoint_note">이 체크포인트는 커뮤니티 모델이며 앱이 제공하거나 테스트한 모델이 아니므로, 일부는 가져오지 못하거나 결과가 좋지 않을 수 있습니다. 그대로 가져올 수 있는 계열(Anima, FLUX.2 Klein, Z-Image, Krea 2)을 위한 CivitAI 체크포인트입니다. 받은 파일은 모델로 가져온 뒤 삭제됩니다. SD 1.5와 SDXL 체크포인트는 먼저 PC에서 변환해야 합니다.</string>
+    <string name="import_find_online">CivitAI에서 모델 찾기</string>
     <string name="lb_open">온라인 검색</string>
     <string name="lb_search_hint">LoRA를 검색하거나 CivitAI, Hugging Face 링크를 붙여넣으세요</string>
+    <string name="lb_search_hint_checkpoints">체크포인트 검색 또는 CivitAI 링크 붙여넣기</string>
     <string name="lb_sort_downloads">인기순</string>
     <string name="lb_sort_rated">평점순</string>
     <string name="lb_sort_newest">최신순</string>
@@ -338,6 +344,7 @@
     <string name="lb_err_bad_key">CivitAI가 API 키를 거부했습니다. 아래나 설정 → 다운로드에서 확인하세요.</string>
     <string name="lb_err_network">사이트에 연결하지 못했습니다: %1$s</string>
     <string name="lb_key_banner">대부분의 CivitAI LoRA는 무료 API 키가 있어야 받을 수 있습니다: civitai.com → 계정 설정 → API Keys.</string>
+    <string name="lb_key_link_checkpoints">일부 체크포인트는 CivitAI 키가 필요합니다: 설정에서 추가하세요</string>
     <string name="lb_key_label">CivitAI API 키</string>
     <string name="lb_key_saved">키 저장됨</string>
     <string name="lb_civitai_title">CivitAI</string>
@@ -561,6 +568,10 @@
     <string name="results_tri_yes">예</string>
     <string name="results_tri_no">아니오</string>
     <string name="results_filter_none">없음</string>
+    <string name="live_preview_title">생성 중 미리보기</string>
+    <string name="live_preview_note">DiT 모델(Anima, MOSS, FLUX.2, Z-Image 등)이 생성하는 동안 그림이 만들어지는 모습을 보여 주므로, 잘못된 시작을 일찍 멈출 수 있습니다.</string>
+    <string name="live_preview_label">생성 중인 그림 표시</string>
+    <string name="live_preview_hint">단계마다 출력 노드에 대략적인 미리보기를 보여 줍니다. 측정 결과 켜도 꺼도 생성 시간이 같고 완성된 그림도 똑같습니다.</string>
     <string name="png_info_title">저장된 그림</string>
     <string name="png_info_note">그림이 앱을 떠날 때 함께 지니는 것.</string>
     <string name="png_info">어떻게 만들었는지 그림에 기록</string>
@@ -710,6 +721,7 @@
     <string name="models_no_engine_arch">%1$s은(는) 이 폰의 NPU(v%2$d)에서 아직 돌지 않습니다: 이 모델들이 쓰는 엔진이 아직 그것을 위해 만들어지지 않았습니다. SD 1.5, SDXL, Anima 모델은 돕니다</string>
     <string name="dit_no_engine_arch">이 NPU(v%1$d)에서는 아직 안 됩니다: 이 모델들이 쓰는 엔진이 아직 그것을 위해 만들어지지 않았습니다</string>
     <string name="dit_no_hmx">%1$s에서는 NPU의 행렬 장치를 끄고 CPU에서 디코딩합니다: 그림은 맞지만 훨씬 느립니다(Z-Image, 8s Gen 4: 512에서 약 23분, 1024에서 47분). ⋮ NPU 테스트로 더 빠른 해결책을 찾을 수 있습니다</string>
+    <string name="dit_i8_hmx">%1$s에서는 NPU의 행렬 장치를 8비트 모드로 쓰고(16비트 모드는 그림이 틀립니다) CPU에서 디코딩합니다. 시작할 때마다 확인하며, 8비트 모드도 틀리면 장치를 끄고 실행합니다(그림은 맞지만 훨씬 느립니다)</string>
     <string name="dit_hvx_only">%1$s에서는 DiT 모델이 CPU에서 돕니다: 그 NPU는 첫 스텝을 끝내지 못합니다. 느립니다: 512x512 그림 한 장에 약 15~20분</string>
     <string name="dit_chip_blocked">%1$s에서는 아직 돌지 않습니다: 거기서의 모든 테스트가 노이즈를 냈습니다. 설치되어 있다면 삭제해 공간을 확보하세요</string>
     <string name="test_npu">NPU 테스트</string>
@@ -770,7 +782,7 @@
     <string name="hint_mask_feather">마스크 가장자리를 부드럽게</string>
     <string name="hint_only_masked_full">마스크 주변을 잘라 그 위에서 생성: 칠한 곳은 더 자세하고, 나머지 그림은 원래 해상도를 유지합니다. 마스크가 그림 대부분을 덮으면 무시됩니다.</string>
     <string name="hint_stitch_full">끔: 결과가 고른 프레임입니다. 켬: 원본 사진 전체에, 사진 자기 크기로 다시 붙습니다.</string>
-    <string name="hint_upscaler">리얼 또는 애니. 각각이 쓰는 모델은 설정의 모델 탭에서 고릅니다</string>
+    <string name="hint_upscaler">리얼 또는 애니. 각각의 화살표로 쓸 모델을 고릅니다(설정의 모델 탭과 같음)</string>
     <string name="hint_tap_select">마스크 편집기에서 개체를 탭해 선택합니다. 손으로 칠하는 대신</string>
     <string name="hint_pick_select">옷, 얼굴, 머리, 신발, 가방을 새 사진마다 자동으로 마스크합니다. 손으로 칠하는 대신</string>
     <string name="hint_auto_crop_inpaint">사진 전체를 맞추고, 프레임을 채우지 못하는 곳은 여백으로 둡니다. 크롭 창 없음</string>
@@ -1421,6 +1433,7 @@
     <string name="mb_badge_8steps">8 스텝</string>
     <string name="picture_cd_save_frame">이 프레임을 갤러리에 저장</string>
     <string name="clip_frame_saved">프레임을 갤러리에 저장했습니다</string>
+    <string name="clip_cd_seek">클립 재생 위치</string>
     <string name="clip_frame_failed">이 프레임을 저장하지 못했습니다</string>
     <string name="theme_black">검정 (AMOLED)</string>
     <string name="theme_black_note">진짜 검정 배경의 어둡게: OLED 화면에서 전력을 아낍니다</string>
@@ -1653,4 +1666,17 @@
     <string name="music_cover_clear">커버 노래 지우기</string>
     <string name="run_moss_pack_first">이번 첫 실행은 NPU용으로 MOSS-Image의 12 GB 사본을 만들며 몇 분이 걸립니다. 그동안 Android가 백그라운드 앱을 닫을 수 있으니, 열려 있는 내용은 먼저 저장하세요.</string>
     <string name="run_dit_hexanima">%1$s은(는) HexAnima의 8 Gen 1용 커널로 이 휴대폰의 NPU에서 실행됩니다.</string>
+    <string name="results_cd_upscale_selected">선택한 그림 업스케일</string>
+    <string name="upscale_batch_notice">%3$s(으)로 업스케일 중 (%1$d / %2$d)… 완료된 것부터 새 결과로 여기에 나타납니다.</string>
+    <string name="upscale_batch_done">%2$d장 중 %1$d장을 업스케일했습니다. 새 결과로 저장됨</string>
+    <string name="upscale_batch_done_some">%2$d장 중 %1$d장을 업스케일했습니다. 실패: %3$d. 건너뜀: %4$d (클립이거나 해당 배율에서 너무 큼)</string>
+    <string name="upscale_batch_stopped">중지됨. %2$d장 중 %1$d장 업스케일 완료. 실패: %3$d. 건너뜀: %4$d</string>
+    <plurals name="upscale_batch_title">
+        <item quantity="other">그림 %1$d장 업스케일</item>
+    </plurals>
+    <string name="upscale_batch_body">한 장씩 차례로 처리하며 각각 새 항목으로 저장됩니다. 원본은 그대로 남습니다. 클립과 해당 배율에서 너무 큰 그림은 건너뜁니다. 취소하면 멈춥니다.</string>
+    <string name="upscale_model_using">사용 중: %1$s</string>
+    <string name="upscale_cd_choose_model">%1$s에 쓸 모델 선택</string>
+    <string name="fold_expanded">펼쳐짐</string>
+    <string name="fold_collapsed">접힘</string>
 </resources>

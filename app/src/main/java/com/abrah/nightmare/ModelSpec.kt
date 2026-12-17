@@ -25,6 +25,11 @@ data class RemoteFile(
      */
     val sourceBytes: Long = 0L,
     val convert: Converter? = null,
+    /**
+     * ⭐ Tried when [url] fails (not on a cancel): TAEHV is on our Hugging Face repo FIRST (reachable through the
+     * mirror from China, GitHub #194) and on madebyollin's GitHub as the fallback. Same bytes, same [bytes] check.
+     */
+    val fallbackUrl: String? = null,
 )
 
 /**
@@ -700,6 +705,12 @@ data class ModelSpec(
      */
     fun noHmxOn(caps: DeviceProbe.Caps): Boolean =
         isDit && family != Family.WAN && family != Family.IRIS && caps.ditNoHmx
+
+    /**
+     * ⭐ ...where that launch keeps the INT8 matrix unit ([DeviceProbe.Caps.ditI8Hmx], `dit/115`): the 8s Gen 3 / 8s Gen 4
+     * route since 1.6.394, the decode still on the CPU ([BackendProcess.hmxEnv]).
+     */
+    fun i8HmxOn(caps: DeviceProbe.Caps): Boolean = noHmxOn(caps) && caps.ditI8Hmx
 
     /**
      * ⭐ ⋮ Test the NPU on this chip: every [noHmxOn] model, and Iris, whose static there was the DiT's.

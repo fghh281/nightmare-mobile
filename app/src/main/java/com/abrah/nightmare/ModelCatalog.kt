@@ -951,7 +951,7 @@ object ModelCatalog {
      * newer only, until v73 / v68 builds are made on the PC from the same
      * checkpoints (`notes/HANDOFF.md`).
      */
-    // ⭐ **Swap v2** since 1.6.065 (IP-Adapter inputs, `docs/MODELS.md` §10): the same CLIP/VAE,
+    // ⭐ **Swap v2** since 1.6.065 (IP-Adapter inputs, `docs/MODELS-SWAP.md` §10): the same CLIP/VAE,
     // a v2 UNet converted on the S25 and `ip_targets.json`. ⚠ A v1 copy already installed stays
     // "installed" (the required files are all there) and renders as before; only a reference
     // picture asks for a re-download ([SwapInputs.resolve]).
@@ -1691,6 +1691,30 @@ object ModelCatalog {
                 RemoteFile(HF + "Qwen/Qwen3-0.6B-Base/resolve/main/tokenizer.json", "tokenizer.json", 7_031_645L),
             ),
         ),
+        // ⭐⭐ Anima Turbo 1.2b (circlestone's newer official turbo, the user's call 2026-12-17: ADDED beside 1.1, which
+        // stays). The same graph as 1.1: all 685 tensors agree in name, dtype and shape (checked off both headers), so it
+        // converts to the same [AnimaGguf.TURBO_11_BYTES] and shares 1.1's encoder, VAE, tokenizer, sizes, steps (10) and
+        // CFG 1 (the card: "CFG 1 and 8-12 steps", no 1.2 line). The BF16 source is 4,182,230,656 B, sha256
+        // 15e47432107d9786008f9f0e0825b84db65f5b1a83f9cb6bdae08bd612abc25e (HF lfs oid, HEAD-checked 2026-12-17).
+        // Measured on the S25 (an import of this file): 1024², 10 steps 46 s (1.1: 42 s), fuller scenes and better prompt
+        // following than 1.1. Every gate, route and test that names 1.1 holds for it: the 8 Gen 1 HexAnima route reads the
+        // family ([HexAnima.wants]), not the id. ⚠ Listed after 1.1, which stays the import donor ([CustomModels.DitVariant]).
+        dit(
+            "anima_turbo_1_2b", "Anima Turbo 1.2b", Family.ANIMA_DIT, KREA2, steps = 10,
+            prompt = "",
+            minArch = DIT_V69_MIN_ARCH,
+            ownDitParts = true,
+            files = listOf(
+                RemoteFile(
+                    HF + "circlestone-labs/Anima/resolve/main/split_files/diffusion_models/anima-turbo-v1.2b.safetensors",
+                    "dit.gguf", AnimaGguf.TURBO_11_BYTES,
+                    sourceBytes = 4_182_230_656L, convert = AnimaGguf.converter,
+                ),
+                RemoteFile(HF + "mradermacher/Qwen3-0.6B-Base-GGUF/resolve/main/Qwen3-0.6B-Base.Q8_0.gguf", "llm.gguf", 639_447_232L),
+                RemoteFile(HF + "circlestone-labs/Anima/resolve/main/split_files/vae/qwen_image_vae.safetensors", "vae.safetensors", 253_806_246L),
+                RemoteFile(HF + "Qwen/Qwen3-0.6B-Base/resolve/main/tokenizer.json", "tokenizer.json", 7_031_645L),
+            ),
+        ),
         // ⭐ Anima 2.9B preview (Gazingstars123, CircleStone non-commercial; `docs/ANIMA-GGML.md` §4): Anima's 28 blocks
         // deepened to 40, the same engine path unchanged (it reads the depth from the weights). A BASE model: 28 steps
         // at CFG 4, its card's floor (28-50, 3.5-5). Converted on the phone like Turbo ([AnimaGguf], its RoPE tables
@@ -2069,7 +2093,7 @@ object ModelCatalog {
         files = listOf(
             RemoteFile(HF + "hum-ma/Wan2.2-TI2V-5B-Turbo-GGUF/resolve/main/Wan2_2-TI2V-5B-Turbo-Q4_0.gguf", "dit.gguf", 3_033_897_696L),
             RemoteFile(HF + "city96/umt5-xxl-encoder-gguf/resolve/main/umt5-xxl-encoder-Q4_K_M.gguf", "umt5.gguf", 3_655_145_312L),
-            RemoteFile("https://raw.githubusercontent.com/madebyollin/taehv/fa579a9a726b0a55951998d73e309bfdf0abd342/safetensors/taew2_2.safetensors", "tae.safetensors", 22_848_048L),
+            RemoteFile("https://huggingface.co/AbrahamPJ/nightmare-dit-engine/resolve/main/taehv/taew2_2.safetensors", "tae.safetensors", 22_848_048L, fallbackUrl = "https://raw.githubusercontent.com/madebyollin/taehv/fa579a9a726b0a55951998d73e309bfdf0abd342/safetensors/taew2_2.safetensors"),
         ),
     )
 
@@ -2090,7 +2114,7 @@ object ModelCatalog {
             RemoteFile(HF + "QuantStack/Wan2.2-Fun-5B-Control-GGUF/resolve/main/Wan2.2-Fun-5B-Control-Q4_0.gguf", "dit.gguf", 3_040_004_960L),
             RemoteFile(HF + "Kijai/WanVideo_comfy/resolve/main/FastWan/Wan2_2_5B_FastWanFullAttn_lora_rank_128_bf16.safetensors", FUN_LORA, 660_874_456L),
             RemoteFile(HF + "city96/umt5-xxl-encoder-gguf/resolve/main/umt5-xxl-encoder-Q4_K_M.gguf", "umt5.gguf", 3_655_145_312L),
-            RemoteFile("https://raw.githubusercontent.com/madebyollin/taehv/fa579a9a726b0a55951998d73e309bfdf0abd342/safetensors/taew2_2.safetensors", "tae.safetensors", 22_848_048L),
+            RemoteFile("https://huggingface.co/AbrahamPJ/nightmare-dit-engine/resolve/main/taehv/taew2_2.safetensors", "tae.safetensors", 22_848_048L, fallbackUrl = "https://raw.githubusercontent.com/madebyollin/taehv/fa579a9a726b0a55951998d73e309bfdf0abd342/safetensors/taew2_2.safetensors"),
         ),
     )
 
@@ -2126,7 +2150,7 @@ object ModelCatalog {
             RemoteFile(HF + "AbrahamPJ/nightmare-wan22-a14b-lightning/resolve/main/wan22_t2v_a14b_lightning_high_fp16.safetensors", WAN_HIGH_LORA, 613_558_320L),
             RemoteFile(HF + "AbrahamPJ/nightmare-wan22-a14b-lightning/resolve/main/wan22_t2v_a14b_lightning_low_fp16.safetensors", WAN_LOW_LORA, 613_558_320L),
             RemoteFile(HF + "city96/umt5-xxl-encoder-gguf/resolve/main/umt5-xxl-encoder-Q4_K_M.gguf", "umt5.gguf", 3_655_145_312L),
-            RemoteFile("https://raw.githubusercontent.com/madebyollin/taehv/fa579a9a726b0a55951998d73e309bfdf0abd342/safetensors/taew2_1.safetensors", "tae.safetensors", 22_642_902L),
+            RemoteFile("https://huggingface.co/AbrahamPJ/nightmare-dit-engine/resolve/main/taehv/taew2_1.safetensors", "tae.safetensors", 22_642_902L, fallbackUrl = "https://raw.githubusercontent.com/madebyollin/taehv/fa579a9a726b0a55951998d73e309bfdf0abd342/safetensors/taew2_1.safetensors"),
         ),
     )
 
@@ -2149,7 +2173,7 @@ object ModelCatalog {
             RemoteFile("https://huggingface.co/jayn7/WAN2.2-I2V_A14B-DISTILL-LIGHTX2V-4STEP-GGUF/resolve/main/low_noise/wan2.2_i2v_A14b_low_noise_lightx2v_4step-Q4_0.gguf", "dit.gguf", 8_567_937_664L),
             RemoteFile("https://huggingface.co/jayn7/WAN2.2-I2V_A14B-DISTILL-LIGHTX2V-4STEP-GGUF/resolve/main/high_noise_1030/wan2.2_i2v_A14b_high_noise_lightx2v_4step_1030-Q4_0.gguf", WAN_HIGH_DIT, 8_567_937_664L),
             RemoteFile(HF + "city96/umt5-xxl-encoder-gguf/resolve/main/umt5-xxl-encoder-Q4_K_M.gguf", "umt5.gguf", 3_655_145_312L),
-            RemoteFile("https://raw.githubusercontent.com/madebyollin/taehv/fa579a9a726b0a55951998d73e309bfdf0abd342/safetensors/taew2_1.safetensors", "tae.safetensors", 22_642_902L),
+            RemoteFile("https://huggingface.co/AbrahamPJ/nightmare-dit-engine/resolve/main/taehv/taew2_1.safetensors", "tae.safetensors", 22_642_902L, fallbackUrl = "https://raw.githubusercontent.com/madebyollin/taehv/fa579a9a726b0a55951998d73e309bfdf0abd342/safetensors/taew2_1.safetensors"),
         ),
     )
 
@@ -2178,7 +2202,7 @@ object ModelCatalog {
             ),
             RemoteFile(HF + "Kijai/WanVideo_comfy/resolve/main/Wan21_CausVid_bidirect2_T2V_1_3B_lora_rank32.safetensors", CAUSVID_LORA, 91_233_416L),
             RemoteFile(HF + "city96/umt5-xxl-encoder-gguf/resolve/main/umt5-xxl-encoder-Q4_K_M.gguf", "umt5.gguf", 3_655_145_312L),
-            RemoteFile("https://raw.githubusercontent.com/madebyollin/taehv/fa579a9a726b0a55951998d73e309bfdf0abd342/safetensors/taew2_1.safetensors", "tae.safetensors", 22_642_902L),
+            RemoteFile("https://huggingface.co/AbrahamPJ/nightmare-dit-engine/resolve/main/taehv/taew2_1.safetensors", "tae.safetensors", 22_642_902L, fallbackUrl = "https://raw.githubusercontent.com/madebyollin/taehv/fa579a9a726b0a55951998d73e309bfdf0abd342/safetensors/taew2_1.safetensors"),
         ),
     ).copy(community = true, mature = true)
 

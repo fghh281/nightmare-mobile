@@ -37,6 +37,8 @@ class DitRouteTest {
         DitRoute.setForTest(emptyMap())
         DitRoute.trialFamilies = emptySet()
         Prefs.setLowRam(ctx, Prefs.KEY_DIT_GPU, false)
+        Prefs.setLowRam(ctx, Prefs.KEY_DIT_INT8_HMX, true)
+        DeviceProbe.hmxI8BadForTest(false)
     }
 
     /** ⭐ TG-028: an imported or Mr.J Klein (a GGUF) on an 8s Gen 4 renders on the GPU, as the catalogue Klein does. */
@@ -112,9 +114,30 @@ class DitRouteTest {
         DitGpu.openClForTest = true
         val gguf = import(CustomModels.DIT_GGUF)
         assertEquals("route: GPU (Auto)", BackendProcess.routeLine(gguf, gpuRoute = true, s8g4))
+        // ⭐ 1.6.394 (`dit/115`): INT8 HMX on the 8s Gen 4; HMX off once its int8 self-test failed, or turned off by hand.
+        assertEquals("route: NPU, INT8 HMX (Auto)", BackendProcess.routeLine(gguf, gpuRoute = false, s8g4))
+        DeviceProbe.hmxI8BadForTest(true)
         assertEquals("route: NPU without HMX (Auto)", BackendProcess.routeLine(gguf, gpuRoute = false, s8g4))
+        DeviceProbe.hmxI8BadForTest(false)
+        Prefs.setLowRam(ctx, Prefs.KEY_DIT_INT8_HMX, false)
+        assertEquals("route: NPU without HMX (Auto)", BackendProcess.routeLine(gguf, gpuRoute = false, s8g4))
+        Prefs.setLowRam(ctx, Prefs.KEY_DIT_INT8_HMX, true)
         DitRoute.setForTest(mapOf(gguf.id to RunOn.CPU))
         assertEquals("route: CPU (Run on: CPU)", BackendProcess.routeLine(gguf, gpuRoute = false, s25))
+    }
+
+    /** ⭐ The INT8 HMX choice is bound at launch but is not in the ContextKey: a changed one makes the running backend stale. */
+    @Test
+    fun aChangedInt8HmxChoiceMakesTheRunningBackendStale() {
+        val gguf = import(CustomModels.DIT_GGUF)
+        assertTrue(gguf.i8HmxOn(s8g4))
+        assertFalse("launched on INT8, still wanted", BackendProcess.i8HmxStale(true, gguf, s8g4))
+        Prefs.setLowRam(ctx, Prefs.KEY_DIT_INT8_HMX, false)
+        assertTrue("switched off after the launch: relaunch", BackendProcess.i8HmxStale(true, gguf, s8g4))
+        assertFalse("launched with it off, still off", BackendProcess.i8HmxStale(false, gguf, s8g4))
+        Prefs.setLowRam(ctx, Prefs.KEY_DIT_INT8_HMX, true)
+        assertTrue("switched on after an HMX-off launch: relaunch", BackendProcess.i8HmxStale(false, gguf, s8g4))
+        assertFalse("the S25 never uses it", BackendProcess.i8HmxStale(false, gguf, s25))
     }
 
     /** ⭐ The GPU route's free-RAM gate (GitHub #105's rule): Klein 9B's 4.5 GB + the 2 GB floor; unmeasured, no gate. */

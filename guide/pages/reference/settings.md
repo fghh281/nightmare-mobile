@@ -122,6 +122,9 @@ each one, and the choice holds wherever you upscale: Results, the canvas, the ou
 - **Anime upscaler**: the built-in RealESRGAN x4plus anime 6B (default), **UltraSharp 4x**, or an
   upscaler you imported.
 
+The same choice is one tap away in any upscale window: the arrow joined to each button's right side
+lists these models.
+
 A model not on the phone yet is listed with its download size, and the upscale window then offers
 its download. If a chosen model is missing (deleted, or an import removed), the button uses its
 built-in one instead.
@@ -139,13 +142,19 @@ What a saved or shared picture carries, and what is shown at all.
 
 | switch | default | what it does |
 |---|---|---|
-| **Filter nudity** | off | Every picture and video a flow makes is checked on the phone before it is shown or saved (OpenNSFW2, a 12 MB download offered when you switch it on). One it flags is not shown, cached or saved: its node stops the Run with a note. A video is checked on its cover picture and eight frames across its length. A long video's parts are checked as they land; pictures still forming during a render (the live preview) are not checked |
+| **Filter nudity** | off | Every picture and video a flow makes is checked on the phone before it is shown or saved (OpenNSFW2, a 12 MB download offered when you switch it on). One it flags is not shown, cached or saved: its node stops the Run with a note. A video is checked on its cover picture and eight frames across its length. A long video's parts are checked as they land. While it is on, a render's picture forming (below) is not shown, since those frames are not checked |
 
 ### Saved pictures
 
 | switch | default | what it does |
 |---|---|---|
 | **Write how it was made into the picture** | on | A saved or shared picture carries its prompt, model, seed, steps, sampler, LoRAs, phone and the whole flow in the PNG. CivitAI and A1111 read it, and Nightmare reads it back when the picture is imported. It also marks the picture as AI-made |
+
+### Picture forming
+
+| switch | default | what it does |
+|---|---|---|
+| **Show the picture forming** | on | While a DiT model (Anima, MOSS, FLUX.2, Z-Image and others) renders, the Output node shows a rough preview of the picture at every step, so a bad start can be stopped early. The finished picture replaces it. Measured on an S25 Ultra: renders take the same time with it on or off, and the finished picture is identical. Off while the content filter is on |
 
 ### Sharing
 
@@ -203,7 +212,7 @@ Any run that takes longer than 10 seconds also shows a progress bar in the notif
 
 ### NPU for Anima and MOSS (HexAnima kernels)
 
-Only on the 8 Gen 1 and 8+ Gen 1, and on by default. Our own NPU engine hangs there, so Anima (Turbo 1.1, 2.9B,
+Only on the 8 Gen 1 and 8+ Gen 1, and on by default. Our own NPU engine hangs there, so Anima (Turbo 1.1, Turbo 1.2b, 2.9B,
 imports, with LoRAs) and MOSS-Image SFT run on the NPU through [HexAnima](https://github.com/ayanoby/hexanima)'s
 own kernels instead, a 40 MB download the first time (MOSS adds its 89 MB decoder). Pictures are decoded on the NPU too,
 HexAnima's way, with the CPU as the fallback. Each model is converted once on the phone: Anima in about 20 seconds; MOSS

@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -225,6 +227,12 @@ fun SettingsScreen(
     onChooseUpscaler: (com.abrah.nightmare.UpscaleSlot, String) -> Unit = { _, _ -> },
     /** ⚠ For a golden, which cannot swipe. */
     initialPage: Int = 0,
+    /**
+     * ⭐ A section to open on, scrolled to its top ([SettingsFocus], a deep link from another screen); [onFocusShown]
+     * clears it once shown, so the next open starts at the top again.
+     */
+    focus: SettingsFocus? = null,
+    onFocusShown: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var deletingEmbedding by remember { mutableStateOf<String?>(null) }
@@ -270,10 +278,12 @@ fun SettingsScreen(
             labels = pages.map { stringResource(it.label) },
             modifier = Modifier.weight(1f).padding(top = 8.dp),
             fillHeight = true,
-            initialPage = initialPage,
+            initialPage = focus?.let { f -> pages.indexOf(f.page).takeIf { it >= 0 } } ?: initialPage,
         ) { index ->
+        // ⭐ Named so a deep link ([SettingsFocus]) can scroll its section to the top.
+        val pageScroll = rememberScrollState()
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 6.dp, bottom = 16.dp),
+            Modifier.fillMaxSize().verticalScroll(pageScroll).padding(top = 6.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
         when (pages[index]) {
@@ -594,8 +604,18 @@ fun SettingsScreen(
             // call, 2026-10-07). The key field is the browser's own
             // [CivitaiKeyField], so the two places cannot disagree.
             if (civitaiKey != null) {
+                // ⭐ The checkpoint browser's key link lands here ([SettingsFocus.CIVITAI_KEY]), the section at the top.
+                // ⚠ Its y in the page, then a scroll there: bring-into-view only scrolled it on screen, mid-page.
+                var civitaiY by remember { mutableStateOf<Int?>(null) }
+                if (focus == SettingsFocus.CIVITAI_KEY) androidx.compose.runtime.LaunchedEffect(civitaiY) {
+                    val y = civitaiY ?: return@LaunchedEffect
+                    pageScroll.scrollTo(y)
+                    onFocusShown()
+                }
                 Column(
-                    Modifier.fillMaxWidth().padding(top = 16.dp),
+                    Modifier.fillMaxWidth().padding(top = 16.dp)
+                        // The Models column starts at the scroll content's top, so its y is the scroll offset.
+                        .onGloballyPositioned { civitaiY = it.positionInParent().y.toInt() },
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(stringResource(R.string.lb_civitai_title), style = MaterialTheme.typography.labelLarge)
@@ -660,6 +680,8 @@ fun SettingsScreen(
                         lowRam.pngInfo, { onLowRam(Prefs.KEY_PNG_INFO, it) },
                     )
                 }
+                // ⭐ TG-046: the picture forming on the Output while a DiT model renders ([Prefs.ditLivePreview]).
+                LivePreviewCard()
                 // ⭐ What goes out with a shared picture (the user, 2026-11-14): the credit strip (on by default, a name
                 // optional) and its Info as the message text (off by default).
                 StudioCard {
@@ -963,8 +985,14 @@ private fun SourceRow(
     if (selected) content?.invoke()
 }
 
+/** ⭐ A Settings section another screen links to: Settings opens on its [page], scrolled to it. */
+enum class SettingsFocus(internal val page: Page) {
+    /** The CivitAI key, from the checkpoint browser (1.6.407). */
+    CIVITAI_KEY(Page.MODELS),
+}
+
 /** ⭐ Settings' pages, in pill order — the five groups (2026-10-10). */
-private enum class Page(val label: Int) {
+internal enum class Page(val label: Int) {
     APPEARANCE(R.string.settings_appearance),
     PROMPTS(R.string.settings_prompts),
     MODELS(R.string.settings_models),
@@ -1182,6 +1210,24 @@ private fun TagDictionaryCard(
  * is no per-app language to set. `res/xml/locales_config.xml` lists the same five for the system's App languages.
  */
 /**
+ * ⭐ What [slot]'s chooser offers, in Settings and in the upscale picker's dropdown (GitHub #189): every upscaler that
+ * fits it. ⚠ Rows this phone has no build of are left out: choosing one would fall back on every run.
+ */
+internal fun upscalerChoiceOptions(slot: com.abrah.nightmare.UpscaleSlot, rows: List<UpscalerRow>): List<UpscalerRow> =
+    rows.filter { slot in it.spec.slots && (it.installed || it.build != null) }
+
+/** ⭐ One option's name: the model, "(built in)" on the default, its download size when it is not on the phone yet. */
+@Composable
+internal fun upscalerChoiceName(slot: com.abrah.nightmare.UpscaleSlot, r: UpscalerRow): String {
+    val name = r.spec.modelName(androidx.compose.ui.platform.LocalContext.current)
+    return when {
+        r.spec.id == slot.id -> stringResource(R.string.upscaler_choice_builtin, name)
+        r.installed -> name
+        else -> stringResource(R.string.upscaler_choice_download, name, (r.build?.bytes ?: 0L) shr 20)
+    }
+}
+
+/**
  * ⭐⭐ **Realistic upscaler / Anime upscaler** (GitHub #189): the model behind each of the two upscale buttons, from
  * every upscaler that fits it ([com.abrah.nightmare.UpscalerChoice.options]: built-in, the hosted ESRGANs, imports).
  * ⚠ The SAME [com.abrah.nightmare.canvas.Chooser] the node's knobs draw, always a dropdown (the list grows with
@@ -1198,16 +1244,8 @@ internal fun UpscalerChoiceSection(
         Text(stringResource(R.string.upscaler_choice_note), style = NoteTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
         // ⭐ Realistic first, as the user names them ("Realistic and Anime").
         for (slot in listOf(com.abrah.nightmare.UpscaleSlot.REALISTIC, com.abrah.nightmare.UpscaleSlot.ANIME)) {
-            // ⚠ Rows this phone has no build of are left out: choosing one would fall back on every run.
-            val options = rows.filter { slot in it.spec.slots && (it.installed || it.build != null) }
-            val names = options.map { r ->
-                val name = r.spec.model ?: (r.spec.labelRes?.let { stringResource(it) } ?: r.spec.label)
-                when {
-                    r.spec.id == slot.id -> stringResource(R.string.upscaler_choice_builtin, name)
-                    r.installed -> name
-                    else -> stringResource(R.string.upscaler_choice_download, name, (r.build?.bytes ?: 0L) shr 20)
-                }
-            }
+            val options = upscalerChoiceOptions(slot, rows)
+            val names = options.map { upscalerChoiceName(slot, it) }
             val current = choices[slot] ?: slot.id
             com.abrah.nightmare.canvas.Chooser(
                 label = stringResource(if (slot == com.abrah.nightmare.UpscaleSlot.REALISTIC) R.string.upscaler_choice_realistic else R.string.upscaler_choice_anime),
@@ -1321,4 +1359,20 @@ private fun ShareNameField(name: String, onSave: (String) -> Unit) {
             .fillMaxWidth()
             .onFocusChanged { if (!it.isFocused && text != name) onSave(text) },
     )
+}
+
+/** ⭐ TG-046: show the picture forming while a DiT model renders ([Prefs.ditLivePreview]), on by default. */
+@Composable
+private fun LivePreviewCard() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var on by remember { mutableStateOf(Prefs.ditLivePreview) }
+    StudioCard {
+        SectionHeading(stringResource(R.string.live_preview_title), stringResource(R.string.live_preview_note))
+        SwitchRow(
+            label = stringResource(R.string.live_preview_label),
+            hint = stringResource(R.string.live_preview_hint),
+            checked = on,
+            onChange = { v -> on = v; Prefs.setDitLivePreview(ctx, v) },
+        )
+    }
 }

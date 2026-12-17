@@ -583,6 +583,7 @@ fun HarnessScreen(
                 // branch, and this dialog is on the canvas. An upscale started
                 // here shows its progress on the canvas, not in a notification.
                 onInstall = vm::installUpscaler,
+                onChooseUpscaler = vm::chooseUpscaler,
                 onDismiss = vm::cancelUpscaleNode,
             )
         }
@@ -604,6 +605,10 @@ fun HarnessScreen(
                     onSaveKey = vm::chooseCivitaiKey,
                     onDownload = vm::downloadLora,
                     onCancel = vm::cancelModelInstall,
+                    // ⭐ TG-049: from the Models import, CivitAI's checkpoints, downloaded and imported.
+                    kind = vm.loraBrowserKind,
+                    onDownloadCheckpoint = vm::downloadCheckpoint,
+                    onOpenKeySettings = { vm.openSettingsAt(com.abrah.nightmare.ui.SettingsFocus.CIVITAI_KEY) },
                 )
             }
         }
@@ -637,6 +642,7 @@ fun HarnessScreen(
             // chooser Results uses, then edits the flow and Runs.
             onUpscaleNode = vm::offerUpscaleNode,
             onApplyPostNow = vm::applyPostNow,
+            upscaleButtons = com.abrah.nightmare.ui.UpscaleButtons(vm.upscaleButtonRows, vm::chooseUpscaler),
             detailsOfNode = vm::detailsOfNode,
             onDropEnlargement = vm::dropEnlargement,
             onDropReceived = vm::dropReceived,
@@ -938,6 +944,7 @@ fun HarnessScreen(
                         importProgress = vm.importProgress,
                         importOpen = vm.importOpen,
                         onCloseImport = { vm.importOpen = false },
+                        onFindCheckpoint = vm::openCheckpointBrowser,
                         onImportFile = { name ->
                             importName = name
                             vm.importOpen = false
@@ -1049,6 +1056,10 @@ fun HarnessScreen(
                         upscalers = vm.upscaleButtonRows,
                         onInstallUpscaler = { askToNotify(); vm.installUpscaler(it) },
                         upscaling = vm.upscalingResult,
+                        onUpscaleSelected = { picked, u, s -> vm.upscaleSelectedResults(picked, u, s) },
+                        upscaleBatch = vm.upscaleBatchProgress,
+                        onCancelUpscaleBatch = vm::cancelRun,
+                        onChooseUpscaler = vm::chooseUpscaler,
                         onShareResults = { ids, asFlow -> vm.shareResults(ids, asFlow) },
                         onToast = vm::toast,
                         onStarSelected = vm::starSelectedResults,
@@ -1124,6 +1135,7 @@ fun HarnessScreen(
                         onEditFace = vm::faceEditResult,
                         onEditFaceAsk = vm::askFaceModel,
                         onInstallUpscaler = { askToNotify(); vm.installUpscaler(it) },
+                        onChooseUpscaler = vm::chooseUpscaler,
                         onToast = vm::toast,
                     ) }
                 }
@@ -1233,6 +1245,9 @@ fun HarnessScreen(
             // ⭐ The LoRA browser's two settings (`docs/LORA-BROWSER.md`).
             civitaiKey = vm.civitaiKey,
             onCivitaiKey = vm::chooseCivitaiKey,
+            // ⭐ A deep link's section (the checkpoint browser's key link), cleared once shown.
+            focus = vm.settingsFocus,
+            onFocusShown = vm::settingsFocusShown,
             // ⭐ GitHub #189: the model behind each upscale button.
             upscalerChoices = vm.upscalerChoices,
             upscalerRows = vm.upscalerRows,

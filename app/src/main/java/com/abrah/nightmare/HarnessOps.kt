@@ -334,6 +334,12 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             "models_place" -> modelsPlaceProbe(arg)
             "dit_edit" -> ditEdit(arg)
             "dit_bench" -> ditBench(arg)
+            "ckpt_get" -> checkpointGet(arg)
+            // ⭐ TG-046: the picture forming on or off ([Prefs.ditLivePreview], the Settings switch), for a timed A/B.
+            "live_preview" -> {
+                if (arg == "on" || arg == "off") Prefs.setDitLivePreview(ctx, arg == "on")
+                say("live_preview: ${if (Prefs.ditLivePreview) "on" else "off"}")
+            }
             // ⭐ Tap to select, headless (docs/SEGMENTER.md §5).
             // `--es arg "0.5,0.5"` or `--es arg "0.5,0.5,/sdcard/Download/x.jpg"`.
             "segmenter_install" -> segmenterInstall()
@@ -1273,6 +1279,47 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         say("swap: ${legs.size - bad}/${legs.size} legs rendered and differ from base (+ i2i crop, inpaint); pictures in ${out.absolutePath}",
             bad = bad > 0)
         drainBackendLog()
+    }
+
+    /**
+     * ⭐ TG-049: `ckpt_get` + `--es arg "<CivitAI model id>,<ANIMA|FLUX2|ZIMAGE|KREA>[,<row>]"` downloads one checkpoint
+     * file the browser would offer (row 0 = its first, best one) and imports it, as `downloadCheckpoint` does from the
+     * Checkpoints browser. Needs the CivitAI key in Settings; from Australia, the PC's `vpn` carried over `adb reverse`.
+     */
+    private suspend fun checkpointGet(arg: String?) {
+        val parts = arg.orEmpty().split(",").map { it.trim() }
+        val id = parts.getOrNull(0)?.takeIf { it.isNotEmpty() } ?: return say("ckpt_get: arg is <model id>,<family>[,<row>]", bad = true)
+        val target = LoraSources.Target.entries.firstOrNull { it.name.equals(parts.getOrNull(1), ignoreCase = true) }
+            ?.takeIf { it in LoraSources.CHECKPOINT_TARGETS } ?: return say("ckpt_get: family is one of ${LoraSources.CHECKPOINT_TARGETS}", bad = true)
+        val row = parts.getOrNull(2)?.toIntOrNull() ?: 0
+        val key = Prefs.civitaiKey.ifBlank { null }
+        say("ckpt_get: CivitAI key ${if (key != null) "set" else "not set"}, ${if (Prefs.matureContent) "civitai.red" else "civitai.com"}")
+        try {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val hit = LoraSources.civitaiModel(id, target, Prefs.matureContent, key, LoraSources.Kind.CHECKPOINT)
+                    ?: throw java.io.IOException("model $id has no ${target.label} version")
+                hit.versions.forEachIndexed { i, v -> say("  [$i] ${v.name}  ${v.file?.name}  ${(v.file?.bytes ?: 0) shr 20} MB") }
+                val v = hit.versions.getOrNull(row) ?: throw java.io.IOException("no row $row")
+                val t0 = System.currentTimeMillis()
+                var last = 0L
+                val progress: (ModelInstaller.Progress) -> Unit = { p ->
+                    val now = System.currentTimeMillis()
+                    if (now - last > 15_000) { last = now; say("  ${p.phase} ${p.done shr 20}/${p.total shr 20} MB") }
+                }
+                val f = CheckpointInstall.download(ctx, v, key, progress) { false }
+                say("ckpt_get: downloaded ${f.length() shr 20} MB in ${(System.currentTimeMillis() - t0) / 1000} s")
+                val kind = CustomModels.sniffImport(v.file?.name) { java.io.FileInputStream(f) }
+                if (kind !is CustomModels.ImportKind.Checkpoint) throw java.io.IOException("not a checkpoint: ${CustomModels.importKindName(kind)}")
+                val taken = ModelCatalog.builtIn.map { it.id }.toSet() + ModelCatalog.root(ctx).listFiles().orEmpty().map { it.name }
+                val name = CustomModels.nameFromFile(v.file?.name, taken)
+                val t1 = System.currentTimeMillis()
+                val spec = CustomModels.importDit(ctx, name, kind.family ?: CheckpointInstall.familyOf(target), open = { java.io.FileInputStream(f) }, onProgress = progress)
+                f.delete()
+                say("ckpt_get: imported ${spec.id} (${spec.family}) in ${(System.currentTimeMillis() - t1) / 1000} s, missing ${spec.missing(ctx)}")
+            }
+        } catch (e: Exception) {
+            say("ckpt_get FAILED. ${e.javaClass.simpleName}: ${e.message}", bad = true)
+        }
     }
 
     /**
@@ -2702,6 +2749,8 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         onPhase: (String, String?) -> Unit = { _, _ -> },
         /** ⭐ A node's value as it lands ([Executor.run]'s `onValue`): an Output's early preview. */
         onValue: (String, Value) -> Unit = { _, _ -> },
+        /** ⭐ TG-046: a sampler's picture forming ([Executor.run]'s `onPreview`). */
+        onPreview: (String, ByteArray) -> Unit = { _, _ -> },
         /**
          * ⭐ Seeds to use THIS run instead of rolling, by node: `seed` and `fix_seed` (the Output node's Apply now,
          * which reruns on the last run's seeds so only the Output step works). Reported as rolled, so the run bar's
@@ -2718,7 +2767,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable) { BackendIdle.begin() }
         RunWakeLock.begin(ctx)
         try {
-            return runRolled(workflow, onNode, onProgress, onStart, onLog, onWarn, onPhase, pinned, onValue)
+            return runRolled(workflow, onNode, onProgress, onStart, onLog, onWarn, onPhase, pinned, onValue, onPreview)
         } finally {
             try { releaseBackendIfTooBig() } finally { BackendIdle.end(); RunWakeLock.end() }
         }
@@ -2802,6 +2851,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         onPhase: (String, String?) -> Unit = { _, _ -> },
         pinned: Map<String, Map<String, String>> = emptyMap(),
         onValue: (String, Value) -> Unit = { _, _ -> },
+        onPreview: (String, ByteArray) -> Unit = { _, _ -> },
     ): GraphRun {
         // ⭐⭐ An empty ControlNet / IP-Adapter / image-to-image picture is a
         // warning, not a failed run ([skipEmptyPictures], the user's call, 2026-10-08).
@@ -2859,6 +2909,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             onStart = onStart,
             onPhase = onPhase,
             onValue = onValue,
+            onPreview = onPreview,
             onProgress = { id, step, total ->
                 sink.progress(step to total)
                 onProgress(id, step, total)
@@ -2989,7 +3040,10 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             // not start -- a leftover from a previous process, or one launched
             // by hand during development. It cannot be verified, so it is
             // replaced rather than trusted.
-            if (have == target) return true
+            // ⭐ The INT8 HMX choice is bound at launch but is not in the key: a changed one relaunches too.
+            val i8Stale = have == target && BackendProcess.i8HmxStale(ctx, ModelCatalog.byId(target.model))
+            if (have == target && !i8Stale) return true
+            if (i8Stale) say("the INT8 HMX setting changed since this backend launched. Relaunching") else
             say(
                 if (have == null) "the running backend was not started by this app. Relaunching"
                 else "the backend is serving $have but this graph needs $target. Relaunching"
@@ -4142,8 +4196,8 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
     /**
      * ⭐ The describe button's own call, timed: twice on one picture (cold, warm),
      * with the peak RSS. `short` / `detailed` / `tags` / `vlm_prose` / `vlm_tags` / `vlm_layout`, then `|<path>`,
-     * then for the vision model `|<devices>` ("none" = the CPU alone, "HTP0", "HTP0:0,HTP0:1"), `|cpu` to run its
-     * vision encoder on the CPU, and `|<model.gguf>` (a path) in place of the installed weights (a quant A/B).
+     * then for the vision model `|<devices>` ("none" = the CPU alone, "HTP0", "HTP0:0,HTP0:1", "reset"), `|cpu` to run its
+     * vision encoder on the CPU (`|failnpu`: make its NPU read fail, to walk the CPU retry), and `|<model.gguf>` (a path) in place of the installed weights (a quant A/B).
      * ⚠ The `:vlm` process reads the devices once: `describe_vlm_exit` between two.
      */
     private suspend fun describeProbe(arg: String?) {
@@ -4155,6 +4209,8 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         if (devicesArg == "reset") com.abrah.nightmare.vlm.VisionDescriber.forgetDevices(ctx)
         com.abrah.nightmare.vlm.VisionDescriber.devicesOverride = devicesArg?.takeIf { it.isNotEmpty() && it != "reset" }
         com.abrah.nightmare.vlm.VisionDescriber.visionOnCpu = parts.getOrNull(3)?.trim() == "cpu"
+        // ⭐ "failnpu": the picture read fails on the NPU as on the S23/S24 Ultra (GitHub #196, #190), to walk the CPU retry.
+        com.abrah.nightmare.vlm.VisionDescriber.failNpuPicture = parts.getOrNull(3)?.trim() == "failnpu"
         com.abrah.nightmare.vlm.VisionDescriber.modelOverride = parts.getOrNull(4)?.trim()?.takeIf { it.isNotEmpty() }
         val photo = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             if (path != null) BitmapFactory.decodeFile(path)
@@ -5883,6 +5939,11 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             k == "dit_spectrum" && v != null -> {
                 Prefs.setLowRam(ctx, Prefs.KEY_DIT_SPECTRUM, v == "1")
                 say("spillfill: dit spectrum = ${Prefs.ditSpectrum}")
+            }
+            // ⭐ INT8 HMX on the chips without fp16 HMX ([Prefs.ditInt8Hmx], `dit/115`): 0 = the old HMX-off route, for an A/B.
+            k == "dit_int8_hmx" && v != null -> {
+                Prefs.setLowRam(ctx, Prefs.KEY_DIT_INT8_HMX, v == "1")
+                say("spillfill: dit int8 hmx = ${Prefs.ditInt8Hmx}, learned bad = ${DeviceProbe.hmxI8Bad}")
             }
             // ⭐ Settings, Heat: the pause, so a headless A/B runs without waits (the user, 2026-11-21) and a script
             // restores the person's own setting after. `heat_pause_at=40|45|50` moves the temperature.
