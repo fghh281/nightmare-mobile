@@ -139,6 +139,24 @@ jobs:
           bash tools/build_foxlet.sh
           bash tools/fetch_prebuilt_assets.sh
 
+      # ⚠⚠ THE SKELS MUST MATCH THE ENGINE THE APP DOWNLOADS (DitEngine.kt: "a new engine is a new
+      # URL AND new skels"). `tools/fetch_prebuilt_assets.sh` pins TAG=v1.6.358, which was still
+      # right at 1.6.369 (its six SHA-256 match the official 1.6.369 APK) — but the engine moved
+      # (anima113, 1.6.382) and by official 1.6.389 ALL SIX skels differ (verified by hash). Built
+      # with the stale script, the APK pairs old skels with the new engine: DiT models (Krea 2) on
+      # the NPU stall in "preparing" and crawl, while non-DiT flows and the official APK are fine.
+      # ⇒ Take the skels from the official release APK of THIS version instead.
+      - name: DiT skels 取自同版本官方 APK（与引擎配套）
+        run: |
+          VER=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts | head -1)
+          URL="https://github.com/AbrahamPaulJ/nightmare-mobile/releases/download/v$VER/nightmare-$VER.apk"
+          echo "官方 v$VER APK: $URL"
+          curl -fL --retry 3 -o /tmp/official.apk "$URL" \
+            || { echo "!! 官方 v$VER 的 release APK 还不存在：等它发布再 sync，或先用已发布的版本" >&2; exit 1; }
+          rm -rf /tmp/off && unzip -oq /tmp/official.apk "assets/ditlibs/*" -d /tmp/off
+          cp -f /tmp/off/assets/ditlibs/*.so app/src/main/assets/ditlibs/
+          echo "skels now:"; sha256sum app/src/main/assets/ditlibs/*.so
+
       # ⚠ bash, not ./gradlew: gradlew is committed 100644 (no exec bit) -> exit code 126.
       # ⚠ 签名：仓库 Secret `WENSIGN_KEYSTORE_B64` 在就用它（固定密钥 —— 以后的升级可以直接覆盖安装）；
       #   不在就用 runner 的临时 debug 密钥（每次构建都不同 —— 升级前必须先卸载旧版）。
