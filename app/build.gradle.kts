@@ -33,6 +33,8 @@ val keystoreProps = Properties().apply {
 
 android {
     namespace = "com.abrah.nightmare"
+    // ⚠ Not 37 like the target: AGP 8.7.3 cannot find platforms;android-37.0 and the first that can, 9.1.1, brings Gradle 9 and a
+    // new Kotlin and R8 (measured 2026-12-19). It changes nothing on the phone; a newer constant is written as a literal.
     compileSdk = 35
 
     defaultConfig {
@@ -40,7 +42,9 @@ android {
         // 31 to match DreamUI. The backend and QNN runtime set the real floor;
         // there is no reason to support anything the NPU path cannot run on.
         minSdk = 31
-        targetSdk = 35
+        // 37 since 2026-12-19, for the NPU of the 8 Elite Gen 6 (docs/DEVICES.md, the v85 section): its job scheduler turns
+        // away an app that targets less. What 36 and 37 change for this app: docs/DEVICES.md section 8.
+        targetSdk = 37
         // âš  Bump on EVERY push. The harness prints versionName, and two builds
         // sharing a version makes a failure report unattributable -- DreamUI lost
         // five releases to this exact mistake.
@@ -51,8 +55,10 @@ android {
         // a minor bump per push, which is what the rule exists to stop. The
         // minor moves only when a release is called a release. âš  versionCode
         // stays a plain incrementing integer; Android requires that.
-        versionCode = 716
-        versionName = "1.6.409"
+        versionCode = 736
+        versionName = "1.6.429"
+        // ⭐ Which build the logs name ([com.abrah.nightmare.ErrorReport.storeName]). ⚠ The Play flavour sets its own over this one.
+        buildConfigField("boolean", "PLAY", "false")
         ndk { abiFilters += "arm64-v8a" }
 
         // The plugin runtime and the NPU runner, both built from source.
@@ -164,6 +170,9 @@ android {
         buildConfig = true
     }
 
+    // The unit tests compile the build's own guard (StagedLibsTest).
+    sourceSets.getByName("test").java.srcDir(rootProject.file("buildSrc/src/main/java"))
+
     testOptions {
         unitTests {
             // Roborazzi renders through Robolectric, which needs real resources.
@@ -184,6 +193,9 @@ android {
             // must never touch a DSP ELF). Its executables (libace_synth, libace_lm, libyue_synth) are stripped like any
             // lib: 28 MB to ~2.5 MB each, the same programs.
             keepDebugSymbols += "**/libace_ggml-htp-*.so"
+            // ⭐ ACE-Music V1 Flash's skels and the NDK's libomp.so it loads (MusicEngine.FLASH_FILES): byte for byte too.
+            keepDebugSymbols += "**/libflash_ggml-htp-*.so"
+            keepDebugSymbols += "**/libflash_omp.so"
         }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -236,6 +248,28 @@ dependencies {
     testImplementation("io.github.takahirom.roborazzi:roborazzi-junit-rule:1.26.0")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
+
+// The prebuilt libraries are gitignored, so a new pin does not move a checkout's copy. A dev or release build stops when
+// they are not the pinned ones: with another engine's skels every DiT model dies at its launch (2026-12-19).
+val checkStagedLibs = tasks.register("checkStagedLibs") {
+    val kt = file("src/main/java/com/abrah/nightmare")
+    val ditlibs = file("src/main/assets/ditlibs")
+    val jni = file("src/main/jniLibs/arm64-v8a")
+    val ours = android.signingConfigs.findByName("release") != null
+    doLast {
+        val dit = nightmare.StagedLibs.ditProblems(File(kt, "DitEngine.kt").readText(), ditlibs, ours)
+        val music = nightmare.StagedLibs.musicProblems(File(kt, "music/MusicEngine.kt").readText(), jni, ours)
+        val msg = buildString {
+            if (dit.isNotEmpty()) append("\n$ditlibs does not match DitEngine.SKELS:\n  ${dit.joinToString("\n  ")}\n")
+                .append("Fix: pwsh tools/stage_backend.ps1 (it copies them from LocalDream/dit-engine-<pin>/assets/ditlibs), or bash tools/fetch_prebuilt_assets.sh\n")
+                .append("A NEW engine pin? Update DitEngine.SKELS in the same commit, and upload the six files as ditlibs.zip beside the engine.\n")
+            if (music.isNotEmpty()) append("\n$jni does not match MusicEngine.FILES / FLASH_FILES:\n  ${music.joinToString("\n  ")}\n")
+                .append("Fix: python tools/stage_music_engine.py. A new music engine? Update FILES / FLASH_FILES in the same commit.\n")
+        }
+        if (msg.isNotEmpty()) throw GradleException(msg)
+    }
+}
+tasks.matching { it.name == "preDevBuild" || it.name == "preReleaseBuild" }.configureEach { dependsOn(checkStagedLibs) }
 
 // ⚠ lintVital runs on every non-debuggable variant, and `dev` is one (the release
 // config minus R8). It is the RELEASE gate, not the push gate.

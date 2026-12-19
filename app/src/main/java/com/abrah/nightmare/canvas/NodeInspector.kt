@@ -780,6 +780,7 @@ fun NodeInspector(
                         ctx,
                         node.params["width"]?.toIntOrNull() ?: 1024, node.params["height"]?.toIntOrNull() ?: 1024,
                         state.referencePorts(nodeId, types).count { node.inputs[it] != null },
+                        com.abrah.nightmare.ModelCatalog.byId(node.params["model"].orEmpty())?.family,
                     )
                 }
             },
@@ -1468,8 +1469,34 @@ internal fun NodeInspectorBody(
                 LoraRow(widget = w, value = node.params[w.name].orEmpty(), why = w.locked, onOpen = { pickingLoras = true })
             }
         }
-        // ⭐ The Music node's too (P2, 2026-12-13): the same row and picker, ACE-Step and YuE2 LoRAs.
-        if (node.type in com.abrah.nightmare.WAN_TYPES || node.type == com.abrah.nightmare.music.MusicNode.name) wanLoraRow()
+        // ⭐ Music's Model comes first on its page, as the image nodes' checkpoint and the video nodes' model do: in the knob
+        // list it sat under the LoRA row and YuE2's Cover, so it moved when YuE2 was picked (2026-12-19). Its list grows
+        // with the user's imports, so it is always a dropdown (§8.6), by name as the Models tab calls each model.
+        val musicModelRow: @Composable () -> Unit = {
+            type?.widgets?.firstOrNull { it.name == com.abrah.nightmare.music.MusicNode.MODEL }?.let { w ->
+                val ids = w.options.orEmpty()
+                val label = { id: String -> com.abrah.nightmare.music.MusicNode.modelLabel(id) }
+                Chooser(
+                    label = w.name.localizedKnobLabel(),
+                    hint = w.localizedHint(),
+                    options = ids.map(label),
+                    current = label(node.params[w.name] ?: w.default.orEmpty()),
+                    onPick = { picked -> onSetParam(nodeId, w.name, ids.firstOrNull { label(it) == picked } ?: picked) },
+                    variesInLength = true,
+                )
+            }
+        }
+        if (node.type == com.abrah.nightmare.music.MusicNode.name) musicModelRow()
+        // ⭐ The Music node's too (P2, 2026-12-13): the same row and picker, ACE-Step and YuE2 LoRAs; none for
+        // ACE-Music V1 Flash, which takes no LoRA ([com.abrah.nightmare.music.MusicNode.unusedKnobs]).
+        if (node.type in com.abrah.nightmare.WAN_TYPES ||
+            (node.type == com.abrah.nightmare.music.MusicNode.name && !hiddenKnob(node, com.abrah.nightmare.SdSampler.LORAS))
+        ) wanLoraRow()
+        // ⭐ ACE-Music V1 Flash's licence credit, on the page where its music is made ([FlashCredit]).
+        val flashCreditRow: @Composable () -> Unit = { FlashCredit() }
+        if (node.type == com.abrah.nightmare.music.MusicNode.name &&
+            com.abrah.nightmare.music.MusicNode.isFlash(node.params[com.abrah.nightmare.music.MusicNode.MODEL])
+        ) flashCreditRow()
         // ⭐ P4: YuE2's Cover, a song to sing your words to; a lambda for the reason above (ART's verifier).
         val songRow: @Composable () -> Unit = {
             SongPicker(
@@ -1833,7 +1860,7 @@ internal fun NodeInspectorBody(
             // person choosing the resolution two lines above is the only one who
             // can avoid it, so the warning belongs here and not in a crash report.
             val refCost = framingOutSize(node, type)
-            if (refCost.first.toLong() * refCost.second > 512L * 512L) {
+            if (refCost.first.toLong() * refCost.second > 512L * 512L && !isH3ImageNode(node)) {
                 Text(
                     stringResource(
                         R.string.inspector_reference_cost_warning,
@@ -2122,31 +2149,6 @@ internal fun NodeInspectorBody(
                 DrivingVideoPanel(node, live, drivingVideo, clipW, clipH) { onSetParams(nodeId, it) }
             }
         }
-        // ⭐⭐ A MOSS sampler's Layout tab (GitHub #77): boxes on the picture, compiled into its prompt ([com.abrah.nightmare.MossLayout]).
-        // ⚠ Text to image, and MOSS Inpaint (GitHub #159, the user 2026-11-29); never image to image, where a whole
-        // redraw keeps the old layout. On Inpaint the boxes sit on the PHOTO (fractions of it, like the mask) and each
-        // one is repainted ([SdSampler.run]).
-        val mossInpaint = node.type == com.abrah.nightmare.SdSampler.MOSS_INPAINT.name && cropSource != null
-        val layoutTile = if (!mossInpaint && (node.type != com.abrah.nightmare.SdSampler.MOSS.name || node.inputs["image"] != null)) null else {
-            val live = com.abrah.nightmare.applyDefaults(type?.widgets.orEmpty(), node)
-            val lw = if (mossInpaint) cropSource!!.width else live["width"]?.toIntOrNull()?.takeIf { it > 0 } ?: 1024
-            val lh = if (mossInpaint) cropSource!!.height else live["height"]?.toIntOrNull()?.takeIf { it > 0 } ?: 1024
-            val backdrop = if (mossInpaint) cropSource else null
-            val param = node.params[com.abrah.nightmare.MossLayout.PARAM]
-            mossLayoutTile(param, lw, lh, backdrop) {
-                MossLayoutPanel(param, lw, lh, backdrop) { v ->
-                    onSetParam(nodeId, com.abrah.nightmare.MossLayout.PARAM, v)
-                    // ⭐ The first box on an Inpaint brings the reporter's recipe (GitHub #159: Denoise 1, a light feather),
-                    // only where the person has not set their own.
-                    if (mossInpaint && com.abrah.nightmare.MossLayout.read(param).boxes.isEmpty() &&
-                        com.abrah.nightmare.MossLayout.read(v).boxes.isNotEmpty()
-                    ) {
-                        if (node.params["denoise"] == null) onSetParam(nodeId, "denoise", "1.0")
-                        if (node.params["feather"] == null) onSetParam(nodeId, "feather", com.abrah.nightmare.MossLayout.INPAINT_FEATHER)
-                    }
-                }
-            }
-        }
         // ⭐ The Default view's References row on a DiT edit (images 2 to 4); Advanced wires them ([ReferencesRow]).
         if (!nodeActions && references != null && onAddReference != null && onRemoveReference != null) {
             ReferencesRow(
@@ -2157,7 +2159,7 @@ internal fun NodeInspectorBody(
                 onRemove = onRemoveReference,
             )
         }
-        if (popup && (cropSource != null || refSource != null || controlTile != null || videoTile != null || layoutTile != null)) {
+        if (popup && (cropSource != null || refSource != null || controlTile != null || videoTile != null)) {
             InpaintEditors(
                 node = node,
                 type = type,
@@ -2170,7 +2172,7 @@ internal fun NodeInspectorBody(
                 paints = node.type in com.abrah.nightmare.INPAINT_TYPES,
                 openCrop = cropRequest?.takeIf { it.first == nodeId }?.second,
                 openTab = cropRequestTab,
-                control = controlTile ?: videoTile ?: layoutTile,
+                control = controlTile ?: videoTile,
                 ip = ipTile,
                 draw = drawSource?.let { d -> drawTile(d, onSaveDrawingOn) },
             )
@@ -2550,10 +2552,15 @@ internal fun NodeInspectorBody(
         }
         if (pass == 2) {
             val shownMore = moreWidgets.filterNot { hiddenKnob(node, it.name) }
-            if (shownMore.isEmpty()) break
+            val layout = hasLayout(node, cropSource)
+            if (shownMore.isEmpty() && !layout) break
             MoreOptionsHeader(
                 open = moreOpen,
-                on = shownMore.filter { it.type == "bool" && isOn(node.params[it.name] ?: it.default) }
+                on = listOfNotNull(
+                    stringResource(R.string.layout_tab).takeIf {
+                        layout && com.abrah.nightmare.MossLayout.read(node.params[com.abrah.nightmare.MossLayout.PARAM]).boxes.isNotEmpty()
+                    },
+                ) + shownMore.filter { it.type == "bool" && isOn(node.params[it.name] ?: it.default) }
                     .map { it.name.localizedKnobLabel() },
                 onToggle = {
                     moreOpen = !moreOpen
@@ -2563,6 +2570,7 @@ internal fun NodeInspectorBody(
                 title = if (isOutput) R.string.post_processing else R.string.more_options,
             )
             if (!moreOpen) break
+            if (layout) MossLayoutRow(node, type, cropSource, onSetParam = { name, v -> onSetParam(nodeId, name, v) })
         }
         for (w in when (pass) { 0 -> mainWidgets; 1 -> samplingWidgets; else -> moreWidgets }) {
             if (w.name == picked) continue
@@ -2600,6 +2608,8 @@ internal fun NodeInspectorBody(
             // ⚠ Only on a sampler; on any other node `model` stays a locked string.
             // ⚠ Drawn at the TOP of the sheet, not here — see below.
             if (w.name == "model" && node.type in com.abrah.nightmare.IMAGE_SAMPLER_TYPES) continue
+            // ⚠ Music's too ([musicModelRow]).
+            if (w.name == com.abrah.nightmare.music.MusicNode.MODEL && node.type == com.abrah.nightmare.music.MusicNode.name) continue
             // ⚠⚠ The mask's ops string is never worth typing. `crop` keeps its
             // four number fields beside the framing view because an exact
             // rectangle is sometimes the point; a list of stroke coordinates
@@ -2733,9 +2743,6 @@ internal fun NodeInspectorBody(
                             com.abrah.nightmare.npu.WanFun.Mode.AS_IS -> ctxRes.getString(R.string.wan_motion_as_is)
                         }
                     }
-                } else if (node.type == com.abrah.nightmare.music.MusicNode.name && w.name == com.abrah.nightmare.music.MusicNode.MODEL) {
-                    // ⭐ Music's model by name, as the Models tab calls it.
-                    { id -> com.abrah.nightmare.music.MusicNode.modelLabel(id) }
                 } else { id -> id }
                 Chooser(
                     label = w.name.localizedKnobLabel(),

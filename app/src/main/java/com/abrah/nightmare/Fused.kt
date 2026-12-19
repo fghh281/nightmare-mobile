@@ -769,7 +769,7 @@ class SdSampler(
         val FLUX3 = SdSampler("flux3.sample", Family.FLUX3, inpaint = false)
         /** ⭐ FLUX.1 dev (`docs/IMPORTS.md`) — text to image; inpaint is [FLUX1_INPAINT]. */
         val FLUX1 = SdSampler("flux1.sample", Family.FLUX1, inpaint = false)
-        /** ⭐ MiniMax H3 Image (`docs/MINIMAX-H3.md` §7): text to image only, 6 steps on its own PDD sigmas. */
+        /** ⭐ MiniMax H3 Image (`docs/MINIMAX-H3.md` §7): 6 steps on its own PDD sigmas; edits at [H3ImageEdit]'s sizes. */
         val H3IMAGE = SdSampler("h3image.sample", Family.H3IMAGE, inpaint = false)
         /** ⭐ FLUX.1 dev's catalogue steps; below it the run log says so ([fewFlux1Steps]). */
         const val FLUX1_MIN_STEPS = 20
@@ -1088,7 +1088,13 @@ class SdSampler(
         // is the whole reason it exists ([REF_MAX]).
         // ⚠⚠ The hint must never promise memory: a reference is encoded at the
         // CANVAS ([REF_ENCODED_AT_CANVAS]), so this buys detail and nothing else.
-        Widget(
+        // ⭐ MiniMax H3 Image is the exception ([H3ImageEdit]): it reads a reference at the size it is sent, short edge
+        // 1024 to 2048, so there the knob IS a cost and starts at the least.
+        if (H3ImageEdit.isFor(family)) Widget(
+            REF_MAX, "string", H3ImageEdit.READ_EDGES.first(),
+            options = H3ImageEdit.READ_EDGES,
+            hintRes = R.string.hint_reference_short_edge,
+        ) else Widget(
             REF_MAX, "string", REF_ORIGINAL,
             options = REF_SIZES,
             hintRes = R.string.hint_reference_edge,
@@ -1293,6 +1299,7 @@ class SdSampler(
         )
         val withBudget = (if (capped == null) key else key.copy(memoryBudget = capped))
             .let { k -> if (takesShift(family)) k.copy(flowShift = shiftOf(p)) else k }
+            .let { k -> if (H3ImageEdit.isFor(family) && H3ImageEdit.startsFrom(node.copy(params = p))) k.copy(plainStart = true) else k }
         return if (editOnNpu(family, pictures, ModelCatalog.byId(key.model), DeviceProbe.caps())) withBudget.copy(npu = true) else withBudget
     }
 
@@ -1394,6 +1401,8 @@ class SdSampler(
             return detail(ctx, node, inputs, kept)
         }
         val v = render(ctx, node, inputs)
+        // ⭐ GitHub #202: the engine's second decode was in the backend's log only, so a render a few seconds longer said nothing.
+        if (family.dit && RunFacts.decodedTwice()) ctx.say(ctx.text(R.string.run_decoded_twice, "the picture came out as static, so it was decoded once more"))
         if (v !is Value.Image) return v
         val big = enlarge(ctx, node, v)
         if (baseKey != null) remember(baseKey, big)
@@ -1614,6 +1623,8 @@ class SdSampler(
         } catch (e: IllegalArgumentException) {
             throw IllegalArgumentException("node \"${node.id}\": ${e.message}")
         }
+        RunFacts.keepPrivate(laid)
+        sayModel(ctx, p, w, h, wiredPicture = inputs["image"] != null)
         if (laid != null) ctx.say(ctx.text(R.string.run_moss_layout, "rendering with its layout"))
         val prompt = if (laid != null) Value.Prompt(laid, neg.text) else plain
         // ⭐⭐ A DiT model renders whole, so it leaves here — EXCEPT an inpaint
@@ -2471,6 +2482,29 @@ class SdSampler(
         }
     }
 
+    /**
+     * ⭐ The run log's first line for a picture model ([RunFacts]): its name, where it runs, and what it was asked for. Every
+     * family the same, so the live log answers "which mode is this" before the wait, not after it.
+     * ⚠ The size is the one the engine gets ([ModelCatalog.ditSnap], a [ModelSpec.fixedSizes] model's own), not the one typed.
+     */
+    private fun sayModel(ctx: NodeCtx, p: Map<String, String>, w: Int, h: Int, wiredPicture: Boolean) {
+        val id = p["model"].orEmpty()
+        val spec = ModelCatalog.byId(id)
+        val launch = BackendProcess.launched?.takeIf { it.modelId == id }
+        val size = if (!family.dit) Res(w, h) else spec?.takeIf { it.fixedSizes }?.let { ModelCatalog.keptSize(it, w, h) }
+            ?: Res(ModelCatalog.ditSnap(w, ModelCatalog.ditMax(family)), ModelCatalog.ditSnap(h, ModelCatalog.ditMax(family)))
+        ctx.say(RunFacts.add(RunFacts.Part(
+            model = spec?.label ?: id.ifBlank { family.label },
+            where = launch?.where,
+            params = RunFacts.picture(
+                size.width, size.height, p["steps"], p["cfg"], p["scheduler"], p["seed"],
+                denoise = p["denoise"].takeIf { wiredPicture }, loras = p[LORAS],
+            ),
+            modelId = id.takeIf { spec != null },
+            engine = launch?.engine, memory = launch?.memory.orEmpty(), backend = true, dit = family.dit,
+        )))
+    }
+
     private suspend fun runDit(
         ctx: NodeCtx,
         node: Node,
@@ -2489,8 +2523,25 @@ class SdSampler(
         // the grid would turn 752 into 768, a size it was never trained at.
         val fixed = ModelCatalog.byId(p["model"].orEmpty())?.takeIf { it.fixedSizes }
         val kept = fixed?.let { ModelCatalog.keptSize(it, w0, h0) }
-        val w = kept?.width ?: ModelCatalog.ditSnap(w0, ModelCatalog.ditMax(family))
-        val h = kept?.height ?: ModelCatalog.ditSnap(h0, ModelCatalog.ditMax(family))
+        val snapped = Res(
+            kept?.width ?: ModelCatalog.ditSnap(w0, ModelCatalog.ditMax(family)),
+            kept?.height ?: ModelCatalog.ditSnap(h0, ModelCatalog.ditMax(family)),
+        )
+        // ⭐⭐ A MiniMax H3 Image edit below 1536x1536 smears ([H3ImageEdit]), so a smaller one is raised, and says so.
+        val denoise = p["denoise"]?.toDoubleOrNull() ?: defaultDenoise(family).toDouble()
+        val anyReference = reference != null || extraRefs.isNotEmpty()
+        val h3Edit = H3ImageEdit.isFor(family) && (photo != null || anyReference) &&
+            !H3ImageEdit.startsFrom(photo != null, anyReference, denoise)
+        val canvas = if (h3Edit) H3ImageEdit.canvas(snapped.width, snapped.height) else snapped
+        if (canvas != snapped) {
+            ctx.warn(ctx.text(R.string.run_h3_edit_raised, "MiniMax H3 Image smears an edit this small: rendering at %1\$s instead of %2\$s", canvas.toString(), snapped.toString()))
+        }
+        val w = canvas.width
+        val h = canvas.height
+        // ⭐ At full strength H3 Image's photo is only READ, so it goes as image 1 of the references at [H3ImageEdit.READ_EDGE]:
+        // the backend would otherwise read it at the whole canvas, which costs every DiT block as much again as the picture.
+        // ⚠ Below 1.0 with a reference wired it is the start too, and the backend needs it at the canvas.
+        val photoAsRef = h3Edit && photo != null && denoise >= 1.0
         // ⚠ Refused, not shrunk: a picture that comes back a different size from the one set is the bug the grid exists
         // to prevent ([ModelCatalog.ditSnap]). The person picks a smaller size or a wider shape.
         if (!ModelCatalog.ditAreaFits(family, w, h)) {
@@ -2509,11 +2560,12 @@ class SdSampler(
             val src = ctx.images.get(it.id)
                 ?: throw IllegalStateException("node \"${node.id}\": image ${it.id} is no longer in the store")
             source = src
+            val sent = if (photoAsRef) H3ImageEdit.sentSize(w, h, H3ImageEdit.probePhotoEdge ?: H3ImageEdit.READ_EDGE) else Res(w, h)
             val (frame, _) = CropNode.render(
                 src,
                 p["x"]?.toFloatOrNull() ?: 0f, p["y"]?.toFloatOrNull() ?: 0f,
                 p["w"]?.toFloatOrNull() ?: 1f, p["h"]?.toFloatOrNull() ?: 1f,
-                w, h, padFill(node.type, p),
+                sent.width, sent.height, padFill(node.type, p),
             )
             framed = frame
             ImageStore.encodePng(frame)
@@ -2556,12 +2608,12 @@ class SdSampler(
         //
         // ⚠ Meant to STAY — [REF_ENCODED_AT_CANVAS] is the kind of claim that
         // needs a line of evidence next to it every run.
-        fun dims(b: ByteArray?): String {
-            if (b == null) return "none"
+        fun sizeOf(b: ByteArray): Res {
             val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
             android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size, o)
-            return "${o.outWidth}x${o.outHeight}"
+            return Res(o.outWidth, o.outHeight)
         }
+        fun dims(b: ByteArray?): String = b?.let { sizeOf(it).toString() } ?: "none"
         // ⚠⚠ **Only when a picture actually goes over the wire.** A
         // text-to-image run sends neither, so the line could only ever read
         // `image=none reference=none` — noise in the run log, and worse than
@@ -2569,10 +2621,34 @@ class SdSampler(
         // not have (see [inputs] above) and the reader is invited to wonder
         // what happened to it.
         if (png != null || referencePng != null) {
-            ctx.say(
+            val pictures = listOfNotNull(png?.let { "photo ${dims(it)}" }, referencePng?.let { "reference ${dims(it)}" })
+            ctx.say("pictures sent: ${pictures.joinToString(", ")}, for a ${w}x$h canvas")
+            RunFacts.engineLine(
                 "[ref] canvas=${w}x$h image=${dims(png)} reference=${dims(referencePng)} " +
-                    "(a reference is encoded at the CANVAS, not at its own size)"
+                    if (H3ImageEdit.isFor(family) && !h3Edit) "(MiniMax H3 Image starts from the photo and reads no reference)"
+                    else if (h3Edit) "(MiniMax H3 Image reads each at its own size, short edge 1024 to 2048)"
+                    else "(a reference is encoded at the CANVAS, not at its own size)"
             )
+        }
+        val extraPngs = extraRefs.map { r ->
+            val bmp = ctx.images.get(r.id)
+                ?: throw IllegalStateException("node \"${node.id}\": reference image ${r.id} is no longer in the store")
+            ImageStore.encodePng(boundReference(bmp, p[REF_MAX]))
+        }
+        val references = listOfNotNull(png.takeIf { photoAsRef }, referencePng) + extraPngs
+        // ⭐ H3 Image holds the canvas and every picture it reads in one DiT block, so they share the phone's area.
+        if (h3Edit) {
+            val read = references.sumOf { b -> sizeOf(b).let { H3ImageEdit.readPixels(it.width, it.height) } } +
+                // ⚠ Below full strength the backend reads the photo as a reference at the canvas too.
+                if (png != null && !photoAsRef) H3ImageEdit.readPixels(w, h) else 0L
+            when (val fit = H3ImageEdit.fit(w, h, read, ModelCatalog.ditMaxPixels(family)!!.toLong())) {
+                H3ImageEdit.Fit.Ok -> Unit
+                is H3ImageEdit.Fit.Smaller -> ctx.warn(ctx.text(R.string.run_ref_fit_warning,
+                    "%1\$s with a reference: %2\$s is probably too big for this phone and may fail. %3\$s fits. Trying anyway",
+                    ModelCatalog.byId(p["model"].orEmpty())?.label ?: family.label, "${w}x$h", fit.size.toString()))
+                H3ImageEdit.Fit.TooManyPictures ->
+                    throw IllegalStateException(ctx.text(R.string.h3_edit_no_room, "MiniMax H3 Image cannot fit these pictures on this phone. Use fewer references, or smaller ones."))
+            }
         }
         // ⭐⭐ WARNED, not refused (the user's rule for Wan, 2026-10-15): a reference run over what
         // this chip measured to fit fails after its text encode ([REF_FIT_BELOW_V79], GitHub #35).
@@ -2611,13 +2687,9 @@ class SdSampler(
             seed = p["seed"]?.toIntOrNull() ?: 0,
             width = rw,
             height = rh,
-            imagePng = png,
-            denoise = p["denoise"]?.toDoubleOrNull() ?: defaultDenoise(family).toDouble(),
-            referencePngs = listOfNotNull(referencePng) + extraRefs.map { r ->
-                val bmp = ctx.images.get(r.id)
-                    ?: throw IllegalStateException("node \"${node.id}\": reference image ${r.id} is no longer in the store")
-                ImageStore.encodePng(boundReference(bmp, p[REF_MAX]))
-            },
+            imagePng = png.takeUnless { photoAsRef },
+            denoise = denoise,
+            referencePngs = references,
             loras = lorasFor(ctx, p[LORAS], ModelCatalog.byId(p["model"].orEmpty()) ?: defaultSpec()),
             onProgress = ctx.onProgress,
             // ⭐ The node's sampler (GitHub #19) and, since engine ABI 108, its schedule (`euler_karras`, backend 038);
@@ -2760,7 +2832,7 @@ class SdSampler(
         val bmp = ctx.images.get(img.id) ?: return img
         val r = CropGeometry.photoPixels(f, bmp.width, bmp.height) ?: return img
         val out = android.graphics.Bitmap.createBitmap(bmp, r[0], r[1], r[2], r[3])
-        ctx.say("[zoom] kept the photo's ${out.width}x${out.height} of the ${bmp.width}x${bmp.height} render")
+        ctx.say("kept the photo's ${out.width}x${out.height} of the ${bmp.width}x${bmp.height} render")
         return Value.Image(ctx.images.put(out), out.width, out.height)
     }
 
@@ -2781,6 +2853,13 @@ class SdSampler(
         src: android.graphics.Bitmap,
         setting: String?,
     ): android.graphics.Bitmap {
+        // ⭐ H3 Image's knob is the SHORT edge, as its engine reads it; a size kept from another model is the default.
+        if (H3ImageEdit.isFor(family)) {
+            val edge = (setting?.takeIf { it in H3ImageEdit.READ_EDGES } ?: H3ImageEdit.READ_EDGES.first()).toInt()
+            val to = H3ImageEdit.sentSize(src.width, src.height, edge)
+            return if (to.width == src.width && to.height == src.height) src
+            else android.graphics.Bitmap.createScaledBitmap(src, to.width, to.height, true)
+        }
         val maxEdge = setting?.toIntOrNull() ?: return src
         val longest = maxOf(src.width, src.height)
         if (maxEdge <= 0 || longest <= maxEdge) return src

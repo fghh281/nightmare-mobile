@@ -27,7 +27,8 @@ touch. No server, no account, no cloud.
   Ideogram 4 (readable text in pictures) in under 5.
 - **Video too**: Wan 2.2 makes a 5 s clip at 832x480 in under 3 minutes, MiniMax H3 makes clips with speech,
   sound and music, and Motion transfer moves your picture the way a video you pick moves.
-- **Music**: a sung song from a description and your lyrics with ACE-Step 1.5 (or its XL, or YuE2), up to 3 minutes,
+- **Music**: a sung song from a description and your lyrics with ACE-Step 1.5 (or its XL, YuE2, or ACE-Music V1 Flash,
+  made with [ACE Music](https://acemusic.ai)), up to 3 minutes,
   on the NPU: about a minute for 30 s on an 8 Elite. Listen while it is still being made, add LoRAs, import your
   own ACE-Step or YuE2 GGUF, or have YuE2 sing your words to the melody of a song you pick (a cover) or to a score you edit.
 - **A real node graph, made for fingers**: ComfyUI's nodes and wires, with a one-step Default view when you just
@@ -37,7 +38,7 @@ touch. No server, no account, no cloud.
   from CivitAI and Hugging Face, inside the app, or install [Mr.J's](https://huggingface.co/Mr-J-369) ([Fancy AI](https://github.com/Mr-J-369/Fancy-Ai)) phone builds from their own tab.
 - **The desktop toolbox**: inpaint and outpaint, tap to select (Segment Anything), ControlNet, IP-Adapter,
   LoRAs, hires fix, Fix faces and hands (ADetailer), editing by instruction (FLUX.2 Klein, Qwen Image,
-  Fibo 2.0), background removal (RMBG 3.0), upscalers, seed, setting and prompt sweeps as grids, and A1111 `parameters` in every saved PNG.
+  Fibo 2.0, MiniMax H3 Image), background removal (RMBG 3.0), upscalers, seed, setting and prompt sweeps as grids, and A1111 `parameters` in every saved PNG.
   A picture described as a prompt, and a short idea written up as a full one, by Qwen3-VL 4B on the phone.
 - **Offline and private**: nothing is uploaded, and an optional content filter (Settings, Results) holds back
   nudity on the phone. A local API (off by default) also speaks AUTOMATIC1111's
@@ -66,6 +67,9 @@ is public in [`backend-patches/`](backend-patches/):
   FLUX.2 Klein and NitroFusion 2 on the Adreno GPU, in pieces small enough that the screen keeps responding. On
   the 8s Gen 3 and 8s Gen 4 the NPU's matrix unit turned out to return wrong results on every model in 16-bit, so
   those chips use its 8-bit mode instead; it is checked at every start, and if that is wrong too they run with it off.
+- **A faster 8-bit mode**: FLUX.2 Klein, Z-Image, MOSS-Image, Krea 2 and Anima run their big matrix products
+  in INT8 on the 8 Gen 3 and the 8 Elites (MOSS-Image at 8 steps, 1024x1024, Galaxy S25: 62 to 46 seconds; FLUX.2 Klein 9B, Z-Image and Krea 2 too).
+  It is the default there; pick NPU in **Run on** for 16-bit.
 - **Drop-in fine-tunes**: a CivitAI DiT checkpoint imports as it is; int8, fp8, ConvRot and mxfp8 files, and 16-bit
   MOSS-Image and Anima ones, become Q8_0 on the phone, and a self-made GGUF the engine cannot read is repaired on import.
 - **LoRA, ControlNet and IP-Adapter chosen per render** on SD 1.5 and SDXL, on an NPU whose models are compiled
@@ -87,6 +91,7 @@ pick it, and the app shows which ones your phone can run.
 | 8 Gen 2, 8s Gen 3, 8s Gen 4 | Z-Image Turbo, NitroFusion 2, FLUX.2 Klein 4B and 9B, Anima Turbo, Iris (much slower on the 8s chips for now) |
 | 8 Gen 3 and newer | SDXL, Qwen Image 2.1, MOSS-Image, FLUX.3 Klein, Wan 2.2 video; Krea 2, Fibo 2.0 Edit and Dev, MiniMax H3 and MiniMax H3 Image with 12 GB of RAM |
 | 8 Elite and newer | all of the above, plus Ideogram 4 (12 GB), FLUX.1 dev and Fill, and Neodragon video |
+| 8 Elite Gen 6 | the DiT models, and since 1.6.424 SD 1.5, SDXL and the other NPU models too (not yet confirmed on one: please report) |
 
 Without a Snapdragon (MediaTek Dimensity, Exynos, Google Tensor) Text to image and Image to image still run with
 an imported SDXL MNN or SD 1.5 CPU model, on the GPU or CPU. The [full table](https://abrahampaulj.github.io/nightmare-mobile/features/#what-your-phone-needs)
@@ -100,11 +105,12 @@ per-chip build tiers and device gating, and the SD 1.5, SDXL and upscaler archiv
 downloads. Anyone interested in how Stable Diffusion runs on a Hexagon NPU should start
 there. The DiT and video models run on [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (leejet)
 with [happyyzy's Hexagon work](https://github.com/happyyzy/stable-diffusion.cpp), on ggml; Music on
-[acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp) and [yue2.cpp](https://github.com/ServeurpersoCom/yue2.cpp). The Mr.J tab offers
+[acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp), [yue2.cpp](https://github.com/ServeurpersoCom/yue2.cpp) and [audio.cpp](https://github.com/0xShug0/audio.cpp). The Mr.J tab offers
 phone builds by [Mr.J](https://huggingface.co/Mr-J-369), the author of [Fancy AI](https://github.com/Mr-J-369/Fancy-Ai), whose GPU and upscaler patches
 the DiT engine carries too. On a Snapdragon 8 Gen 1 / 8+ Gen 1, Anima and MOSS-Image run on the NPU through
 [HexAnima](https://github.com/ayanoby/hexanima) (ayanoby, MIT)'s own Hexagon kernels, built from source and downloaded
-by those phones only. Every engine, model
+by those phones only. The engine's INT8 and fused-operation speed work learned from [Pixfanthav](https://github.com/Pixfanthav)'s
+[Metheus](https://github.com/Pixfanthav/Kroma) and its engine [Kengine](https://github.com/Pixfanthav/Kengine): we studied its design and wrote our own code. Every engine, model
 and helper, with its authors and licence: **[credits](https://abrahampaulj.github.io/nightmare-mobile/credits/)** and [NOTICE](NOTICE).
 
 ## Building it

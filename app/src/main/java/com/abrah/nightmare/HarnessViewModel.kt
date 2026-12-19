@@ -1354,6 +1354,22 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
+    /** ⭐ Bumped by [setRunOn]: [DitRoute]'s picks are not Compose state, and the run bar's card must follow one at once. */
+    private var runOnEpoch by mutableStateOf(0)
+
+    /**
+     * ⭐ The open flow's model whose Run on the run bar shows ([com.abrah.nightmare.canvas.RunCards]): the first in run
+     * order that has the choice ([DitRoute.offered]), or null.
+     */
+    val runOnSpec: ModelSpec?
+        get() {
+            runOnEpoch
+            val graph = canvas.workflow.graph
+            val ordered = (topoSort(graph) as? Order.Ok)?.nodes ?: graph.nodes
+            return runCatching { contextKeyModels(Graph(ordered), typesFor(graph)) }.getOrNull().orEmpty()
+                .firstNotNullOfOrNull { id -> ModelCatalog.byId(id)?.takeIf(DitRoute::offered) }
+        }
+
     private fun labelOf(spec: com.abrah.nightmare.ModelSpec): String {
         // ⚠⚠ From the last refresh, not the DISK: this getter is read during
         // composition, and `installed()` stats every file of the spec —
@@ -1608,6 +1624,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             id == MUSIC_INSTALL_ID -> musicRow = musicRow?.copy(progress = p)
             id == MUSIC_XL_INSTALL_ID -> musicXlRow = musicXlRow?.copy(progress = p)
             id == MUSIC_YUE_INSTALL_ID -> musicYueRow = musicYueRow?.copy(progress = p)
+            id == MUSIC_FLASH_INSTALL_ID -> musicFlashRow = musicFlashRow?.copy(progress = p)
             id == MUSIC_COVER_INSTALL_ID -> musicCoverRow = musicCoverRow?.copy(progress = p)
             id.startsWith("mrj_") -> refreshMrj()
             id == DEPTH_INSTALL_ID -> depthRow = depthRow?.copy(progress = p)
@@ -1708,6 +1725,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
         id == MUSIC_INSTALL_ID -> musicRow?.label
         id == MUSIC_XL_INSTALL_ID -> musicXlRow?.label
         id == MUSIC_YUE_INSTALL_ID -> musicYueRow?.label
+        id == MUSIC_FLASH_INSTALL_ID -> musicFlashRow?.label
         id == MUSIC_COVER_INSTALL_ID -> musicCoverRow?.label
         id.startsWith("mrj_") -> mrjRows.firstOrNull { it.entry.id == id }?.entry?.label
         id == DEPTH_INSTALL_ID -> depthRow?.label
@@ -1811,6 +1829,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
         refreshMusic()
         refreshMusicXl()
         refreshMusicYue()
+        refreshMusicFlash()
         refreshMusicCover()
         refreshMusicImports()
         lap("music")
@@ -2065,6 +2084,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                 CustomModels.ImportKind.Lora -> modelError = text(R.string.import_is_lora)
                 CustomModels.ImportKind.Embedding -> modelError = text(R.string.import_is_embedding)
                 is CustomModels.ImportKind.NeedsConverting -> modelError = text(R.string.import_needs_converting, kind.what)
+                CustomModels.ImportKind.Chroma -> modelError = text(R.string.import_is_chroma)
                 CustomModels.ImportKind.Unknown -> modelError = text(R.string.import_unknown)
             }
         }
@@ -2984,6 +3004,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                 com.abrah.nightmare.NeedsDownload.MUSIC -> "music-tool"
                 com.abrah.nightmare.NeedsDownload.MUSIC_XL -> "music-xl-tool"
                 com.abrah.nightmare.NeedsDownload.MUSIC_YUE -> "music-yue-tool"
+                com.abrah.nightmare.NeedsDownload.MUSIC_FLASH -> "music-flash-tool"
                 com.abrah.nightmare.NeedsDownload.MUSIC_COVER -> "music-cover-tool"
                 com.abrah.nightmare.NeedsDownload.FILTER -> "filter-tool"
                 else -> "cn-tool-$key"
@@ -3004,6 +3025,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             com.abrah.nightmare.NeedsDownload.MUSIC -> text(R.string.music_tool_label)
             com.abrah.nightmare.NeedsDownload.MUSIC_XL -> com.abrah.nightmare.music.MusicModel.XL_LABEL
             com.abrah.nightmare.NeedsDownload.MUSIC_YUE -> com.abrah.nightmare.music.MusicModel.YUE_LABEL
+            com.abrah.nightmare.NeedsDownload.MUSIC_FLASH -> com.abrah.nightmare.music.MusicModel.FLASH_LABEL
             com.abrah.nightmare.NeedsDownload.MUSIC_COVER -> com.abrah.nightmare.music.MusicModel.COVER_LABEL
             com.abrah.nightmare.NeedsDownload.FILTER -> com.abrah.nightmare.ContentFilter.LABEL
             else -> cnRows[key]?.label ?: key
@@ -3116,6 +3138,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             com.abrah.nightmare.NeedsDownload.MUSIC -> com.abrah.nightmare.music.MusicModel.bytes
             com.abrah.nightmare.NeedsDownload.MUSIC_XL -> com.abrah.nightmare.music.MusicModel.xlBytesNeeded(getApplication())
             com.abrah.nightmare.NeedsDownload.MUSIC_YUE -> com.abrah.nightmare.music.MusicModel.YUE_FILES.bytes
+            com.abrah.nightmare.NeedsDownload.MUSIC_FLASH -> com.abrah.nightmare.music.MusicModel.FLASH_FILES.bytes
             com.abrah.nightmare.NeedsDownload.MUSIC_COVER -> com.abrah.nightmare.music.MusicModel.COVER_FILES.bytes
             com.abrah.nightmare.NeedsDownload.FILTER -> com.abrah.nightmare.ContentFilter.BYTES
             else -> cnRows[m.key]?.bytes ?: 0L
@@ -3158,6 +3181,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                 com.abrah.nightmare.NeedsDownload.MUSIC -> musicRow?.installed == true
                 com.abrah.nightmare.NeedsDownload.MUSIC_XL -> musicXlRow?.installed == true
                 com.abrah.nightmare.NeedsDownload.MUSIC_YUE -> musicYueRow?.installed == true
+                com.abrah.nightmare.NeedsDownload.MUSIC_FLASH -> musicFlashRow?.installed == true
                 com.abrah.nightmare.NeedsDownload.MUSIC_COVER -> musicCoverRow?.installed == true
                 com.abrah.nightmare.NeedsDownload.FILTER -> filterRow?.installed == true
                 else -> cnRows[m.key]?.installed == true
@@ -3262,10 +3286,11 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             val ace = m.isInstalled(ctx)
             val xl = m.isXlInstalled(ctx)
             val yue = m.isYueInstalled(ctx)
+            val flash = m.isFlashInstalled(ctx)
             val need = musicNodes.firstNotNullOfOrNull { n ->
                 com.abrah.nightmare.music.MusicNode.downloadFor(
                     com.abrah.nightmare.music.MusicNode.effectiveParams(n)[com.abrah.nightmare.music.MusicNode.MODEL],
-                    ace, xl, yue, m.xlRuns(caps.arch, caps.known),
+                    ace, xl, yue, m.xlRuns(caps.arch, caps.known), flash, m.flashRuns(caps.arch, caps.known),
                 )
             }
             if (need != null) {
@@ -3380,6 +3405,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                 com.abrah.nightmare.NeedsDownload.MUSIC -> installMusic()
                 com.abrah.nightmare.NeedsDownload.MUSIC_XL -> installMusicXl()
                 com.abrah.nightmare.NeedsDownload.MUSIC_YUE -> installMusicYue()
+                com.abrah.nightmare.NeedsDownload.MUSIC_FLASH -> installMusicFlash()
                 com.abrah.nightmare.NeedsDownload.MUSIC_COVER -> installMusicCover()
                 com.abrah.nightmare.NeedsDownload.FILTER -> installFilter()
                 else -> installControlNet(m.key)
@@ -4007,8 +4033,9 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
         refreshMrj()
     }
 
+    /** ⭐ [askUse], as on every other model's card: it only selected the model, so the tap seemed to do nothing. */
     fun useMrj(e: MrjCatalog.Entry) {
-        ModelCatalog.byId(e.id)?.let(::selectModel)
+        ModelCatalog.byId(e.id)?.let(::askUse)
     }
 
     // ---- Music's YuE2 3B ([com.abrah.nightmare.music.MusicModel.YUE_FILES]), its own card ----------------------
@@ -4074,6 +4101,73 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
         com.abrah.nightmare.music.MusicModel.deleteYue(getApplication())
         say("deleted ${com.abrah.nightmare.music.MusicModel.YUE_LABEL}")
         refreshMusicYue()
+    }
+
+    // ---- Music's ACE-Music V1 Flash ([com.abrah.nightmare.music.MusicModel.FLASH_FILES]), its own card -------------
+
+    var musicFlashRow by mutableStateOf<com.abrah.nightmare.ui.ToolRow?>(null)
+        private set
+
+    private val MUSIC_FLASH_INSTALL_ID = "music-flash-tool"
+
+    fun refreshMusicFlash() {
+        if (!com.abrah.nightmare.music.MusicEngine.inThisBuild) { musicFlashRow = null; return }
+        val ctx = getApplication<Application>()
+        val m = com.abrah.nightmare.music.MusicModel
+        val ok = m.isFlashInstalled(ctx)
+        musicFlashRow = com.abrah.nightmare.ui.ToolRow(
+            label = m.FLASH_LABEL,
+            bytes = m.FLASH_FILES.bytes,
+            installed = ok,
+            onDisk = if (ok) m.flashOnDisk(ctx) else 0L,
+            progress = if (installing == MUSIC_FLASH_INSTALL_ID) installProgress else null,
+            // ⚠⚠ Never offered where it would run on the CPU ([com.abrah.nightmare.music.MusicModel.flashRuns]).
+            supported = DeviceProbe.caps().let { m.flashRuns(it.arch, it.known) },
+        )
+    }
+
+    fun installMusicFlash() {
+        if (installing != null) return
+        val ctx = getApplication<Application>()
+        val m = com.abrah.nightmare.music.MusicModel
+        installing = MUSIC_FLASH_INSTALL_ID
+        cancelInstall = false
+        modelError = null
+        installProgress = ModelInstaller.Progress("starting", 0, m.FLASH_FILES.bytes)
+        refreshMusicFlash()
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                m.installFlash(ctx, onProgress = { p -> viewModelScope.launch { tickProgress(p) } }, isCancelled = { cancelInstall })
+                viewModelScope.launch {
+                    say("installed ${m.FLASH_LABEL}")
+                    downloadSucceeded(m.FLASH_LABEL)
+                }
+            } catch (e: ModelInstaller.Cancelled) {
+                viewModelScope.launch {
+                    downloadCancelled()
+                    say("download cancelled", bad = true)
+                }
+            } catch (e: Exception) {
+                viewModelScope.launch {
+                    ErrorReport.record(e)
+                    modelError = e.message ?: e.javaClass.simpleName
+                    downloadFailed(m.FLASH_LABEL, modelError!!)
+                    say("install failed. $modelError", bad = true)
+                }
+            } finally {
+                viewModelScope.launch {
+                    installing = null
+                    installProgress = null
+                    refreshMusicFlash()
+                }
+            }
+        }
+    }
+
+    fun deleteMusicFlash() {
+        com.abrah.nightmare.music.MusicModel.deleteFlash(getApplication())
+        say("deleted ${com.abrah.nightmare.music.MusicModel.FLASH_LABEL}")
+        refreshMusicFlash()
     }
 
     // ---- Music models imported through "+" ([com.abrah.nightmare.music.MusicImports], P3) ------------------------
@@ -5639,12 +5733,17 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
         apiCors = on
     }
 
+    /** ⭐ Android 17 keeps the Wi-Fi's devices out until the person allows it ([LocalNetwork]). */
+    var apiLanBlocked by mutableStateOf(false)
+        private set
+
     /** ⚠ Read again whenever Settings shows: the notification's Stop changes it behind this. */
     fun refreshApi() {
         val ctx = getApplication<Application>()
         apiOn = com.abrah.nightmare.api.ApiSettings.enabled(ctx)
         apiToken = if (apiOn) com.abrah.nightmare.api.ApiSettings.token(ctx) else ""
         apiAddresses = if (apiOn) com.abrah.nightmare.api.ApiService.addresses() else emptyList()
+        apiLanBlocked = !LocalNetwork.allowed(ctx)
     }
 
     fun chooseApi(on: Boolean) {
@@ -5832,6 +5931,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
     fun setRunOn(spec: ModelSpec, on: RunOn) {
         val ctx = getApplication<Application>()
         DitRoute.set(ctx, spec.id, on)
+        runOnEpoch++
         DitEngine.refresh(ctx)
         if (BackendProcess.launchedKey?.model == spec.id && !working && RunLock.heldBy == null) stopBackend()
         say("${spec.label}: run on ${on.name.lowercase()}")
@@ -5941,7 +6041,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
      * have use btns"*.
      *
      * ⇒ Use means **open a flow that uses this thing**, and for a checkpoint
-     * it additionally selects it. One dialog, three callers.
+     * it additionally selects it. One rule for every caller, [offerUse].
      *
      * ⚠ [offer] is computed by the caller, never filtered in the dialog: a
      * checkpoint offers only the flows it can actually run ([Recipe.runsOn]).
@@ -5957,6 +6057,8 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
         val videoType: String? = null,
         /** ⭐ Use on an upscaler: the flow's Output runs this one, not its default, the first installed (GitHub #99). */
         val upscaler: String? = null,
+        /** ⭐ Use on a music card: the flow's Music node opens on this model ([com.abrah.nightmare.music.MusicNode.MODEL]). */
+        val musicModel: String? = null,
     )
 
     var pendingUse by mutableStateOf<PendingUse?>(null)
@@ -5965,30 +6067,40 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
     fun cancelUse() { pendingUse = null }
 
     /**
+     * ⭐⭐ Every Use ends here. One flow: it opens at once. Two or more: the popup asks which (the user, 2026-12-19: a popup
+     * only where there is a real choice). ⚠ The COUNT decides, never the kind of model: a model that gains a second flow
+     * asks from then on, and nobody has to remember it here.
+     */
+    private fun offerUse(use: PendingUse) {
+        val only = use.offer.singleOrNull()
+        if (only != null) openUse(use, only) else pendingUse = use
+    }
+
+    /**
      * ⚠ "Unsaved" is the honest test: a canvas that came from a saved flow can
      * be reopened, one that did not cannot. [currentWorkflowName] is null for
      * exactly that second case.
      */
     fun askUse(spec: ModelSpec) {
-        pendingUse = PendingUse(
+        offerUse(PendingUse(
             spec,
             title = text(R.string.models_use_named, spec.label),
             // ⚠⚠ Only the flows this CHECKPOINT can run. `usesCheckpoint`
             // alone offered Inpaint on Z-Image ([Recipe.runsOn]).
             offer = com.abrah.nightmare.canvas.RECIPES.filter { it.runsOn(spec) },
             unsavedFlow = unsavedFlow(),
-        )
+        ))
     }
 
-    /** ⭐ Use on an UPSCALER — it has one flow and no global selection. */
+    /** ⭐ Use on an UPSCALER: no global selection. */
     fun askUseUpscaler(upscaler: UpscalerSpec) {
-        pendingUse = PendingUse(
+        offerUse(PendingUse(
             spec = null,
             title = text(R.string.models_use_named, upscaler.label),
             offer = com.abrah.nightmare.canvas.recipesWithId("upscale"),
             unsavedFlow = unsavedFlow(),
             upscaler = upscaler.id,
-        )
+        ))
     }
 
     /**
@@ -5996,7 +6108,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
      * (neither binds a global selection).
      */
     fun askUseWan(spec: ModelSpec = ModelCatalog.WAN22) {
-        pendingUse = PendingUse(
+        offerUse(PendingUse(
             spec = null,
             title = text(R.string.models_use_named, spec.label),
             offer = when (spec) {
@@ -6020,38 +6132,39 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                 ModelCatalog.WAN22 -> com.abrah.nightmare.npu.WanVideoNode.name
                 else -> null
             },
-        )
+        ))
     }
 
     /** ⭐ Use on LivePortrait: Edit a face or Animate a portrait, [askUseWan]'s shape. */
     fun askUseLivePortrait() {
-        pendingUse = PendingUse(
+        offerUse(PendingUse(
             spec = null,
             title = text(R.string.models_use_named, com.abrah.nightmare.portrait.LivePortrait.LABEL),
             offer = com.abrah.nightmare.canvas.recipesWithId(com.abrah.nightmare.canvas.FACE_EDIT, com.abrah.nightmare.canvas.ANIMATE),
             unsavedFlow = unsavedFlow(),
-        )
+        ))
     }
 
-    /** ⭐ Use on ACE-Step 1.5: the Music flow, the one flow that makes songs. */
-    fun askUseMusic() {
-        pendingUse = PendingUse(
+    /** ⭐ Use on a music card: the Music flow, its node on [model]. */
+    fun askUseMusic(model: String) {
+        offerUse(PendingUse(
             spec = null,
-            title = text(R.string.models_use_named, text(R.string.music_tool_label)),
+            title = text(R.string.models_use_named, com.abrah.nightmare.music.MusicNode.modelLabel(model)),
             offer = com.abrah.nightmare.canvas.recipesWithId(com.abrah.nightmare.canvas.MUSIC),
             unsavedFlow = unsavedFlow(),
-        )
+            musicModel = model,
+        ))
     }
 
     /** ⭐ Use on Neodragon: Text or Image to video, the video node switched to Neodragon. */
     fun askUseVideo() {
-        pendingUse = PendingUse(
+        offerUse(PendingUse(
             spec = null,
             title = text(R.string.models_use_video),
             offer = com.abrah.nightmare.canvas.recipesWithId(com.abrah.nightmare.canvas.T2V, com.abrah.nightmare.canvas.I2V),
             unsavedFlow = unsavedFlow(),
             neodragon = true,
-        )
+        ))
     }
 
     /**
@@ -6115,27 +6228,32 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
      *   and only retarget it — which is what Use did before it asked.
      */
     fun confirmUse(spec: ModelSpec?, recipe: com.abrah.nightmare.canvas.Recipe?) {
-        val neodragon = pendingUse?.neodragon == true
-        val videoType = pendingUse?.videoType ?: "nd.sample".takeIf { neodragon }
-        val upscaler = pendingUse?.upscaler
+        val use = pendingUse
         pendingUse = null
-        if (recipe == null) {
+        if (recipe == null || use == null) {
             // ⚠ Null for an upscaler or the video models: there is no global selection to make.
             if (spec != null && refuseWhileRendering(spec.label)) return
             spec?.let { selectModel(it) }
             return
         }
+        openUse(use, recipe)
+    }
+
+    /** ⭐ Every Use's last step, asked or not: [recipe] opened, pointed at the model Use was pressed on. */
+    private fun openUse(use: PendingUse, recipe: com.abrah.nightmare.canvas.Recipe) {
+        val videoType = use.videoType ?: "nd.sample".takeIf { use.neodragon }
+        // ⚠ The model FIRST: a recipe reads [SelectedModel] as it builds, so building first
+        // would lay out a flow pointed at the old checkpoint and then retarget it.
+        // ⭐ …except a background remover, which its one flow names itself and no other flow may inherit ([ModelSpec.matte]).
         // ⚠ GUARDED: an unsaved canvas is kept as its flow's draft ([guardedOpen]) before the model changes.
-        val label = recipe.labelRes?.let { r -> text(r) } ?: recipe.label
-        guardedOpen(label) {
-            // ⚠ The model FIRST: a recipe reads [SelectedModel] as it builds, so building first
-            // would lay out a flow pointed at the old checkpoint and then retarget it.
-            // ⭐ …except a background remover, which its one flow names itself and no other flow may inherit ([ModelSpec.matte]).
-            spec?.takeIf { !it.matte }?.let { selectModel(it) }
+        guardedOpen(recipe.labelRes?.let { r -> text(r) } ?: recipe.label) {
+            use.spec?.takeIf { !it.matte }?.let { selectModel(it) }
             openRecipeNow(recipe)
             if (videoType != null) canvas.workflow.graph.nodes.firstOrNull { it.type in com.abrah.nightmare.VIDEO_MODEL_TYPES }
                 ?.let { setVideoModel(it.id, videoType) }
-            if (upscaler != null) updateCanvas(canvas.withUpscaler(upscaler))
+            if (use.upscaler != null) updateCanvas(canvas.withUpscaler(use.upscaler))
+            if (use.musicModel != null) canvas.workflow.graph.nodes.firstOrNull { it.type == com.abrah.nightmare.music.MusicNode.name }
+                ?.let { updateCanvas(canvas.setParam(it.id, com.abrah.nightmare.music.MusicNode.MODEL, use.musicModel)) }
             // ⭐ …and get out of the way: choosing a flow is asking to work on it (2026-09-15).
             closeLibrary()
         }
@@ -6627,7 +6745,9 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                 node.params["width"]?.toIntOrNull() ?: spec.native.width,
                 node.params["height"]?.toIntOrNull() ?: spec.native.height,
             )
-            val best = ModelCatalog.ditFit(photoAspect, cur)
+            // ⭐ MiniMax H3 Image edits no smaller than [H3ImageEdit.MIN_PIXELS], so the sheet shows that size from the start.
+            val best = if (!H3ImageEdit.edits(node)) ModelCatalog.ditFit(photoAspect, cur) else
+                ModelCatalog.ditFit(photoAspect, H3ImageEdit.canvas(cur.width, cur.height)).let { H3ImageEdit.canvas(it.width, it.height) }
             out["width"] = best.width.toString()
             out["height"] = best.height.toString()
         } else if (spec != null) {
@@ -8308,7 +8428,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             // ⭐ The run's report beside an autosaved result ([ResultsStore.keepLog]): only the run that made it, so only
             // while it is [current] and kept at the run's end (a star tapped later may find another run's log).
             if (auto && current) r.getOrNull()?.let { kept ->
-                runCatching { results.keepLog(kept.id, errorReport(text(R.string.run_report_title))) }
+                runCatching { results.keepLog(kept.id, errorReport(null)) }
                     .onFailure { android.util.Log.w("Harness", "could not keep the run log: ${it.message}") }
             }
             withContext(kotlinx.coroutines.Dispatchers.Main) {
@@ -9273,6 +9393,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             return when (id) {
                 com.abrah.nightmare.music.MusicNode.XL -> m.XL_LABEL
                 com.abrah.nightmare.music.MusicNode.YUE -> m.YUE_LABEL
+                com.abrah.nightmare.music.MusicNode.FLASH -> m.FLASH_LABEL
                 null, com.abrah.nightmare.music.MusicNode.TURBO -> m.LABEL
                 else -> com.abrah.nightmare.music.MusicNode.modelLabel(id)
             }
@@ -10349,6 +10470,14 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
         runLog = log.copy(now = logName(id), step = step to total, askedSteps = askedStepsOf(id), prepMs = prep)
     }
 
+    /** ⭐ A node's own line into the live log: Run and a sweep both. ⚠ Trimmed: the log sets its own indent. */
+    private fun noteLog(id: String, text: String) {
+        runLog = runLog.copy(
+            lines = runLog.lines + com.abrah.nightmare.canvas.RunLine(logName(id), text.trim()),
+            now = logName(id),
+        )
+    }
+
     fun clearRunLog() { runLog = com.abrah.nightmare.canvas.RunLogState() }
 
     /**
@@ -10543,6 +10672,8 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                     logProgress(id, step, total)
                 },
                 onPhase = { _, ph -> if (runLog.phase != ph) runLog = runLog.copy(phase = ph) },
+                // ⚠ A sweep's runs showed no live line at all until 1.6.424: this was the plain Run's only.
+                onLog = ::noteLog,
                 // ⚠ Once per SWEEP per sentence: eight runs refusing the same
                 // upscale is one thing to know, not eight toasts in a queue.
                 onWarn = { _, text -> if (warned.add(text)) toast(text) },
@@ -10874,12 +11005,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             // ⚠ Appended, not trimmed here: the panel already renders only its
             // last MAX_LINES and scrolls, so a second cap in the state would
             // throw away history the panel is capable of showing.
-            onLog = { id, text ->
-                runLog = runLog.copy(
-                    lines = runLog.lines + com.abrah.nightmare.canvas.RunLine(logName(id), text),
-                    now = logName(id),
-                )
-            },
+            onLog = ::noteLog,
             // ⭐ [com.abrah.nightmare.NodeCtx.warn] — already in the panel via
             // onLog; the toast is for the person not looking at it.
             onWarn = { _, text -> toast(text) },
@@ -11094,12 +11220,11 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
      * ⭐⭐ The report behind an [com.abrah.nightmare.ui.ErrorNotice]'s share
      * icon ([ErrorReport]) — here because this is where the run log, the app
      * log and the canvas's prompts all are. ⚠ Every `prompt`/`negative` on the
-     * canvas goes to the redactor, the user's call (2026-10-01).
+     * canvas goes to the redactor, the user's call (2026-10-01). ⭐ [message] null: the full log of a run that did not fail.
      */
-    fun errorReport(message: String): String {
-        val prompts = canvas.workflow.graph.nodes.flatMap { n ->
-            n.params.filterKeys { k -> k.contains("prompt", true) || k.contains("negative", true) }.values
-        }
+    fun errorReport(message: String?): String {
+        // ⚠ The canvas's texts AND the run's: a prompt changed since the run is still in the engine's log.
+        val prompts = RunFacts.privateTexts(canvas.workflow.graph) + RunFacts.privateTexts()
         val runLines = runLog.lines.map { "run  ${it.id}  ${it.text}" }
         val appLines = synchronized(this) { log.take(80).asReversed().map { "${it.stamp}  ${it.text}" } }
         return ErrorReport.build(getApplication(), message, runLines + appLines, prompts) +
@@ -11107,7 +11232,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** ⭐ The report of the run that made [r], kept with it ([ResultsStore.keepLog]); null when there is none. */
-    fun runLogOf(r: com.abrah.nightmare.canvas.Result): String? = results.runLog(r.id)
+    fun runLogOf(r: com.abrah.nightmare.canvas.Result): String? = results.runLog(r.id)?.let(ErrorReport::asFullLog)
 
     /** ⭐ Diagnose's dialog ([BlankDiagnosis]): the leg running, or [report] once it is done. */
     data class Diagnosis(val step: Int, val total: Int, val what: String, val report: String? = null)
@@ -11135,7 +11260,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
         val refused = run("diagnose") {
             val done = ops.diagnoseBlank(model, onLeg = { i, n, leg -> diagnosis = Diagnosis(i + 1, n, leg.what) })
             lastDiagnosis = done.report(ModelCatalog.byId(model)?.label ?: model)
-            diagnosis = Diagnosis(done.total, done.total, "", report = errorReport(text(R.string.diagnose_report_title)))
+            diagnosis = Diagnosis(done.total, done.total, "", report = errorReport(null))
         }
         if (refused != null) diagnosis = null
     }
@@ -11191,7 +11316,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             )
             refreshResults()
             lastDiagnosis = BlankDiagnosis.pictureReport(spec.label, setup, rows, legs.size)
-            diagnosis = Diagnosis(legs.size, legs.size, "", report = errorReport(text(R.string.diagnose_picture_report_title)))
+            diagnosis = Diagnosis(legs.size, legs.size, "", report = errorReport(null))
         }
         if (refused != null) diagnosis = null
     }

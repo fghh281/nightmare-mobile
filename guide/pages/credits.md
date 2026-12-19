@@ -24,6 +24,7 @@ the README's [What we built](https://github.com/AbrahamPaulJ/nightmare-mobile#wh
 | [Inter](https://github.com/rsms/inter) | Rasmus Andersson | SIL OFL 1.1 | the typeface |
 | [HexAnima](https://github.com/ayanoby/hexanima) | ayanoby; Anima LoRA folding by GrimmDev-Glitch | MIT | on a Snapdragon 8 Gen 1 / 8+ Gen 1 only: its v69 Hexagon kernels and runners for Anima and MOSS-Image, Anima's NPU decoder (its static TAEHV graph, built as a QNN context), the on-phone Anima converter and MOSS LoRA folding, built from source at commit 12b51a7 (`backend-patches/hexanima/`) and downloaded by those phones |
 | [Fancy AI](https://github.com/Mr-J-369/Fancy-Ai) | Mr.J | Apache 2.0 | its OpenCL patches for older drivers and Mali GPUs (the DiT engine's GPU route, `backend-patches/dit/067`) and its Real-ESRGAN x2 / x1 support for imported upscalers (`dit/087`) |
+| [Metheus](https://github.com/Pixfanthav/Kroma) / [Kengine](https://github.com/Pixfanthav/Kengine) | Pixfanthav | GPL-3.0 (studied, no code copied) | the ideas behind the DiT engine's INT8 path and fused operations in 1.6.417 to 1.6.423: weights prepared once, q/k/v, norm, rope and activations in one NPU operation; our engine's code is our own |
 
 ## Image and video models
 
@@ -69,6 +70,7 @@ the README's [What we built](https://github.com/AbrahamPaulJ/nightmare-mobile#wh
 |---|---|---|---|
 | [ACE-Step 1.5](https://github.com/ace-step/ACE-Step-1.5) turbo and XL turbo | ACE Studio, StepFun | MIT | [Serveurperso's GGUFs](https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF); run by [acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp) (MIT) on ggml's Hexagon backend; [Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) text encoder (Apache 2.0) |
 | [YuE2 3B](https://huggingface.co/m-a-p/YuE2-3B) | M-A-P | weights CC BY-NC 4.0 | [Serveurperso's GGUFs](https://huggingface.co/Serveurperso/YuE2-GGUF); run by [yue2.cpp](https://github.com/ServeurpersoCom/yue2.cpp) (MIT) |
+| [ACE-Music V1 Flash](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash), made with [ACE Music](https://acemusic.ai) | TimeDomain, Inc. | [ACE Music v1 Flash Community License](https://huggingface.co/audio-cpp/ACE-Music-V1-Flash-GGUF/blob/b31947a2f4ed738e25ec3f6afc50578bbbfb1cf8/LICENSE) and its Acceptable Use Policy | [audio.cpp's single-file GGUF](https://huggingface.co/audio-cpp/ACE-Music-V1-Flash-GGUF); run by [audio.cpp](https://github.com/0xShug0/audio.cpp) (ShugoAI, Apache 2.0) with this project's placement patches; its LM derives from Qwen3.5-2B-Base (Apache 2.0) |
 | [SheetSage2](https://huggingface.co/m-a-p/SheetSage2) and [MERT-v2-FullSong](https://huggingface.co/m-a-p/MERT-v2-FullSong) | M-A-P | weights CC BY-NC 4.0 | YuE2 covers: a song into its score; [Serveurperso's GGUFs](https://huggingface.co/Serveurperso/YuE2-GGUF), run by yue2.cpp's `yue-transcribe` |
 
 ## Control, reference and picture helpers

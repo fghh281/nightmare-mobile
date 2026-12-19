@@ -86,10 +86,13 @@ object BackendProcess {
      * ⭐⭐ Pure: the matrix-unit half of a DiT launch's environment. Where the model runs without fp16 HMX
      * ([ModelSpec.noHmxOn]), the decode goes to the CPU (without fp16 HMX the VAE's HMX-repacked convolutions abort at
      * 1024², and on the S25 forced to v73 the INT8 launch's decode on the NPU took 85 s), and the DiT runs on INT8 HMX
-     * where [ModelSpec.i8HmxOn] (`docs/ENGINE-PERF.md` §5a), else with HMX off. Empty everywhere else.
+     * where [ModelSpec.i8HmxOn] (`docs/ENGINE-PERF.md` §5a), else with HMX off. Empty everywhere else, but for INT8, Auto's or
+     * the person's pick ([DitRoute.int8]).
      */
     internal fun hmxEnv(spec: ModelSpec?, caps: DeviceProbe.Caps): Map<String, String> = when {
-        spec == null || !spec.noHmxOn(caps) -> emptyMap()
+        spec == null -> emptyMap()
+        DitRoute.int8(spec, caps) -> mapOf(W8A8_KEY to "1")  // Auto's or the person's pick: INT8 products, fp16 HMX for the rest
+        !spec.noHmxOn(caps) -> emptyMap()
         spec.i8HmxOn(caps) -> mapOf(W8A8_KEY to "1", I8ONLY_KEY to "1", "NM_DIT_BACKEND" to BlankDiagnosis.CPU_VAE)
         else -> mapOf(NO_HMX_KEY to "0", "NM_DIT_BACKEND" to BlankDiagnosis.CPU_VAE)
     }
@@ -555,6 +558,9 @@ object BackendProcess {
      * takes a fallback that faults the DSP inside `glu_swiglu_f32_per_thread` (`dspqueue_read failed
      * 0x2e`). On the CPU: Klein 9B 1024² renders the v75 picture (54.9 dB), 166 s against 149 s. v69 has the
      * same 16-bit descriptors (`dma-queue.h`'s `< 75`), so it takes the v73 filter.
+     * ⭐ `SITU` (MOSS-Image, engine `dit/118`, in 1.6.411) shares that loop and faults the same way: every MOSS import on
+     * a v73 chip stopped the NPU in its first block (a tester's 8s Gen 4, Saved #9376; the S25 forced to v73). Filtered, the
+     * engine builds the separate steps it ran before. A new op in `act-ops.c`'s GLU loop must be listed here too.
      */
     /**
      * The arches the DiT engine carries a skel for (`assets/ditlibs`). ⭐ v69 (8 Gen 1) is ours, engine `dit/034`:
@@ -720,7 +726,7 @@ object BackendProcess {
         spec?.family == Family.QWEN21 && caps.known && caps.arch in 73 until 75
 
     internal fun lowArchOpFilter(arch: Int): String =
-        if (arch < 75) "CONV_2D_UPSCALE|CONCAT|SWIGLU" else "CONV_2D_UPSCALE|CONCAT"
+        if (arch < 75) "CONV_2D_UPSCALE|CONCAT|SWIGLU|SITU" else "CONV_2D_UPSCALE|CONCAT"
 
     /** ⚠ Moved to [DitMemoryPlan.kreaBudget] (the reasons live there); this phone's GPU route bound in ([gpuWhole]). */
     internal fun kreaBudget(spec: ModelSpec?, ramBytes: Long, availBytes: Long): String? =
@@ -824,19 +830,36 @@ object BackendProcess {
      * launch makes: [gpuRoute] (the GPU and the free RAM), a CPU pick or a chip whose DiTs run on the CPU, else the NPU.
      */
     internal fun routeLine(spec: ModelSpec, gpuRoute: Boolean, caps: DeviceProbe.Caps): String {
-        val where = when {
+        val pick = DitRoute.effective(spec, caps)
+        return "route: ${routeWhere(spec, gpuRoute, caps)} (" + (if (pick == RunOn.AUTO) "Auto" else "Run on: ${pick.name}") + ")"
+    }
+
+    /** ⭐ Pure: [routeLine]'s route alone, which both logs name ([RunFacts.modeName]). */
+    internal fun routeWhere(spec: ModelSpec, gpuRoute: Boolean, caps: DeviceProbe.Caps): String =
+        when {
             gpuRoute -> if (DitGpu.failed) "CPU (this GPU would not start)" else "GPU"
             // ⭐ HexAnima's route first, as the run log and the card's badge ask it (`docs/HEXANIMA-V69.md` §11): the engine's
             // backend is the CPU there while HexAnima's runners put the DiT on the NPU. TG-001: an 8 Gen 1 MOSS report said "CPU (Auto)".
             HexAnima.wants(spec, caps) -> "NPU (HexAnima's 8 Gen 1 kernels)"
             DitRoute.cpu(spec, caps) || ditOnCpu(caps) || !caps.qualcomm -> "CPU"
-            spec.i8HmxOn(caps) -> "NPU, INT8 HMX"
+            spec.i8HmxOn(caps) || DitRoute.int8(spec, caps) -> "NPU, INT8 HMX"
             spec.noHmxOn(caps) -> "NPU without HMX"
             else -> "NPU"
         }
-        val pick = DitRoute.effective(spec, caps)
-        return "route: $where (" + (if (pick == RunOn.AUTO) "Auto" else "Run on: ${pick.name}") + ")"
-    }
+
+    /**
+     * ⭐ What the newest launch runs, for the two logs ([RunFacts]). ⚠ Kept after the process ends: "what was it running" is asked
+     * then. Null after an upscale-only launch.
+     */
+    data class Launched(val modelId: String, val where: String, val engine: String, val memory: List<String>)
+
+    @Volatile
+    var launched: Launched? = null
+        private set
+
+    /** ⚠ Pure: the mode a DiT launch really started in: INT8 only when its environment asks for it (Diagnose's control does not). */
+    internal fun launchedMode(where: String, env: Map<String, String>): String =
+        RunFacts.modeName(where).let { if (it == "NPU INT8" && env[W8A8_KEY] != "1") "NPU" else it }
 
     private fun readDiagnosticFile(context: Context, name: String): String? {
         val places = listOf(
@@ -940,6 +963,8 @@ object BackendProcess {
         npu: Boolean = false,
         /** ⭐ [ContextKey.flowShift]: the node's own shift, over the model's. */
         flowShift: String? = null,
+        /** ⭐ [ContextKey.plainStart]: H3 Image's photo is only the start, never a reference. */
+        plainStart: Boolean = false,
     ): Start =
         // ⚠⚠ [launchLock] for the whole launch: the API, OpService and the UI all reach here, and two starts at
         // once orphaned one (A won the port; B's monitor cleared `process` and the key for A, so A was never held,
@@ -993,6 +1018,15 @@ object BackendProcess {
                 // reports success.
                 val spec = ModelCatalog.byId(modelId)
                 val dit = !upscalerOnly && spec?.isDit == true
+                // ⭐ Saved #9318: an import made before today's fp8 rules ([Fp8Widen]) is rewritten once, before the
+                // engine reads it (an fp8 Krea 2 from before 1.6.415 aborted at its first segment).
+                if (dit) {
+                    try {
+                        CustomModels.refreshFp8(model)
+                    } catch (e: java.io.IOException) {
+                        return@withContext Start.Failed(e.message ?: "could not update this import")
+                    }
+                }
                 // ⭐ Settings → Memory → Video: stream the model (GitHub #48/#59) arrives HERE, in the key: its budget
                 // depends on the clip (`WanVideoNode.memoryBudget`), which a launch-time default could not see.
                 val budget = memoryBudget
@@ -1024,6 +1058,8 @@ object BackendProcess {
                     device = ditDevice,
                     maxVramOverride = readDitMaxVramOverride(context),
                 ) else null
+                launchedKeptBytes = if (memPlan?.keepDit == true) DitMemoryPlan.keptDitBytes(ditReq) else 0L
+                if (launchedKeptBytes > 0L) say("the model stays loaded between pictures (${"%.1f".format(ditDevice.availBytes / 1e9)} GB free)")
                 launchedDitCeiling = if (dit) DeviceProbe.caps().let { c ->
                     DitMemoryPlan.lowArchDitBudget(spec, c.arch).takeIf { c.known && c.arch < ModelCatalog.DIT_MIN_ARCH && spec?.family != Family.WAN }
                 } else null
@@ -1205,6 +1241,9 @@ object BackendProcess {
                         val hc = hmxCaps(context, DeviceProbe.caps())
                         if (!diagnosing) putAll(hmxEnv(spec, hc))
                         launchedI8Hmx = !diagnosing && spec?.i8HmxOn(hc) == true
+                        launchedInt8Pick = !diagnosing && DitRoute.int8(spec, hc)
+                        // ⭐ The DiT stays loaded between pictures where it fits ([DitMemoryPlan.keepsDit], engine `dit/171`).
+                        if (memPlan?.keepDit == true) put("NM_KEEP_DIT", "1")
                         // ⚠⚠ A REAL v69 (8 Gen 1, 8+ Gen 1) never returns from a DiT graph on the NPU: two testers'
                         // logs (SM8450, SM8475, 1.6.211) stop at `qwen3 executing segment 1/1`, and with the encoder on
                         // the CPU (1.6.212) Anima's first DiT segment (`anima.prelude`) hangs the same way (Saved #7056,
@@ -1261,7 +1300,7 @@ object BackendProcess {
                         // ⭐ And `CONCAT`: Qwen 2.1's Wan VAE crashed the v75 skel inside `op_concat`
                         // (`dspqueue_read failed 0x2e`, the vivo report); on the S25 forced to v75 it
                         // reproduced, and with CONCAT on the CPU it renders the v79 picture (mean 0.64/255).
-                        // ⭐ And `SWIGLU` on v73: [lowArchOpFilter].
+                        // ⭐ And `SWIGLU` and `SITU` on v73: [lowArchOpFilter].
                         val ops = listOfNotNull(
                             lowArchOpFilter(DeviceProbe.caps().arch).takeIf { belowV79 },
                             // ⭐ A Diagnose leg's op group goes to the CPU on top of the chip's own filter.
@@ -1276,7 +1315,9 @@ object BackendProcess {
                         // vision tower (Fibo) or this, so without it the Image edit flow's picture went in as img2img at
                         // 1.0 and came back a new picture. With it the engine takes sd.cpp's own reference preset for
                         // FLUX.3 (`dit/048` "default"), the path its sd-cli edit matched upstream on (`docs/FLUX3.md` §3).
-                        if (spec?.family == Family.FLUX3) put("NM_DIT_NATIVE_EDIT", "1")
+                        // ⭐ MiniMax H3 Image the same (GitHub #149): `dit/100` reads the pictures as H3's reference blocks.
+                        // ⚠ Not for its image to image ([ContextKey.plainStart]).
+                        if (spec?.family == Family.FLUX3 || (spec?.family == Family.H3IMAGE && !plainStart)) put("NM_DIT_NATIVE_EDIT", "1")
                         // ⭐⭐ Anima, on ANY chip: every fusion but `MUL_MAT_ADD` (ggml-hexagon's bit 8;
                         // 246 = the other six). That fusion computes Anima's adds wrong and the picture
                         // comes back black. ⚠ It replaced `OPFILTER=ADD` (1.6.141–145), which was right
@@ -1358,6 +1399,15 @@ object BackendProcess {
                     say("v-prediction: $V_PRED_MARKER marker detected; backend flag enabled")
                 }
                 if (!upscalerOnly) lastModelId = modelId
+                launched = if (upscalerOnly || spec == null) null else Launched(
+                    modelId,
+                    where = if (dit) launchedMode(routeWhere(spec, gpuRoute, hmxCaps(context, DeviceProbe.caps())), env) else "NPU",
+                    engine = if (dit) DitEngine.pin + (if (hexTiles != null) " + HexAnima" else "") else QnnPack.SDK,
+                    memory = if (dit && memPlan != null) {
+                        RunFacts.ditMemory(memPlan, spectrum = "NM_SPECTRUM" in env, keepsRunners = "NM_KEEP_RUNNERS" in env)
+                    } else RunFacts.qnnMemory("--lowram" in cmd),
+                )
+                launched?.let { say("running: ${it.where}; engine ${it.engine}; ${it.memory.joinToString("; ")}") }
                 // ⚠ Named, so a report shows which size the launch really used.
                 for (k in listOf("LOCALDREAM_SDXL_SPILL_FILL_BYTES", "LOCALDREAM_ANIMA_SPILL_FILL_BYTES")) {
                     env[k]?.let { say("spill-fill group: $k=$it") }
@@ -1381,7 +1431,7 @@ object BackendProcess {
                 // ⚠ Null for an upscale-only process: it holds no checkpoint, so
                 // there is no context key and nothing for the readout to name.
                 launchedKey = if (upscalerOnly) null else ContextKey(
-                    ModelCatalog.backendTypeOf(modelId), modelId, res.width, res.height, memoryBudget, npu, flowShift,
+                    ModelCatalog.backendTypeOf(modelId), modelId, res.width, res.height, memoryBudget, npu, flowShift, plainStart,
                 )
                 upscalerServer = upscalerOnly
                 appContext = context.applicationContext
@@ -1533,6 +1583,15 @@ object BackendProcess {
     @Volatile
     private var launchedI8Hmx = false
 
+    /** ⭐ This launch ran INT8, Auto's or picked ([DitRoute.int8]). */
+    @Volatile
+    private var launchedInt8Pick = false
+
+    /** ⭐ What this launch keeps in memory between pictures when it runs its parts from disk ([DitMemoryPlan.keepsDit]): its DiT, else 0. */
+    @Volatile
+    var launchedKeptBytes = 0L
+        private set
+
     /**
      * ⭐ Pure: the running DiT backend was launched on a different INT8 HMX route than [spec] would get now ([hmxEnv]),
      * because [Prefs.ditInt8Hmx] changed (Settings, `spillfill dit_int8_hmx`) or a self-test taught [DeviceProbe.hmxI8Bad].
@@ -1543,7 +1602,9 @@ object BackendProcess {
 
     /** [i8HmxStale] against the running process, with the caps as a launch reads them. */
     fun i8HmxStale(context: Context, spec: ModelSpec?): Boolean =
-        spec != null && spec.isDit && i8HmxStale(launchedI8Hmx, spec, hmxCaps(context, DeviceProbe.caps()))
+        spec != null && spec.isDit && hmxCaps(context, DeviceProbe.caps()).let {
+            i8HmxStale(launchedI8Hmx, spec, it) || launchedInt8Pick != DitRoute.int8(spec, it)
+        }
 
     /**
      * ⚠ Pure: an INT8 launch whose fp16 self-test RAN (any verdict but "skipped") was served by an engine without
@@ -1672,6 +1733,7 @@ object BackendProcess {
                 DeviceProbe.recordHmxI8SelfTest(ctx, "HMX int8 self-test NOT RUN (the engine ran fp16 HMX: ${kv.second})")
             ) hmxFailedThisLaunch = true
         }
+        RunFacts.backendLine(line)
         synchronized(output) {
             output.addFirst(line)
             while (output.size > 400) output.removeLast()

@@ -23,7 +23,6 @@
     <string name="log_seeds_summary">种子：%1$d 个锁定 · %2$d 个随机</string>
     <string name="log_seeds_title">种子</string>
     <string name="cd_copy_log">复制运行日志</string>
-    <string name="run_report_title">本次运行的报告（没有出错）</string>
     <string name="cd_share_run_report">分享本次运行的报告</string>
     <string name="cd_hide_log">隐藏运行日志</string>
     <string name="cd_lock_seed">锁定上次的种子，每次运行都生成相同的图</string>
@@ -269,6 +268,7 @@
     <string name="run_dit_cpu_quant">此模型的权重为 %1$s，NPU 无法运行：它们在 CPU 上运行，慢十倍或更多。同一模型的 Q4_0 或 Q8_0 版本可在 NPU 上运行。</string>
     <string name="run_v69_npu_off">此芯片上的 NPU 路线已停止，因此设置中的“用 NPU 运行 Anima 和 MOSS（HexAnima 内核）”已关闭。下次运行改用 GPU 或 CPU。</string>
     <string name="run_ref_fit_warning">%1$s 使用参考图：%2$s 对这台手机可能太大，可能会失败。%3$s 可以。仍然尝试</string>
+    <string name="run_h3_edit_raised">MiniMax H3 Image 编辑这么小的图片会模糊：改用 %1$s 渲染，而不是 %2$s</string>
     <string name="feature_missing_convert">此转换没有 %1$s。请在 npuforge 中勾选 %1$s 后重新转换。</string>
     <string name="feature_missing_builtin">此模型的这份下载没有 %1$s。删除后重新下载即可获得包含它的版本。</string>
     <string name="ip_not_installed">此手机尚未安装 %1$s。</string>
@@ -597,6 +597,8 @@
     <string name="inspector_reference_hint">模型读取的图片区域。它不会被重绘，并保留自身形状，不会适配输出尺寸。</string>
     <string name="inspector_reference_denoise_warning">⚠ 当前降噪为 %1$s。连接参考图时，低于 1.0 会同时把图片作为起点和要求保留的参考，因此结果通常几乎不变。要进行编辑，请将降噪设为 1.0。</string>
     <string name="inspector_reference_cost_warning">⚠ 参考图会按输出尺寸编码，而不是自身尺寸，因此 %1$dx%2$d 每张图片约占 %3$d MB。在 12 GB 手机上，超过 512x512 尚未成功完成；若运行被终止，请降低分辨率。</string>
+    <string name="h3_edit_note">MiniMax H3 Image 的编辑会以约 240 万像素（1536x1536）或更大的尺寸绘制：更小的结果会模糊。8 Elite 上约 5 分钟，使用参考图时更久。</string>
+    <string name="h3_edit_no_room">MiniMax H3 Image 在这台手机上放不下这些图片。请减少参考图，或使用更小的参考图。</string>
     <string name="inspector_picture_too_small">此图片为 %1$dx%2$d，小于要求的 %3$dx%4$d，条带是填充，不是裁剪。直接放大只会使图片变模糊。</string>
     <string name="inspector_crop_locked">已锁定 · 解锁后可移动或缩放</string>
     <string name="inspector_crop_locked_out">已锁定 · 解锁后可移动或缩放 · 输出 %1$dx%2$d</string>
@@ -677,7 +679,7 @@
     <string name="models_family_flux3">约 6.2 GB。8 Gen 3 或更新芯片。Black Forest Labs 最新的图像模型：细节清晰，紧跟提示词，16 步。8 Elite 上 512x512 约 45 秒，1024x1024 约 2 分钟。仅文生图。采用 FLUX Kommunity License 许可。请使用 Wi-Fi。</string>
     <string name="models_family_flux1">约 10.8 GB。12 GB 及以上手机，8 Elite 或更新芯片。Black Forest Labs 的 FLUX.1 dev：512x512 约 4 分钟，1024x1024 约 6 分钟，20 步。文生图和局部重绘。FLUX.1 Fill dev 是 BFL 的局部重绘模型，在 dev 之外再需 6.8 GB：它能看到要填补的空洞，新内容与周围更协调（仅局部重绘）。仅限非商业用途。</string>
     <string name="models_family_fibo2">约 8.4 GB。8 Gen 3 或更新芯片，12 GB 内存。Bria 的 Fibo 2.0 Edit：连入一张图片并写下要修改的内容，4 步完成。图片其余部分保持不变，也能在牌子上写字。不连图片时也能直接用提示词生成图片：在 8 Elite 上 896x1600 约一分钟。Fibo 2.0 Dev 是基础模型，在 Edit 之外再占 4.9 GB：30 步，更慢但更贴合提示词（8 Elite 上 1024x1024 约 30 分钟）。RMBG 3.0 是基于 Edit 的背景移除模型，再占 4.9 GB：在流程中选“移除背景”，或在蒙版编辑器中点主体按钮（8 Elite 上 768x1024 约 3 分钟）。非商业许可（Bria）。请使用 Wi-Fi。</string>
-    <string name="models_family_h3image">约 15 GB（与 Krea 2 同装时 13 GB，共用其文本编码器）。需 12 GB 及以上内存、8 Gen 3 或更新。MiniMax 由 H3 视频模型做成的图片模型：6 步，无 CFG：8 Elite 上 1024x1024 约 1 分 45 秒（8 Gen 3 稍慢），擅长画面中的文字。仅文生图。许可不适用于欧盟、英国、韩国和美国。请使用 Wi-Fi。</string>
+    <string name="models_family_h3image">约 15 GB（与 Krea 2 同装时 13 GB，共用其文本编码器）。需 12 GB 及以上内存、8 Gen 3 或更新。MiniMax 由 H3 视频模型做成的图片模型：6 步，无 CFG：8 Elite 上 1024x1024 约 1 分 45 秒（8 Gen 3 稍慢），擅长画面中的文字。支持文生图、图片编辑（约 1536x1536 起）和图生图。许可不适用于欧盟、英国、韩国和美国。请使用 Wi-Fi。</string>
     <string name="models_family_other">每个约 3.5 GB，解包时约需 7.5 GB 可用空间。请使用 Wi-Fi。</string>
     <string name="models_import_checkpoint">导入检查点</string>
     <string name="models_import_dit_body">一个 .safetensors 或 .gguf 检查点，可来自 CivitAI 或 Hugging Face，直接使用，无需转换。Klein 4B 和 Z-Image 会借用文本编码器和 VAE（最多需下载 2.6 GB；已有该模型则无需下载）。Klein 9B 和 Krea 2 会获取自己的副本（分别为 4.8 GB 和 2.6 GB）。大于手机约一半内存的文件在渲染时很可能被 Android 关闭。</string>
@@ -728,12 +730,10 @@
     <string name="test_npu">测试NPU</string>
     <string name="diagnose">诊断</string>
     <string name="diagnose_note">这张图只有一种颜色。诊断会把一张小图最多生成%1$d次，每次把一个部分从NPU移开，并把哪些能正常出图写进这份报告。大约10到25分钟。</string>
-    <string name="diagnose_report_title">纯色图片诊断</string>
     <string name="diagnose_starting">正在开始…</string>
     <string name="diagnose_progress">第 %1$d / %2$d 项：%3$s</string>
     <string name="diagnose_keep_open">请保持应用打开。完成后会打开报告，照常分享即可。</string>
     <string name="diagnose_picture_note">诊断会用这张图自己的设置和 seed 重新生成最多 %1$d 次，每次把一个部分移出 NPU，并把所有图片作为一组保存在结果里，标明移动了什么。结果正确的那一张就指出要修复的部分。耗时约为这张图的 %1$d 倍。</string>
-    <string name="diagnose_picture_report_title">图片诊断</string>
     <string name="upscale_no_upscaler">放大失败：没有名为 %1$s 的放大器</string>
     <string name="upscale_picture_gone">放大失败：该图片文件已不存在</string>
     <string name="upscale_with">正在用 %1$s 放大…</string>
@@ -791,6 +791,7 @@
     <string name="hint_drag_frame">在图片上拖动边框</string>
     <string name="hint_drag_reference">在参考图上拖动区域</string>
     <string name="hint_reference_edge">发送参考图时的最长边，保留自身宽高比。这不会改变内存占用，无论发送多大，参考图都会按输出尺寸编码，只会改变模型读取的细节量</string>
+    <string name="hint_reference_short_edge">模型读取参考图时的最短边，保留自身宽高比。越大，模型看到的细节越多，但耗时更长，占用内存更多</string>
     <string name="hint_pad">边框超出照片时的填充内容</string>
     <string name="hint_allow_pad">缩小到照片之外，并用“填充”选项补全其余区域，外扩 LoRA 使用绿色</string>
     <string name="hint_paint_redo">绘制要重做的区域</string>
@@ -829,7 +830,7 @@
     <string name="flow_swap_i2i_name">图生图：LoRA、ControlNet、IP-Adapter</string>
     <string name="flow_swap_i2i_about">用 Swap 模型重新演绎照片，并支持相同的三项功能。除非提供其他图片，否则 ControlNet 会读取照片本身。</string>
     <string name="flow_flux_edit_name">图像编辑</string>
-    <string name="flow_flux_edit_about">适用于配备 8 Gen 3 或更新芯片（8 Gen 3 上为 alpha）的 FLUX.2 Klein、FLUX.3 Klein、Qwen Image 2.1 或 Fibo 2.0 Edit。输入照片和提示词：整张图片会根据提示词重新渲染，而不是轻微调整。可将第二张图片连接到 reference 端口，并在提示词中称它们为 image 1 和 image 2。</string>
+    <string name="flow_flux_edit_about">适用于配备 8 Gen 3 或更新芯片（8 Gen 3 上为 alpha）的 FLUX.2 Klein、FLUX.3 Klein、Qwen Image 2.1、Fibo 2.0 Edit 或 MiniMax H3 Image。输入照片和提示词：整张图片会根据提示词重新渲染，而不是轻微调整。可将第二张图片连接到 reference 端口，并在提示词中称它们为 image 1 和 image 2。</string>
     <string name="flow_remove_bg_name">移除背景</string>
     <string name="flow_remove_bg_about">把照片的背景变为透明，保存为 PNG。头发和柔和的边缘依然柔和。Bria 的 RMBG 3.0，需要 8 Gen 3 或更新芯片。</string>
     <string name="flow_t2v_name">文生视频</string>
@@ -1085,6 +1086,7 @@
     <string name="api_cors">允许浏览器网页</string>
     <string name="api_cors_hint">浏览器中的网页可以调用API，每次调用仍需要令牌</string>
     <string name="api_regenerate">新令牌</string>
+    <string name="lan_blocked">Android 正在阻止与同一 Wi-Fi 中其他设备的通信。请为 Nightmare 允许“附近的设备”权限</string>
     <string name="api_no_network">当前没有 Wi-Fi 或 tailnet 地址</string>
     <string name="api_channel">本地 API</string>
     <string name="api_listening_title">Nightmare API 正在监听</string>
@@ -1205,6 +1207,7 @@
     <string name="draw_choose_color">选择颜色</string>
     <string name="draw_use_color">使用</string>
     <string name="controlnet_build_8gen1">8 Gen 1 专用版</string>
+    <string name="controlnet_build_8sgen4">8s Gen 4 专用版</string>
     <string name="controlnet_build_older">旧芯片版</string>
     <string name="draw_clear_drawing">清除绘制</string>
     <string name="mb_local_dream">Local Dream</string>
@@ -1338,6 +1341,7 @@
     <string name="import_is_lora">这个文件是 LoRA，不是模型。请在采样器的 LoRA 中添加，或在设置的 LoRA 中添加。</string>
     <string name="import_is_embedding">这个文件是嵌入（embedding），不是模型。请在设置的嵌入中添加。</string>
     <string name="import_needs_converting">这看起来是%1$s。这类模型需要先为 NPU 转换（npuforge），再导入生成的 zip。</string>
+    <string name="import_is_chroma">这看起来是 Chroma 检查点，Nightmare 目前还无法运行。</string>
     <string name="import_unknown">无法识别这个文件。应用可以导入转换好的 zip、.safetensors 或 .gguf 检查点，或放大模型（.pth、.safetensors 或 .bin）。</string>
     <string name="models_section_anima_dit">在 DiT 引擎上：CivitAI 上的任意 Anima 文件</string>
     <string name="models_section_anima_qnn">为 NPU 转换（zip）</string>
@@ -1548,9 +1552,14 @@
     <string name="run_end_done">运行完成，用时 %1$s</string>
     <string name="run_end_failed">运行失败，用时 %1$s</string>
     <string name="run_moss_layout">按布局生成</string>
+    <string name="run_decoded_twice">图片解码后是噪点，已重新解码一次</string>
     <string name="run_auto_retry">应用已根据这部手机调整设置，正在再运行一次</string>
     <string name="run_layout_outside">布局框在画面之外。请把它们移到画面上</string>
     <string name="layout_tab">布局</string>
+    <string name="layout_none">画框说明每个元素的位置</string>
+    <string name="layout_count">框：%1$d</string>
+    <string name="bar_htp">HTP: %1$s</string>
+    <string name="bar_htp_none">无</string>
     <string name="layout_note">为画面中的每个元素画一个框并说明它是什么。提示词描述整张图。在空白处拖动画框，拖动框可移动，拖动角上的圆点可调整大小。边缘会吸附到画面中线和其他框。</string>
     <string name="layout_note_inpaint">在每个新元素要出现的位置画一个框并说明它是什么。每个框都会被重绘，就像在蒙版里涂过一样，所以只画框就够了。提示词描述编辑后的整张图。想要干净的编辑，请把降噪保持为 1。</string>
     <string name="layout_object">物体</string>
@@ -1571,7 +1580,7 @@
     <string name="chip_temps">显示芯片温度</string>
     <string name="chip_temps_hint">内存一行显示 CPU、GPU 和 NPU 的温度（各取最热的传感器），而不是电池温度。过热提醒仍按电池温度。</string>
     <string name="dit_area_too_big">%1$dx%2$d 超出了此模型在手机上能生成的大小。总像素请不超过 %3$dx%4$d，任意比例均可：3840x2160（4K）可以。</string>
-    <string name="results_run_log">运行日志</string>
+    <string name="full_log">完整日志</string>
     <string name="filter_title">内容过滤</string>
     <string name="filter_note">在显示或保存之前隐藏裸露的结果。</string>
     <string name="filter_switch">过滤裸露内容</string>
@@ -1595,6 +1604,13 @@
     <string name="run_on_recommended">（推荐）</string>
     <string name="run_on_auto_detail">由应用决定。在这台手机上：%1$s。</string>
     <string name="run_on_npu_detail">骁龙 NPU。</string>
+    <string name="run_on_auto_int8_detail">由应用决定。在这台手机上：%1$s，比 16 位更快，但同一种子的画面会略有不同。需要 16 位请选择 NPU。</string>
+    <string name="run_on_npu_16bit_detail">骁龙 NPU，16 位模式，比 INT8 慢。</string>
+    <string name="run_on_int8">NPU，更快（INT8）</string>
+    <string name="run_on_int8_detail">速度更快，同一种子的画面会略有变化。</string>
+    <string name="run_on_int8_chip">INT8 模式需要 8 Gen 3、8 Elite 或 8 Elite Gen 5。</string>
+    <string name="run_on_int8_weights">此文件为 16 位或 K-quant，INT8 不会更快。需要 fp8、Q8_0 或 Q4_0 权重。</string>
+    <string name="run_on_int8_always">这颗芯片的 NPU 始终以 INT8 运行这个模型。</string>
     <string name="run_on_gpu_detail">Adreno GPU。如果手机上还没有 GPU 引擎，会先下载。</string>
     <string name="run_on_cpu_detail">全部在 CPU 上运行：较慢，但任何手机都能运行。</string>
     <string name="run_on_no_opencl">这台手机没有 GPU 运行所需的 OpenCL 驱动。</string>
@@ -1620,7 +1636,7 @@
     <string name="knob_bpm">速度 (BPM)</string>
     <string name="knob_key">调式</string>
     <string name="hint_music_lyrics">要唱的歌词，每行一句。[Verse]、[Chorus] 等段落标记会有帮助。留空则生成纯音乐。</string>
-    <string name="hint_music_seconds">歌曲时长。在 8 Elite 上，30 秒的歌约需 1 分钟。</string>
+    <string name="hint_music_seconds">歌曲时长。在 8 Elite 上，30 秒的歌用 ACE-Step 1.5 约需 1 分钟，用 YuE2 或 ACE-Music V1 Flash 约需 2 分钟；歌越长，所需时间按比例增加。</string>
     <string name="hint_music_bpm">速度（每分钟节拍数，30 到 300）。0 表示由模型决定。</string>
     <string name="hint_music_key">歌曲的调式。auto 由模型根据描述决定。</string>
     <string name="hint_music_seed">0 每次生成新歌；固定一个数字可再次生成同一首。</string>
@@ -1633,12 +1649,12 @@
     <string name="models_delete_music_body">释放 %1$d MB。重新获取需要下载 %2$d MB。音乐流程会再次请求它。</string>
     <string name="knob_planner">规划器</string>
     <string name="knob_mp3">另存为 MP3</string>
-    <string name="hint_music_planner">开启规划：ACE-Step 先为歌词写旋律（在 8 Elite 上 30 秒歌曲约 17 秒），YuE2 先写整首歌的乐谱（和弦与旋律）。关闭更快，但演唱可能没那么贴合歌词。纯音乐从不使用它。</string>
-    <string name="hint_music_steps">细化的次数。0 使用模型自己的设置：ACE-Step 为 8，YuE2 为 32。更多会更慢，变化也不大。</string>
+    <string name="hint_music_planner">开启规划：ACE-Step 先为歌词写旋律（在 8 Elite 上 30 秒歌曲约 17 秒），YuE2 先写整首歌的乐谱（和弦与旋律）。关闭更快，但演唱可能没那么贴合歌词。纯音乐时 ACE-Step 会跳过它。</string>
+    <string name="hint_music_steps">细化的次数。0 使用模型自己的设置：ACE-Step 为 8，YuE2 为 32，ACE-Music V1 Flash 为 15。更多会更慢，变化也不大。</string>
     <string name="hint_music_mp3">同时将歌曲保存为 MP3 文件，位于手机的 Music/Nightmare。</string>
     <string name="material3_label">Material 3 风格</string>
     <string name="material3_hint">Google Material Design 3 外观：更圆的按钮、手机自带字体，以及在 Android 12 及以上使用壁纸颜色。它会替代上方的强调色。</string>
-    <string name="hint_music_model">音乐模型。xl 是 ACE-Step 1.5 XL：歌曲更丰富，需另外下载 5.3 GB，速度更慢，需要 8 Elite 或更新的芯片。yue2 是 YuE2 3B：不同的嗓音和风格，需另外下载 4.3 GB，更慢。关闭规划器会跳过乐谱。</string>
+    <string name="hint_music_model">音乐模型。ACE-Step 1.5 XL：歌曲更丰富，需另外下载 5.3 GB，速度更慢，需要 8 Elite 或更新的芯片。YuE2 3B：不同的嗓音和风格，需另外下载 4.3 GB，更慢。ACE-Music V1 Flash：自己规划速度、调性和结构，需另外下载 4.9 GB，需要 8 Elite 或更新的芯片。</string>
     <string name="music_xl_about">更大的 ACE-Step 1.5（XL turbo，MIT）用于音乐：歌曲更饱满、细节更多，生成更慢。这是附加组件：使用上方 ACE-Step 1.5 的文本编码器、声音解码器和规划器。在“音乐”节点的“模型”中选择。</string>
     <string name="jump_to_result">回到结果</string>
     <string name="mb_kind_mrj">Mr.J</string>
@@ -1672,6 +1688,7 @@
     <string name="music_cover_choose">选择歌曲</string>
     <string name="music_cover_none">未选歌曲。YuE2 会自己写旋律；选一首歌，就用它的旋律唱你的歌词。</string>
     <string name="music_cover_clear">清除翻唱歌曲</string>
+    <string name="music_cover_unreadable">无法读取此音频文件：%1$s。请试试 MP3、M4A、OGG、FLAC 或 WAV。</string>
     <string name="results_cd_upscale_selected">放大所选图片</string>
     <string name="upscale_batch_notice">正在用 %3$s 放大第 %1$d 张，共 %2$d 张…每张完成后会作为新结果显示在这里。</string>
     <string name="upscale_batch_done">已放大 %1$d / %2$d 张。已保存为新结果</string>
@@ -1685,4 +1702,6 @@
     <string name="upscale_cd_choose_model">选择%1$s使用的模型</string>
     <string name="fold_expanded">已展开</string>
     <string name="fold_collapsed">已折叠</string>
+    <string name="music_flash_about">ACE-Music V1 Flash（TimeDomain，ACE Music v1 Flash Community License）用于音乐：较新的模型，自己规划每首歌（速度、调性和结构），能用多种语言演唱。它在 NPU 上运行；需要 8 Elite 或更新的芯片。下载即表示接受它的许可证和可接受使用政策。在“音乐”节点的“模型”中选择。</string>
+    <string name="music_flash_credit">由 [ACE Music](%1$s) 制作。使用即表示接受它的[许可证和可接受使用政策](%2$s)。</string>
 </resources>

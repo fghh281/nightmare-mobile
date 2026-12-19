@@ -7,6 +7,7 @@ import androidx.compose.ui.unit.dp
 import com.abrah.nightmare.CustomModels
 import com.abrah.nightmare.DeviceProbe
 import com.abrah.nightmare.DitGpu
+import com.abrah.nightmare.DitRoute
 import com.abrah.nightmare.Family
 import com.abrah.nightmare.ModelCatalog
 import com.abrah.nightmare.ModelSpec
@@ -31,13 +32,13 @@ class RunOnScreenshotTest {
     private val s8g4 = DeviceProbe.Caps(arch = 73, vtcmMb = 8, measured = true, soc = "SM8735", ramBytes = 11L shl 30)
 
     @After
-    fun reset() { DitGpu.openClForTest = null }
+    fun reset() { DitGpu.openClForTest = null; DitRoute.int8ForTest = null }
 
-    private fun shoot(name: String, spec: ModelSpec, pick: RunOn) {
+    private fun shoot(name: String, spec: ModelSpec, pick: RunOn, caps: DeviceProbe.Caps = s8g4) {
         DitGpu.openClForTest = true
         captureRoboImage(filePath = com.abrah.nightmare.goldenPath(this, name)) {
             NightmareTheme(darkTheme = true) {
-                Surface { RunOnContent(spec, s8g4, pick, Modifier.padding(16.dp)) {} }
+                Surface { RunOnContent(spec, caps, pick, Modifier.padding(16.dp)) {} }
             }
         }
     }
@@ -45,6 +46,26 @@ class RunOnScreenshotTest {
     /** A catalogue Klein 4B on an 8s Gen 4: every route offered. */
     @Test
     fun everyRouteOffered() = shoot("run-on-klein", ModelCatalog.byId("flux2_klein_4b")!!, RunOn.AUTO)
+
+    /** ⭐ INT8 on an 8 Elite: Auto says it is INT8 and how to get 16-bit, the NPU row that it is the 16-bit one. */
+    @Test
+    fun theInt8RowWhereItIsApproved() {
+        DitRoute.int8ForTest = setOf(Family.MOSS)
+        val elite = DeviceProbe.Caps(arch = 79, vtcmMb = 8, measured = true, soc = "SM8750", ramBytes = 11L shl 30)
+        shoot("run-on-int8", ModelCatalog.byId("moss_image_4step")!!, RunOn.AUTO, elite)
+    }
+
+    /** ⭐ A 16-bit Klein import on an 8 Elite: the INT8 row is dimmed and says what it needs. */
+    @Test
+    fun int8IsDimmedForA16BitFile() = shoot(
+        "run-on-int8-16bit",
+        ModelSpec(
+            id = "my_klein", label = "My Klein", family = Family.FLUX2, backendType = ModelCatalog.KLEIN,
+            builds = emptyList(), prompt = "", negative = "", isCustom = true, int8Helps = false,
+            requiredFiles = listOf(ModelSpec.DIT_WEIGHTS, "llm.gguf", "vae.safetensors", "tokenizer.json"),
+        ),
+        RunOn.AUTO, DeviceProbe.Caps(arch = 79, vtcmMb = 8, measured = true, soc = "SM8750", ramBytes = 11L shl 30),
+    )
 
     /** An fp8 MOSS import: no GGUF, so the GPU row is dimmed and says why. */
     @Test

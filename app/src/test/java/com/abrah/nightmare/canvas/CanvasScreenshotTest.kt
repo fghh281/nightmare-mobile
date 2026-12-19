@@ -327,6 +327,8 @@ open class CanvasScreenshotTest {
     fun theNodesView() = shoot("screen-nodes") {
         androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
             CanvasScreen(
+                // ⭐ SD 1.5: the NPU's card and no mode card ([RunCards]).
+                runCards = RunCards(S25_CAPS),
                 version = GOLDEN_VERSION, state = opened(), types = NODE_TYPES, status = emptyMap(),
                 busy = false, image = null, onGesture = {}, onRun = {}, onBack = {},
                 mainView = com.abrah.nightmare.MainView.NODES,
@@ -569,6 +571,44 @@ open class CanvasScreenshotTest {
         try { outputPost() } finally { com.abrah.nightmare.Prefs.setPostOpen(ctx, false) }
     }
 
+    /**
+     * ⭐ The Music node on each model (the owner, 2026-12-19: every model's knobs are the same controls, `docs/MUSIC.md`
+     * §11). ⚠ Look at the three SIDE BY SIDE when one changes: Model, Lyrics, Seconds (a dropdown), Seed, Steps and
+     * Also save as MP3 are the same on all; ACE-Step adds Tempo, Key and Planner, YuE2 the Planner, Score and Cover, both
+     * the LoRA row; Flash has its licence's credit ("Made with ACE Music", both links in the accent text colour).
+     */
+    @Test
+    // ⚠ A tall screen: ACE-Step's and YuE2's last knobs are below the fold on a phone's height.
+    @Config(qualifiers = "+h1700dp")
+    fun musicNodeOnAceStep() = musicNode("inspector-music-acestep", com.abrah.nightmare.music.MusicNode.TURBO)
+
+    @Test
+    @Config(qualifiers = "+h1700dp")
+    fun musicNodeOnYue2() = musicNode("inspector-music-yue2", com.abrah.nightmare.music.MusicNode.YUE)
+
+    @Test
+    @Config(qualifiers = "+h1700dp")
+    fun musicNodeOnFlash() = musicNode("inspector-music-flash", com.abrah.nightmare.music.MusicNode.FLASH)
+
+    private fun musicNode(golden: String, model: String) = shoot(golden) {
+        Surface(Modifier.fillMaxSize()) {
+            NodeInspectorBody(
+                nodeId = "music",
+                node = Node(
+                    "music", com.abrah.nightmare.music.MusicNode.name,
+                    params = mapOf(
+                        com.abrah.nightmare.music.MusicNode.MODEL to model,
+                        com.abrah.nightmare.music.MusicNode.SECONDS to "30",
+                    ),
+                ),
+                type = NODE_TYPES[com.abrah.nightmare.music.MusicNode.name],
+                onSetParam = { _, _, _ -> },
+                onDelete = {},
+                onReset = {},
+            )
+        }
+    }
+
     private fun outputPost() = shoot("inspector-output-post") {
         Surface(Modifier.fillMaxSize()) {
             NodeInspectorBody(
@@ -763,6 +803,51 @@ open class CanvasScreenshotTest {
                 onReset = {},
             )
         }
+    }
+
+    /**
+     * ⭐ A MOSS node's Layout is one row in More options, above the after-render switches (the user, 2026-12-19: its tile
+     * under Height took a third of the page). Open here, with two boxes drawn.
+     */
+    @Test
+    fun theLayoutRowInMoreOptions() {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        com.abrah.nightmare.Prefs.setMoreOptionsOpen(ctx, true)
+        try {
+            shoot("inspector-moss-layout") { mossSampler() }
+        } finally {
+            com.abrah.nightmare.Prefs.setMoreOptionsOpen(ctx, false)
+        }
+    }
+
+    /** ⭐ …and closed, the fold's header names it once it has boxes. */
+    @Test
+    fun theClosedFoldNamesTheLayout() = shoot("inspector-moss-layout-closed") { mossSampler() }
+
+    @Composable
+    private fun mossSampler() = Surface(Modifier.fillMaxSize()) {
+        NodeInspectorBody(
+            nodeId = "sample",
+            node = Node(
+                "sample", "moss.sample",
+                params = mapOf(
+                    "model" to "moss_image_4step", "width" to "768", "height" to "1024",
+                    com.abrah.nightmare.SdSampler.HIRES to "true",
+                    com.abrah.nightmare.MossLayout.PARAM to com.abrah.nightmare.MossLayout.write(
+                        com.abrah.nightmare.MossLayout.Layout(
+                            listOf(
+                                com.abrah.nightmare.MossLayout.Box("text", "Title", "EXPLORE", 0.12, 0.06, 0.88, 0.22),
+                                com.abrah.nightmare.MossLayout.Box("character", "A hiker", "", 0.3, 0.35, 0.7, 0.92),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            type = NODE_TYPES["moss.sample"],
+            onSetParam = { _, _, _ -> },
+            onDelete = {},
+            onReset = {},
+        )
     }
 
     /**
@@ -1161,6 +1246,7 @@ open class CanvasScreenshotTest {
             version = GOLDEN_VERSION, state = opened(), types = NODE_TYPES, status = emptyMap(),
             busy = false, image = null, onGesture = {}, onRun = {}, onBack = {},
             modelLabel = "MOSS-Image Turbo (8 steps)",
+            runCards = RunCards(S25_CAPS, com.abrah.nightmare.ModelCatalog.byId("moss_image_4step"), "NPU INT8"),
             ram = "RAM 2.8 / 11.6 GB free · CPU 40° GPU 40° NPU 38° · Battery 31°",
         )
     }
@@ -1190,6 +1276,7 @@ open class CanvasScreenshotTest {
                 busy = false, image = null, onGesture = {}, onRun = {}, onBack = {},
                 mainView = com.abrah.nightmare.MainView.NODES,
                 modelLabel = "MOSS-Image Turbo (8 steps)",
+                runCards = RunCards(S25_CAPS, com.abrah.nightmare.ModelCatalog.byId("moss_image_4step"), "NPU INT8"),
                 ram = "RAM 2.8 / 11.6 GB free",
             )
         }
@@ -1466,7 +1553,7 @@ private fun swapType(inpaint: Boolean, sdxl: Boolean) = when {
 }
 
 /** [CanvasScreenshotTest]'s synthetic source, for the classes beside it. */
-private fun stripeSource(w: Int, h: Int): androidx.compose.ui.graphics.ImageBitmap {
+internal fun stripeSource(w: Int, h: Int): androidx.compose.ui.graphics.ImageBitmap {
     val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
     val c = android.graphics.Canvas(bmp)
     val p = android.graphics.Paint()

@@ -15,7 +15,8 @@ import org.junit.Test
  * line in the same commit: this table is the guard against that circle.
  *
  * `expect` is an OUTCOME, a space-separated list of: `whole` (no budget), `budget=X`, `budget<=X`, `budget>=X`, `disk`
- * (`all=disk`), `nodisk`, `tile=16`, `refcap` (the reference cap below v79). Rows cite a report, never a person.
+ * (`all=disk`), `nodisk`, `tile=16`, `refcap` (the reference cap below v79), `keep` / `nokeep` (the DiT stays loaded
+ * between pictures). Rows cite a report, never a person.
  */
 class DitMemoryPlanCasesTest {
 
@@ -85,8 +86,20 @@ class DitMemoryPlanCasesTest {
         Case("1.6.270 S25 GPU route", 79, gb12, 4_600_000_000L, "z_image_turbo", 1024, 1024, gpuWhole = true,
             expect = "whole nodisk", why = "a streamed GPU step took 99 s"),
         Case("1.6.177 S25 Krea", 79, gb12, 5_360_000_000L, "krea2_turbo", 1024, 1024, expect = "budget=4"),
-        Case("1.6.177 12 GB tester Krea", 79, gb12, 7_500_000_000L, "krea2_turbo", 1024, 1024, expect = "whole",
-            why = "the 1.6.160 fixed 4 GiB had slowed this phone from 3-4 min to 8"),
+        // ⚠ Was "whole" until 1.6.421, because streaming had slowed this phone from 3-4 min to 8 (1.6.160). Both halves of that
+        // are gone: since dit/050 a segment loads while the one before it runs (S25, 5 GiB, 8 steps: 164-183 s, 0.0-1.4 s of
+        // waiting a step), and whole from this much free RAM is what lmkd killed on the S25 (the next row).
+        Case("1.6.177 12 GB tester Krea", 79, gb12, 7_500_000_000L, "krea2_turbo", 1024, 1024, expect = "budget=5",
+            why = "streaming no longer costs the time it did, and whole takes 7.7 GB"),
+        Case("1.6.420 S25 Krea, killed by lmkd", 79, gb12, 7_570_000_000L, "krea2_turbo", 1024, 1024, expect = "budget=5",
+            why = "whole: 7.57 GB free fell to 0.67 as the DiT loaded and Android closed the app before step 1"),
+        Case("1.6.417 S25 Krea at 5 GiB", 79, gb12, 6_730_000_000L, "krea2_turbo", 1024, 1024, expect = "budget=4",
+            why = "5 GiB from here left 0.95 GB; 4 GiB streams without waiting too"),
+        Case("1.6.421 S25 Z-Image", 79, gb12, 7_500_000_000L, "z_image_turbo", 1024, 1024, expect = "budget=5 disk",
+            why = "whole left 0.82 to 1.51 GB in seven sd-cli runs; 4 GiB streams in 80 s from a cool phone, whole takes about 77"),
+        Case("1.6.421 S25 Ideogram, not measured", 79, gb12, 7_500_000_000L, "ideogram_4_turbo", 1024, 1024, expect = "budget=5",
+            why = "Krea's size and Krea's rule; whole never measured, its own figure is open"),
+        Case("1.6.420 S25 Krea with room", 79, gb12, 9_300_000_000L, "krea2_turbo", 1024, 1024, expect = "whole"),
         Case("1.6.197 S25 Ideogram", 79, gb12, 6 * gb, "ideogram_4_turbo", 1024, 1024, expect = "budget=4"),
         Case("1.6.285 S25 FLUX.1", 79, gb12, 7_300_000_000L, "flux1_dev", 1024, 1024, expect = "budget=4",
             why = "whole at 7.3 GB free was taken by lmkd"),
@@ -143,6 +156,20 @@ class DitMemoryPlanCasesTest {
             importBytes = 9_978_284_192L, expect = "budget=4 disk", why = "the same import without a picture: the same rule"),
         Case("TG-030 1.6.389 Klein 9B Q8_0 import with room", 81, gb16, 13_500_000_000L, "flux2_klein_9b", 1024, 1024,
             importBytes = 9_978_284_192L, expect = "whole", why = "DiT + overhead + floor fit what is free: full speed"),
+        // ── Klein 4B whole, its encoder released (S25, 2026-12-19: 5.82 GB at 1024²; with the encoder loaded 7.20, 0.67 GB left) ──
+        Case("1.6.422 S25 Klein 4B whole in the app", 79, gb12, 7_900_000_000L, "flux2_klein_4b", 1024, 1024, expect = "whole nodisk",
+            why = "it left 2.08 GB free"),
+        Case("1.6.422 S25 Klein 4B with less free", 79, gb12, 7_300_000_000L, "flux2_klein_4b", 1024, 1024, expect = "budget=2.75 disk",
+            why = "the old cost, 5.27 GB, held it whole here with 1.5 GB left, under the floor"),
+        // ── MOSS stays loaded between pictures (`dit/171`; S25, 2026-12-19: 3.3 s of 46 went to reading its DiT again) ──
+        Case("1.6.420 S25 MOSS in the app", 79, gb12, 7_400_000_000L, "moss_image_4step", 1024, 1024, expect = "whole keep"),
+        Case("1.6.420 MOSS short of memory", 79, gb12, 5_500_000_000L, "moss_image_4step", 1024, 1024, expect = "whole nokeep",
+            why = "the decode would run beside the DiT"),
+        Case("1.6.420 MOSS below v79", 75, gb12, 7_400_000_000L, "moss_image_4step", 1024, 1024, expect = "budget=2.75 nokeep",
+            why = "one NPU session maps ~3.1 GB there"),
+        Case("1.6.420 a streamed MOSS import", 79, gb16, 9 * gb, "moss_image", 1024, 1024, importBytes = 10_200_000_000L,
+            expect = "budget=4 nokeep", why = "a budget evicts as it goes"),
+        Case("1.6.420 Krea is not kept", 79, gb16, 12 * gb, "krea2_turbo", 1024, 1024, expect = "whole nokeep", why = "not measured"),
     )
 
     private fun planOf(c: Case): DitMemoryPlan.Plan {
@@ -164,6 +191,8 @@ class DitMemoryPlanCasesTest {
                 t == "disk" -> p.allDisk
                 t == "nodisk" -> !p.allDisk
                 t == "refcap" -> p.refCapPixels != null
+                t == "keep" -> p.keepDit
+                t == "nokeep" -> !p.keepDit
                 t.startsWith("tile=") -> p.vaeTile == t.substringAfter('=').toInt()
                 t.startsWith("budget<=") -> b != null && b <= t.substringAfter("<=").toDouble()
                 t.startsWith("budget>=") -> b != null && b >= t.substringAfter(">=").toDouble()

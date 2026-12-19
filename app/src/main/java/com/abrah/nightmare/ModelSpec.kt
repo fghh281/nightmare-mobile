@@ -171,10 +171,10 @@ enum class Family(
     /**
      * ⭐ **MiniMax H3 Image** (MiniMax, MiniMax-H3-Image Community License, `docs/MINIMAX-H3.md` §7): H3's transformer run
      * without audio, six "PDD" output heads blended per step, its own 2D VAE (engine `dit/100`, sd.cpp's #2324). Launched
-     * as `krea2` with FastH3's text route: Qwen3-VL-4B through ClipProj (`NM_H3_CLIPPROJ`, set by the app). ⚠ Text to
-     * image only (its reference edit is not wired).
+     * as `krea2` with FastH3's text route: Qwen3-VL-4B through ClipProj (`NM_H3_CLIPPROJ`, set by the app). ⭐ An editor
+     * too (GitHub #149): its pictures go in as references, at [H3ImageEdit]'s sizes. It keeps Image to image as well.
      */
-    H3IMAGE("MiniMax H3 Image", GP_DIT, GP_DIT_NEG, "h3image", dit = true),
+    H3IMAGE("MiniMax H3 Image", GP_DIT, GP_DIT_NEG, "h3image", dit = true, edit = true),
     /**
      * ⭐⭐ **Wan 2.2 TI2V 5B video** on the DiT engine (`docs/VIDEO-GGML.md`): a prompt, or a
      * prompt and a start picture, into a clip through `/video` (backend 028, engine ABI 106).
@@ -649,6 +649,8 @@ data class ModelSpec(
      * Anima 2B's ([LoraLibrary.Base.ANIMA29], Telegram #8323, 2026-11-20: 2B LoRAs do not all work on it).
      */
     val anima29: Boolean = false,
+    /** ⭐ INT8 can make this model faster ([DitWeights]): false for an import whose DiT is 16-bit or a K-quant. */
+    val int8Helps: Boolean = true,
     /**
      * ⭐ The flow shift this model samples at, for the whole launch (`NM_DIT_FLOW_SHIFT`, `dit/048`), when it is not its
      * family's default. Null = the family's: NitroFusion 2 wants 6 at 2 steps, where Z-Image's default is 3.

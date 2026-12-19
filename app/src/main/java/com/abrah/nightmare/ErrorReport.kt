@@ -47,7 +47,8 @@ object ErrorReport {
 
     /** Everything the text is made of — gathered by [build], rendered by [render]. */
     data class Facts(
-        val message: String,
+        /** ⭐ What failed, or null for the log of a run that did not: no "error:" line, and the header says full log. */
+        val message: String?,
         val nowMs: Long,
         val version: String,
         val device: String,
@@ -69,7 +70,17 @@ object ErrorReport {
          * said nothing about which files the DSP was handed (`docs/DEVICES.md` §4b).
          */
         val qnnRuntime: List<Pair<String, Long>> = emptyList(),
-    )
+        /** ⭐ Which build: GitHub or Play ([storeName]), beside the version. */
+        val store: String = "",
+        /** ⭐ What the last run used, model by model ([RunFacts]). */
+        val run: RunFacts.Snapshot = RunFacts.Snapshot(),
+    ) {
+        /** ⚠ The last run used only engines that are not the backend (a song): the backend's log is another run's. */
+        val backendUnused: Boolean get() = run.parts.isNotEmpty() && run.parts.none { it.backend }
+    }
+
+    /** ⭐ The build's name in every log's header. ⚠ `PLAY` is the Play flavour's own field; every other build is GitHub's. */
+    fun storeName(play: Boolean = BuildConfig.PLAY): String = if (play) "Google Play build" else "GitHub build"
 
     /**
      * ⭐⭐ Strip the prompt out of one log line.
@@ -164,20 +175,44 @@ object ErrorReport {
 
     private fun mb(bytes: Long) = String.format(Locale.US, "%.1f MB", bytes / 1e6)
 
+    private const val ERROR_HEADER = "Nightmare error report"
+    private const val FULL_LOG_HEADER = "Nightmare full log"
+
+    /**
+     * ⭐ A log kept with a result before 1.6.425 opened as an error report ("error: A report of this run (it did not fail)",
+     * in the app's language). Only a finished run's log is ever kept ([com.abrah.nightmare.canvas.ResultsStore.keepLog]),
+     * so it is shown as the full log it is.
+     */
+    fun asFullLog(kept: String): String {
+        if (!kept.startsWith(ERROR_HEADER)) return kept
+        return kept.replaceFirst(ERROR_HEADER, FULL_LOG_HEADER).replaceFirst(KEPT_ERROR_LINE, "")
+    }
+
+    private val KEPT_ERROR_LINE = Regex("(?m)^error: .*\\R\\R?")
+
     /** ⭐ The report's text — what the dialog shows and what Share sends, byte for byte. */
     fun render(f: Facts, prompts: Collection<String>): String {
         val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
         return buildString {
-            appendLine("Nightmare error report")
+            appendLine(if (f.message != null) ERROR_HEADER else FULL_LOG_HEADER)
             appendLine("time: ${time.format(Date(f.nowMs))}")
             appendLine()
-            appendLine("error: ${redact(f.message, prompts)}")
-            appendLine()
-            appendLine("app: ${f.version}")
+            if (f.message != null) {
+                appendLine("error: ${redact(f.message, prompts)}")
+                appendLine()
+            }
+            appendLine("app: ${f.version}" + if (f.store.isBlank()) "" else " · ${f.store}")
             appendLine("phone: ${f.device} · Android ${f.android}")
             appendLine("chip: ${f.chip}")
             appendLine("RAM: ${gb(f.ramTotal)} total, ${gb(f.ramAvailable)} available now")
             appendLine("storage free: ${gb(f.storageFree)}")
+            if (f.run.parts.isNotEmpty()) {
+                appendLine()
+                appendLine("last run:")
+                f.run.parts.forEach { p -> p.full.forEach { appendLine("  " + redact(it, prompts)) } }
+                if (f.run.parts.any { it.dit }) appendLine("  decode check: ${f.run.decodeCheck ?: "nothing to redo"}")
+                appendLine()
+            }
             appendLine("model: ${f.model ?: "none"}")
             f.modelFiles.forEach { (name, bytes) -> appendLine("  $name  ${mb(bytes)}") }
             if (f.qnnRuntime.isNotEmpty()) {
@@ -187,6 +222,7 @@ object ErrorReport {
             appendLine()
             append("backend: ").appendLine(
                 when {
+                    f.backendUnused -> "not used by this run"
                     f.backendRunning -> "running"
                     f.backendExit == null -> "not started"
                     else -> {
@@ -203,7 +239,12 @@ object ErrorReport {
                 appendLine("last recorded exception (${time.format(Date(it.atMs))}):")
                 appendLine(redact(it.trace, prompts).trimEnd())
             }
-            if (f.backendTail.isNotEmpty()) {
+            if (f.run.engineLog.isNotEmpty()) {
+                appendLine()
+                appendLine("engine log (oldest first, ${f.run.engineLog.size} lines):")
+                f.run.engineLog.forEach { appendLine(redact(it, prompts)) }
+            }
+            if (f.backendTail.isNotEmpty() && !f.backendUnused) {
                 val kept = f.backendTail.filterNot(::routine)
                 appendLine()
                 appendLine(
@@ -234,14 +275,18 @@ object ErrorReport {
      */
     fun build(
         context: Context,
-        message: String,
+        /** Null: the log of a run that did not fail ([Facts.message]). */
+        message: String?,
         appLog: List<String>,
         prompts: Collection<String>,
     ): String {
         val caps = DeviceProbe.caps()
         // ⚠⚠ The model the backend last ran, not the app-wide selection: each node runs its own, and
         // two reports of a Klein and a Qwen failure both named Krea 2, the selection (GitHub #35).
-        val modelId = BackendProcess.lastModelId ?: runCatching { SelectedModel.id }.getOrNull()
+        val run = RunFacts.snapshot()
+        // ⭐ …and a song's report names the music model, not the picture model the backend ran before it.
+        val other = run.parts.lastOrNull()?.takeIf { run.parts.none { p -> p.backend } }
+        val modelId = if (other != null) null else BackendProcess.lastModelId ?: runCatching { SelectedModel.id }.getOrNull()
         val spec = modelId?.let { ModelCatalog.byId(it) }
         val files = spec?.let { s ->
             runCatching {
@@ -276,7 +321,7 @@ object ErrorReport {
             ramTotal = DeviceProbe.totalRamBytes(),
             ramAvailable = availableRamBytes(),
             storageFree = runCatching { ModelStorage.root(context).usableSpace }.getOrDefault(0L),
-            model = spec?.let { "${it.label} [${it.id}] · ${it.family} · ${it.backendType}" } ?: modelId,
+            model = spec?.let { "${it.label} [${it.id}] · ${it.family} · ${it.backendType}" } ?: other?.model ?: modelId,
             modelFiles = files,
             backendRunning = BackendProcess.isRunning,
             backendExit = BackendProcess.lastExit,
@@ -288,6 +333,8 @@ object ErrorReport {
                 BackendProcess.runtimeDir(context).listFiles().orEmpty().filter { it.isFile }
                     .sortedBy { it.name }.map { it.name to it.length() }
             }.getOrDefault(emptyList()),
+            store = storeName(),
+            run = run,
         )
         return render(facts, prompts)
     }

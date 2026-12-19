@@ -85,6 +85,28 @@ class ErrorReportTest {
         assertTrue(out[1], out[1].contains("S:8"))
     }
 
+    /** ⭐ The user, 2026-12-19: a run that did not fail has a full log, never an "error:" line. */
+    @Test
+    fun aRunThatDidNotFailHasNoErrorLine() {
+        val ok = ErrorReport.render(facts(emptyList()).copy(message = null), listOf(prompt))
+        assertTrue(ok, ok.startsWith("Nightmare full log\n"))
+        assertFalse(ok, ok.lines().any { it.startsWith("error:") })
+        val failed = ErrorReport.render(facts(emptyList()), listOf(prompt))
+        assertTrue(failed, failed.startsWith("Nightmare error report\n"))
+        assertTrue(failed, "error: generate: generate failed http -1" in failed)
+    }
+
+    /** ⭐ A log kept with a result by an older version, in any language, reads as the full log it is; a new one is untouched. */
+    @Test
+    fun anOlderKeptLogLosesItsErrorLine() {
+        val ok = ErrorReport.render(facts(listOf("error: a backend line stays")).copy(message = null), emptyList())
+        for (said in listOf("A report of this run (it did not fail)", "本次运行的报告（没有出错）")) {
+            val old = ErrorReport.render(facts(listOf("error: a backend line stays")).copy(message = said), emptyList())
+            assertEquals(ok, ErrorReport.asFullLog(old))
+        }
+        assertEquals(ok, ErrorReport.asFullLog(ok))
+    }
+
     /** ⚠⚠ The run log CLIPS a prompt with `…`; an exact match would miss it. */
     @Test
     fun aClippedPromptInTheRunLogIsRemoved() {
@@ -114,6 +136,50 @@ class ErrorReportTest {
         assertTrue(text, text.contains("SIGABRT"))
         assertTrue(text, text.contains("dit.safetensors"))
         assertTrue(text, text.contains("16.00 GB total"))
+    }
+
+    /** ⭐ Walkthrough 1.6.424, item 8: GitHub or Play, beside the version. */
+    @Test
+    fun theHeaderNamesTheBuild() {
+        assertTrue(ErrorReport.render(facts(emptyList()).copy(store = ErrorReport.storeName(play = false)), emptyList()).contains("app: 1.6.068 (168) · GitHub build\n"))
+        assertTrue(ErrorReport.render(facts(emptyList()).copy(store = ErrorReport.storeName(play = true)), emptyList()).contains("app: 1.6.068 (168) · Google Play build\n"))
+    }
+
+    /** ⭐ Item 7: a picture run says its mode, engine, memory and whether its decode was done again. */
+    @Test
+    fun aPictureRunSaysWhatItUsed() {
+        val part = RunFacts.Part(
+            "Krea 2", "NPU INT8", listOf("1024x1024", "8 steps", "seed 42"), modelId = "krea2", engine = "dit-engine-abi111-fuse173",
+            memory = listOf("streamed, 6.5 GiB at a time"), backend = true, dit = true,
+        )
+        val text = ErrorReport.render(facts(listOf("exec: x")).copy(run = RunFacts.Snapshot(listOf(part))), emptyList())
+        assertTrue(text, text.contains("Krea 2 [krea2] · NPU INT8 · 1024x1024 · 8 steps · seed 42"))
+        assertTrue(text, text.contains("engine: dit-engine-abi111-fuse173"))
+        assertTrue(text, text.contains("memory: streamed, 6.5 GiB at a time"))
+        assertTrue(text, text.contains("decode check: nothing to redo"))
+        assertTrue("the backend ran it, so its log is this run's", text.contains("exec: x"))
+        val again = ErrorReport.render(
+            facts(emptyList()).copy(run = RunFacts.Snapshot(listOf(part), decodeCheck = "krea2 1024x1024: static in 60 cells")), emptyList(),
+        )
+        assertTrue(again, again.contains("decode check: krea2 1024x1024: static in 60 cells"))
+    }
+
+    /** ⚠ A song's report named the last PICTURE model and carried that model's backend log, with nothing of the music engine's. */
+    @Test
+    fun aSongsReportCarriesTheMusicEngineAndNotThePictureModels() {
+        val song = RunFacts.Part("ACE-Music V1 Flash", "NPU", listOf("30 s", "15 steps"), engine = "flash-ci-1")
+        val text = ErrorReport.render(
+            facts(listOf("exec: libstable_diffusion_core.so --type krea2")).copy(
+                model = "ACE-Music V1 Flash",
+                run = RunFacts.Snapshot(listOf(song), engineLog = listOf("[ace_music.placement] lm -> HTP0 (Hexagon)", "we left the city before the dawn")),
+            ),
+            listOf("we left the city before the dawn\nthe windows open"),
+        )
+        assertTrue(text, text.contains("[ace_music.placement] lm -> HTP0 (Hexagon)"))
+        assertTrue(text, text.contains("backend: not used by this run"))
+        assertFalse(text, text.contains("--type krea2"))
+        assertFalse("no decode check on a song", text.contains("decode check"))
+        assertFalse("the lyrics stay on the phone", text.contains("left the city"))
     }
 
     // ---- the backend's exit, which is all an lmkd kill leaves ---------------

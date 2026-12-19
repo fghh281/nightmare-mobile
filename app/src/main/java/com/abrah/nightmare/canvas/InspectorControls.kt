@@ -589,6 +589,9 @@ internal val FRAMES = com.abrah.nightmare.FRAMES_PICTURE_TYPES
 // image-to-image node was being handed a mask editor it has no use for.
 internal val PAINTS = com.abrah.nightmare.PAINTS_PICTURE_TYPES
 
+/** ⭐ A MiniMax H3 Image sampler: its edits have sizes of their own ([com.abrah.nightmare.H3ImageEdit]). */
+internal fun isH3ImageNode(node: com.abrah.nightmare.Node): Boolean = node.type == com.abrah.nightmare.SdSampler.H3IMAGE.name
+
 /**
  * ⭐ A reference wired runs MiniMax H3 Reference, its 2 GB turbo LoRA on every clip: say what that costs (measured on
  * the S25, seed 42, 1.6 s: 384² 457 s vs FastH3's 186, a 384x672 first frame 433 vs 310). ⚠ Outside
@@ -596,6 +599,15 @@ internal val PAINTS = com.abrah.nightmare.PAINTS_PICTURE_TYPES
  */
 @Composable
 internal fun H3ReferenceNote(node: com.abrah.nightmare.Node) {
+    // ⭐ …and a picture wired into MiniMax H3 Image: the size an edit needs, and what it takes ([com.abrah.nightmare.H3ImageEdit]).
+    if (com.abrah.nightmare.H3ImageEdit.edits(node)) {
+        Text(
+            stringResource(R.string.h3_edit_note),
+            style = NoteTextStyle,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        return
+    }
     if (node.type != com.abrah.nightmare.npu.H3Node.name || node.inputs[com.abrah.nightmare.npu.H3Node.REFERENCE] == null) return
     Text(
         stringResource(R.string.h3_ref_slower),
@@ -1400,7 +1412,7 @@ internal fun VideoPicker(current: String, onPicked: (String) -> Unit, onClear: (
 }
 
 /**
- * ⭐ The Music node's Cover (P4, YuE2): Choose a song (the document picker on audio, the grant persisted as for a video,
+ * ⭐ The Music node's Cover (P4, YuE2): Choose a song (the document picker on any audio or a video, [com.abrah.nightmare.music.MusicAudio.COVER_MIMES], the grant persisted as for a video,
  * since a saved flow names the URI), its name, and ✕ to clear it. [VideoPicker]'s shape.
  */
 @Composable
@@ -1419,7 +1431,7 @@ internal fun SongPicker(current: String, onPicked: (String) -> Unit, onClear: ()
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(stringResource(R.string.music_cover_title), style = MaterialTheme.typography.labelLarge)
-        com.abrah.nightmare.ui.StudioOutlinedButton(onClick = { docs.launch(arrayOf("audio/*")) }) {
+        com.abrah.nightmare.ui.StudioOutlinedButton(onClick = { docs.launch(com.abrah.nightmare.music.MusicAudio.COVER_MIMES) }) {
             Text(stringResource(R.string.music_cover_choose))
         }
         if (current.isBlank()) {
@@ -2017,3 +2029,25 @@ internal fun FramedPicture(
 internal val pictureDispatcher: kotlinx.coroutines.CoroutineDispatcher =
     if (android.os.Build.FINGERPRINT == "robolectric") kotlinx.coroutines.Dispatchers.Unconfined
     else kotlinx.coroutines.Dispatchers.Default
+
+/**
+ * ⭐ The licence's credit on the Music node's page while ACE-Music V1 Flash is its Model (the ACE Music v1 Flash
+ * Community License §3: "ACE Music" linked to acemusic.ai on the screen where music is made, legible, clickable; §5.2:
+ * users bound to its Acceptable Use Policy). Supporting text, the links in the accent text colour ([com.abrah.nightmare.ui.inlineOf]).
+ */
+@Composable
+internal fun FlashCredit() {
+    val text = androidx.compose.ui.res.stringResource(
+        R.string.music_flash_credit,
+        com.abrah.nightmare.music.MusicModel.FLASH_ATTRIBUTION_URL,
+        com.abrah.nightmare.music.MusicModel.FLASH_LICENSE_URL,
+    )
+    val link = MaterialTheme.studio.accentText
+    val codeBg = MaterialTheme.colorScheme.surfaceContainerHighest
+    Text(
+        androidx.compose.runtime.remember(text, link) { com.abrah.nightmare.ui.inlineOf(text, codeBg, link) },
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(vertical = 4.dp),
+    )
+}

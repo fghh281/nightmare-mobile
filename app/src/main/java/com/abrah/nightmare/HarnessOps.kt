@@ -318,6 +318,9 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             "inpaint" -> inpaint(arg)
             "t2i" -> t2i(arg)
             "bench" -> bench()
+            // ⭐ GitHub #149: one timed picture edit through the flow a person opens: `bench/edit_job.txt`, a line each: the
+            // tag, the seed, the size, the strength, the photo's path, a reference's path or `-`, then the prompt.
+            "edit_bench" -> editBench()
             "engine_sideload" -> engineSideload(arg)
             // ⭐ GitHub #104, HexAnima's v69 route ([HexAnima]): `--es arg force_on|force_off|status|sideload[:file.zip]`.
             // force_on takes the route on a chip HexAnima does not list (the S25 runs its v73+ drain skel).
@@ -390,6 +393,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             "music_install" -> musicInstall()
             "music_install_xl" -> musicInstallXl()
             "music_install_yue" -> musicInstallYue()
+            "music_install_flash" -> musicInstallFlash()
             "music_install_cover" -> musicInstallCover()
             "music" -> musicSong(arg)
             "music_import" -> musicImport(arg)
@@ -975,11 +979,12 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         }
         val name = arg?.trim().orEmpty()
         if (name.isEmpty()) {
-            return say("lora_node needs --es arg <name.safetensors[@strength]> from _loras", bad = true)
+            return say("lora_node needs --es arg <name.safetensors[@strength]> from _loras, or none", bad = true)
         }
         // ⚠ Parsed by the SAME tokeniser the picker writes with, so this op
         // cannot pass a string the UI could not have produced.
-        val entries = com.abrah.nightmare.LoraSpec.parse(name)
+        // ⭐ `none`: the same graph twice without one, what a second Run of a prompt costs a person ([Residency]).
+        val entries = if (name == "none") emptyList() else com.abrah.nightmare.LoraSpec.parse(name)
         val dir = BackendProcess.lorasDir(ctx)
         for (e in entries) {
             val f = java.io.File(dir, e.name)
@@ -1074,6 +1079,12 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         }
 
         val plain = leg("without_lora", "") ?: return
+        if (name == "none") {
+            dropNodeCache()  // rendered again, not read from a cache
+            val second = leg("without_lora_again", "") ?: return
+            say("lora_node: a second run is ${if (plain.contentEquals(second)) "identical" else "DIFFERENT"}", bad = !plain.contentEquals(second))
+            return drainBackendLog()
+        }
         val withL = leg("with_lora", name) ?: return
         val same = plain.contentEquals(withL)
         say(
@@ -1081,6 +1092,11 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             else "lora_node: output CHANGED. The param reached the engine",
             bad = same,
         )
+        // ⭐ And off again, in the same session: with INT8 the weights are converted in place (engine `dit/166`), so a LoRA
+        // must leave them as they were.
+        dropNodeCache()
+        val again = leg("without_lora_again", "") ?: return
+        say("lora_node: without it again is ${if (plain.contentEquals(again)) "identical" else "DIFFERENT from the first"}", bad = !plain.contentEquals(again))
         say("pictures in ${out.absolutePath}")
         drainBackendLog()
     }
@@ -1666,14 +1682,14 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         val (id, what) = (arg ?: "").split(':', limit = 2).let { it[0].trim() to it.getOrNull(1)?.trim() }
         val spec = ModelCatalog.byId(id) ?: return say("run_on: --es arg <id>[:auto|npu|gpu|cpu]", bad = true)
         if (what != null) {
-            val on = RunOn.entries.firstOrNull { it.name.equals(what, ignoreCase = true) } ?: return say("run_on: auto|npu|gpu|cpu", bad = true)
+            val on = RunOn.entries.firstOrNull { it.name.equals(what, ignoreCase = true) } ?: return say("run_on: auto|npu|npu_int8|gpu|cpu", bad = true)
             DitRoute.set(ctx, spec.id, on)
             DitEngine.refresh(ctx)
             BackendProcess.stop()
         }
         val caps = DeviceProbe.caps()
         say(
-            "run_on: ${spec.id} pick=${DitRoute.choice(spec.id)} effective=${DitRoute.effective(spec, caps)} " +
+            "run_on: ${spec.id} pick=${DitRoute.choice(spec.id)} effective=${DitRoute.effective(spec, caps)} int8=${DitRoute.int8(spec, caps)} " +
                 "gpu=${DitGpu.runs(spec, caps)} " + RunOn.entries.joinToString(" ") { "${it.name.lowercase()}=${DitRoute.whyNot(spec, it, caps) ?: "ok"}" } +
                 " engine=${DitEngine.URL.substringAfterLast('/')} installed=${DitEngine.isInstalled(ctx)}",
         )
@@ -1748,6 +1764,57 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         } catch (e: Exception) {
             say("engine_sideload FAILED. ${e.message}", bad = true)
         }
+    }
+
+    /**
+     * ⭐ `edit_bench` (GitHub #149): the selected edit model's Image edit flow on a photo, with an optional reference, at the
+     * job's size and strength. Writes `bench/<tag>.png`, its `.json` (time, size, refusal) and `<tag>.done` last, as [bench] does.
+     */
+    private suspend fun editBench() {
+        val dir = java.io.File(ctx.getExternalFilesDir(null), "bench").apply { mkdirs() }
+        val job = java.io.File(dir, "edit_job.txt").takeIf { it.isFile }?.readLines()?.map { it.trim() }
+        if (job == null || job.size < 7) return say("edit_bench: ${dir.absolutePath}/edit_job.txt wants 7 lines", bad = true)
+        val (tag, seed, sizeAndEdge, denoise, photo) = job
+        // ⭐ `1536x1536@1536`: the photo read at another short edge than the app's ([H3ImageEdit.probePhotoEdge]).
+        val size = sizeAndEdge.substringBefore('@')
+        val reference = job[5].takeIf { it != "-" }
+        val res = Res.fromLabel(size) ?: return say("edit_bench: no size in \"$size\"", bad = true)
+        val json = org.json.JSONObject().put("tag", tag).put("model", SelectedModel.id).put("app", BuildConfig.VERSION_NAME)
+            .put("seed", seed).put("asked", size).put("denoise", denoise).put("prompt", job.drop(6).joinToString("\n"))
+        fun finish(error: String?) {
+            json.put("error", error ?: org.json.JSONObject.NULL)
+            java.io.File(dir, "$tag.json").writeText(json.toString(2))
+            java.io.File(dir, "$tag.done").writeText(if (error == null) "ok" else "error")
+            say("edit_bench $tag: " + (error ?: "${json.optLong("render_ms")} ms, ${json.optString("size")}"), bad = error != null)
+        }
+        val w0 = com.abrah.nightmare.canvas.fluxEditWorkflow()
+        val g = w0.graph.copy(
+            nodes = w0.graph.nodes.map {
+                when {
+                    it.type == "core.prompt" -> it.copy(params = it.params + ("prompt" to job.drop(6).joinToString("\n")))
+                    it.type == "core.image" -> it.copy(params = it.params + ("uri" to photo))
+                    it.type in com.abrah.nightmare.IMAGE_SAMPLER_TYPES -> it.copy(
+                        params = it.params + mapOf(
+                            "seed" to seed, "denoise" to denoise, "width" to res.width.toString(), "height" to res.height.toString(),
+                        ),
+                        inputs = if (reference == null) it.inputs else it.inputs + com.abrah.nightmare.sources("reference" to "ref"),
+                    )
+                    else -> it
+                }
+            } + listOfNotNull(reference?.let { Node("ref", "core.image", params = mapOf("uri" to it)) }),
+        )
+        val types = nodeTypes()
+        // ⚠ The node's whole launch key, so the timed render does not relaunch the backend.
+        if (!ensureBackend(launchKeyFor(g, types, BackendProcess.launchedKey))) return finish("no backend")
+        val t0 = System.currentTimeMillis()
+        H3ImageEdit.probePhotoEdge = sizeAndEdge.substringAfter('@', "").toIntOrNull()
+        val r = try { runWorkflow(com.abrah.nightmare.canvas.Workflow(g, emptyMap())) } finally { H3ImageEdit.probePhotoEdge = null }
+        json.put("render_ms", System.currentTimeMillis() - t0)
+        if (r.error != null) return finish("refused: ${r.error}")
+        val img = r.outputs.values.filterIsInstance<Value.Image>().lastOrNull() ?: return finish("no picture")
+        json.put("size", "${img.w}x${img.h}")
+        java.io.File(dir, "$tag.png").writeBytes(images.png(img.id) ?: return finish("evicted"))
+        finish(null)
     }
 
     private suspend fun bench() {
@@ -2806,7 +2873,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         // the directory's size: an imported checkpoint has no `files` list, and
         // an imported DiT keeps 2.6 GB of what it loads in the shared directory
         // ([ModelSpec.loadedBytes]). It is the number the run bar shows too.
-        val bytes = spec.loadedBytes(ctx)
+        val bytes = Residency.heldBytes(spec.loadedBytes(ctx), BackendProcess.launchedKeptBytes)
         val tooBig = Residency.releaseAfterRun(bytes, mi.totalMem)
         // ⭐ …or the phone itself was left too little to draw with ([Residency.phoneStarved]).
         val starved = !tooBig && Residency.phoneStarved(mi.availMem, mi.totalMem)
@@ -2853,6 +2920,8 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         onValue: (String, Value) -> Unit = { _, _ -> },
         onPreview: (String, ByteArray) -> Unit = { _, _ -> },
     ): GraphRun {
+        // ⭐ What this run uses, for both logs: Run, a sweep's each run and the headless op all pass here.
+        RunFacts.begin(workflow.graph)
         // ⭐⭐ An empty ControlNet / IP-Adapter / image-to-image picture is a
         // warning, not a failed run ([skipEmptyPictures], the user's call, 2026-10-08).
         val (runnable, skipped) = skipEmptyPictures(workflow.graph)
@@ -4019,6 +4088,24 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
                 })
             }
             say("  ok   ${m.coverOnDisk(ctx)} B")
+        } catch (e: Throwable) {
+            say("  FAIL ${e.javaClass.simpleName}: ${e.message}", bad = true)
+        }
+    }
+
+    /** `music_install_flash`: ACE-Music V1 Flash, one Q4_0 GGUF (4.9 GB). */
+    private suspend fun musicInstallFlash() {
+        val m = com.abrah.nightmare.music.MusicModel
+        say("music_install_flash: ${m.FLASH_LABEL}, ${m.FLASH_FILES.bytes} B")
+        try {
+            var last = -1
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                m.installFlash(ctx, onProgress = { p ->
+                    val pc = (p.fraction * 100).toInt()
+                    if (pc / 10 != last / 10) { last = pc; say("  $pc%") }
+                })
+            }
+            say("  ok   ${m.flashOnDisk(ctx)} B")
         } catch (e: Throwable) {
             say("  FAIL ${e.javaClass.simpleName}: ${e.message}", bad = true)
         }
@@ -6024,7 +6111,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         when (val r = BackendProcess.start(
             ctx, modelId = modelId, port = Backend.PORT, res = res,
             upscalerOnly = upscalerOnly, memoryBudget = want?.memoryBudget, npu = want?.npu == true,
-            flowShift = want?.flowShift,
+            flowShift = want?.flowShift, plainStart = want?.plainStart == true,
         )) {
             is BackendProcess.Start.Failed -> {
                 say("start failed. ${r.why}", bad = true)
