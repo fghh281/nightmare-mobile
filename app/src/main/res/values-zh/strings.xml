@@ -198,6 +198,7 @@
     <string name="enhance_again">再试一次</string>
     <string name="enhance_failed">无法优化提示词：%1$s</string>
     <string name="enhance_unusable">回答不是可用的提示词</string>
+    <string name="minor_refused">本应用不会撰写涉及未成年人的性内容。你的文字没有改动。</string>
     <string name="translate_about">Mozilla 的 Firefox Translations 模型，在手机上离线运行。</string>
     <string name="translate_needs_title">翻译需要下载模型</string>
     <string name="translate_needs_body">%1$s 在手机上离线运行。下载（%2$s）？下载完成后提示词会立即翻译。</string>
@@ -733,7 +734,16 @@
     <string name="diagnose_starting">正在开始…</string>
     <string name="diagnose_progress">第 %1$d / %2$d 项：%3$s</string>
     <string name="diagnose_keep_open">请保持应用打开。完成后会打开报告，照常分享即可。</string>
-    <string name="diagnose_picture_note">诊断会用这张图自己的设置和 seed 重新生成最多 %1$d 次，每次把一个部分移出 NPU，并把所有图片作为一组保存在结果里，标明移动了什么。结果正确的那一张就指出要修复的部分。耗时约为这张图的 %1$d 倍。</string>
+    <string name="diagnose_picture_note">诊断会用这张图自己的设置和 seed 重新生成，把所有图片作为一组保存在结果里，并打开一份可发送的报告。</string>
+    <string name="diagnose_speed">速度检查</string>
+    <string name="diagnose_speed_detail">按原样生成一次，并为每一部分计时。适合耗时过长的图片。</string>
+    <string name="diagnose_quick">快速检查</string>
+    <string name="diagnose_quick_detail">再生成几次，每次只改动一个部分。适合结果不正常的图片。</string>
+    <string name="diagnose_full">完整检查</string>
+    <string name="diagnose_full_detail">逐一改动每个部分。可能要久得多：有几次只用处理器运行。</string>
+    <string name="diagnose_runs">运行次数：%1$d</string>
+    <string name="diagnose_runs_about">运行次数：%1$d，约 %2$s</string>
+    <string name="diagnose_runs_at_least">运行次数：%1$d，至少 %2$s</string>
     <string name="upscale_no_upscaler">放大失败：没有名为 %1$s 的放大器</string>
     <string name="upscale_picture_gone">放大失败：该图片文件已不存在</string>
     <string name="upscale_with">正在用 %1$s 放大…</string>
@@ -1644,6 +1654,8 @@
     <string name="flow_music_about">根据风格描述和你的歌词，由 ACE-Step 1.5 在手机上生成歌曲。在 8 Elite 上 30 秒音乐约需 1 分钟。</string>
     <string name="music_tool_label">音乐（ACE-Step 1.5）</string>
     <string name="music_about">根据描述和歌词在 NPU 上生成歌曲：ACE-Step 1.5 turbo（MIT）及其文本编码器、VAE，以及为歌词谱写旋律的规划器。“使用”会打开音乐流程。</string>
+    <string name="music_on_cpu">在这部手机上改用处理器（CPU）运行，因为这款芯片的 NPU 会算错声音。生成歌曲需要更长时间。</string>
+    <string name="music_not_here">它无法在这部手机上运行：这款芯片的 NPU 会算错声音。ACE-Step 1.5 可以运行。</string>
     <string name="mb_kind_music">音乐</string>
     <string name="music_note">根据描述和歌词生成歌曲的模型，在 NPU 上运行。“使用”会打开音乐流程。</string>
     <string name="models_delete_music_body">释放 %1$d MB。重新获取需要下载 %2$d MB。音乐流程会再次请求它。</string>
@@ -1689,6 +1701,7 @@
     <string name="music_cover_none">未选歌曲。YuE2 会自己写旋律；选一首歌，就用它的旋律唱你的歌词。</string>
     <string name="music_cover_clear">清除翻唱歌曲</string>
     <string name="music_cover_unreadable">无法读取此音频文件：%1$s。请试试 MP3、M4A、OGG、FLAC 或 WAV。</string>
+    <string name="music_cover_no_score">无法跟上这首歌的节拍，因此没有可供演唱的旋律。请试试这首歌的另一段或另一个版本。</string>
     <string name="results_cd_upscale_selected">放大所选图片</string>
     <string name="upscale_batch_notice">正在用 %3$s 放大第 %1$d 张，共 %2$d 张…每张完成后会作为新结果显示在这里。</string>
     <string name="upscale_batch_done">已放大 %1$d / %2$d 张。已保存为新结果</string>

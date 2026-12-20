@@ -201,6 +201,7 @@
     <string name="enhance_again">Ещё вариант</string>
     <string name="enhance_failed">Не удалось улучшить промпт: %1$s</string>
     <string name="enhance_unusable">ответ не подходит как промпт</string>
+    <string name="minor_refused">Приложение не пишет сексуальный контент с участием несовершеннолетних. Ваш текст не изменён.</string>
     <string name="translate_about">Модель Firefox Translations от Mozilla, работает на телефоне без интернета.</string>
     <string name="translate_needs_title">Для перевода нужна модель</string>
     <string name="translate_needs_body">%1$s работает на телефоне без интернета. Скачать (%2$s)? Промпт переведётся, как только загрузка закончится.</string>
@@ -748,7 +749,16 @@
     <string name="diagnose_starting">Запуск…</string>
     <string name="diagnose_progress">%1$d из %2$d: %3$s</string>
     <string name="diagnose_keep_open">Не закрывайте приложение. Отчёт откроется по окончании; отправьте его как обычно.</string>
-    <string name="diagnose_picture_note">Диагностика заново рисует эту картинку до %1$d раз с её же настройками и seed, каждый раз перенося одну часть с NPU, и сохраняет все картинки в Результатах одной группой с подписью, что было перенесено. Та, что получится правильной, укажет, что исправлять. Это занимает примерно в %1$d раз больше времени, чем сама картинка.</string>
+    <string name="diagnose_picture_note">Диагностика заново рисует эту картинку с её же настройками и seed, сохраняет все варианты в Результатах одной группой и открывает отчёт для отправки.</string>
+    <string name="diagnose_speed">Проверка скорости</string>
+    <string name="diagnose_speed_detail">Один раз рисует её как есть и замеряет время каждой части работы. Если картинка рисовалась слишком долго.</string>
+    <string name="diagnose_quick">Быстрая проверка</string>
+    <string name="diagnose_quick_detail">Рисует её ещё несколько раз, каждый раз меняя одну часть. Если картинка получилась неправильной.</string>
+    <string name="diagnose_full">Полная проверка</string>
+    <string name="diagnose_full_detail">Меняет все части, по одной за раз. Может занять намного больше времени: часть запусков идёт только на процессоре.</string>
+    <string name="diagnose_runs">Запусков: %1$d</string>
+    <string name="diagnose_runs_about">Запусков: %1$d, примерно %2$s</string>
+    <string name="diagnose_runs_at_least">Запусков: %1$d, не меньше %2$s</string>
     <string name="upscale_no_upscaler">не удалось увеличить: нет апскейлера %1$s</string>
     <string name="upscale_picture_gone">не удалось увеличить: файл изображения исчез</string>
     <string name="upscale_with">Увеличиваю с помощью %1$s…</string>
@@ -1671,6 +1681,8 @@
     <string name="flow_music_about">Песня по описанию стиля и вашим словам, созданная на телефоне моделью ACE-Step 1.5. Около минуты на 30 с музыки на 8 Elite.</string>
     <string name="music_tool_label">Музыка (ACE-Step 1.5)</string>
     <string name="music_about">Создаёт песни по описанию и словам на NPU: ACE-Step 1.5 turbo (MIT), его текстовый энкодер, VAE и планировщик, который пишет мелодию для ваших слов. «Использовать» открывает поток «Музыка».</string>
+    <string name="music_on_cpu">На этом телефоне она работает на процессоре, потому что NPU этого чипа искажает звук. Песни создаются дольше.</string>
+    <string name="music_not_here">На этом телефоне она не работает: NPU этого чипа искажает звук. ACE-Step 1.5 работает.</string>
     <string name="mb_kind_music">Музыка</string>
     <string name="music_note">Модели, которые создают песни по описанию и тексту, на NPU. «Использовать» открывает поток «Музыка».</string>
     <string name="models_delete_music_body">Освободится %1$d МБ. Повторная загрузка займёт %2$d МБ. Поток Музыка снова попросит её.</string>
@@ -1716,6 +1728,7 @@
     <string name="music_cover_none">Песни нет. YuE2 пишет свою мелодию; выберите песню, чтобы спеть ваши слова на её мелодию.</string>
     <string name="music_cover_clear">Убрать песню для кавера</string>
     <string name="music_cover_unreadable">Не удалось прочитать этот аудиофайл: %1$s. Попробуйте MP3, M4A, OGG, FLAC или WAV.</string>
+    <string name="music_cover_no_score">Не удалось проследить ритм этой песни, поэтому мелодии для пения нет. Попробуйте другой её фрагмент или другую версию песни.</string>
     <string name="results_cd_upscale_selected">увеличить выбранные изображения</string>
     <string name="upscale_batch_notice">Увеличиваю %1$d из %2$d с помощью %3$s… каждый результат появится здесь.</string>
     <string name="upscale_batch_done">Увеличено %1$d из %2$d. Сохранено как новые результаты</string>

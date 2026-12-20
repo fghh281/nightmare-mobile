@@ -3,6 +3,7 @@ package com.abrah.nightmare
 import com.abrah.nightmare.BlankDiagnosis.Outcome
 import com.abrah.nightmare.BlankDiagnosis.Verdict
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -101,6 +102,14 @@ class BlankDiagnosisTest {
         assertTrue(iris.isNotEmpty() && iris.none { it.id in BlankDiagnosis.DECODE_ONLY })
         assertEquals("diffusion=HTP0,te=CPU,vae=HTP0", iris.first { it.id == "te_cpu" }.env["NM_DIT_BACKEND"])
         assertTrue(BlankDiagnosis.legsAfter(Verdict.CLEAN, shipped = false, hasVae = true).isEmpty())
+        // ⭐ Where the shipped launch decodes on the INT8 NPU, the first leg is that launch with the decode on the CPU, shipped in all else.
+        val int8 = BlankDiagnosis.legsAfter(Verdict.FLAT, shipped = true, hasVae = true, int8Decode = true)
+        assertEquals(BlankDiagnosis.SHIPPED_CPU_DECODE, int8.first())
+        assertEquals(BlankDiagnosis.legsAfter(Verdict.FLAT, shipped = true, hasVae = true), int8.drop(1))
+        assertEquals(listOf("shipped_vae_cpu"), int8.filter(BlankDiagnosis::keepsShipped).map { it.id })
+        assertEquals(mapOf("NM_DIT_BACKEND" to BlankDiagnosis.CPU_VAE), int8.first().env)
+        // ⚠ The control: a clean shipped picture has no decode to suspect.
+        assertFalse(BlankDiagnosis.legsAfter(Verdict.CLEAN, shipped = true, hasVae = true, int8Decode = true).any(BlankDiagnosis::keepsShipped))
         assertEquals(BlankDiagnosis.LEGS.drop(1), BlankDiagnosis.legsAfter(Verdict.FLAT, shipped = false, hasVae = true))
     }
 
@@ -164,6 +173,32 @@ class BlankDiagnosisTest {
         val iris = BlankDiagnosis.pictureLegs(hasVae = false, shippedNoHmx = true).map { it.id }
         assertTrue(BlankDiagnosis.DECODE_ONLY.none { it in iris })
         assertTrue("no_hmx" !in iris && "hvx_matmul" !in iris)
+    }
+
+    /** ⭐ What each choice of a picture's Diagnose runs (the user, 2026-12-20). */
+    @Test
+    fun eachDepthRunsWhatItSays() {
+        fun ids(d: BlankDiagnosis.Depth, int8: Boolean = true, unfused: Boolean = false, vae: Boolean = true) =
+            BlankDiagnosis.pictureRun(d, vae, shippedNoHmx = false, int8 = int8, unfused = unfused).map { it.id }
+        assertEquals(listOf("shipped"), ids(BlankDiagnosis.Depth.SPEED))
+        assertEquals(listOf("shipped", "bits16", "te_cpu", "vae_cpu", "no_fusion"), ids(BlankDiagnosis.Depth.QUICK))
+        // ⚠ Not INT8 by choice: no 16-bit leg. Below v79 the shipped launch has no fusions to turn off. Iris has no decode.
+        assertEquals(listOf("shipped", "te_cpu", "vae_cpu"), ids(BlankDiagnosis.Depth.QUICK, int8 = false, unfused = true))
+        assertEquals(listOf("shipped", "te_cpu", "no_fusion"), ids(BlankDiagnosis.Depth.QUICK, int8 = false, vae = false))
+        val full = ids(BlankDiagnosis.Depth.FULL, int8 = false)
+        assertEquals(listOf("shipped") + BlankDiagnosis.pictureLegs(hasVae = true, shippedNoHmx = false).map { it.id }, full)
+        assertEquals(full.size + 1, ids(BlankDiagnosis.Depth.FULL).size)
+        // ⭐ The first render is the shipped launch, timed; no other leg is.
+        assertEquals("1", BlankDiagnosis.PICTURE_CONTROL.env[OpTotals.PROFILE])
+        assertTrue(BlankDiagnosis.pictureRun(BlankDiagnosis.Depth.FULL, true, false, true, false).drop(1).none { OpTotals.PROFILE in it.env })
+    }
+
+    @Test
+    fun aRunOfOneCarriesItsTimesAndComparesNothing() {
+        val run = BlankDiagnosis.PictureRun(listOf(BlankDiagnosis.PictureRow(1, "as shipped", 41_000, null, null)), listOf("NPU time by op", "  DiT: 1 s"))
+        val report = run.report("MOSS-Image", "size 1024x1024", 5)
+        assertTrue(report, report.startsWith("picture diagnosis (1 of 5 legs): MOSS-Image, size 1024x1024"))
+        assertTrue(report, report.endsWith("one render: nothing to compare\nNPU time by op\n  DiT: 1 s"))
     }
 
     @Test

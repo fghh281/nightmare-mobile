@@ -213,6 +213,7 @@
 <string name="enhance_again">もう一度</string>
 <string name="enhance_failed">プロンプトを強化できませんでした：%1$s</string>
 <string name="enhance_unusable">使えるプロンプトが返りませんでした</string>
+    <string name="minor_refused">このアプリは未成年者に関わる性的な内容を書きません。入力した文章はそのままです。</string>
 <string name="translate_about">Mozilla の Firefox Translations モデルを、このスマホ上でオフラインで実行します。</string>
 <string name="translate_needs_title">翻訳にはモデルが必要です</string>
 <string name="translate_needs_body">%1$s はこのスマホ上でオフラインで動作します。ダウンロードしますか（%2$s）？ダウンロードが完了するとすぐにプロンプトが翻訳されます。</string>
@@ -747,7 +748,16 @@
 <string name="diagnose_starting">開始中…</string>
 <string name="diagnose_progress">%2$d 件中 %1$d 件：%3$s</string>
 <string name="diagnose_keep_open">アプリを開いたままにしてください。完了するとレポートが開きます。いつものように共有してください。</string>
-<string name="diagnose_picture_note">診断ではこの画像を、その設定とシードで最大 %1$d 回再レンダリングし、その都度一部を NPU から外して、すべての画像を結果に1つのグループとして保存し、何を外したかを表示します。正しく出たものが、修正すべき部分を示します。この画像にかかった時間の約 %1$d 倍かかります。</string>
+<string name="diagnose_picture_note">診断ではこの画像を、その設定とシードで再レンダリングし、すべての画像を結果に1つのグループとして保存して、送信できるレポートを開きます。</string>
+<string name="diagnose_speed">速度チェック</string>
+<string name="diagnose_speed_detail">そのまま1回レンダリングし、処理の各部分の時間を測ります。時間がかかりすぎた画像向けです。</string>
+<string name="diagnose_quick">クイックチェック</string>
+<string name="diagnose_quick_detail">毎回一部だけを変えて、さらに数回レンダリングします。正しく出なかった画像向けです。</string>
+<string name="diagnose_full">フルチェック</string>
+<string name="diagnose_full_detail">すべての部分を1つずつ変えて調べます。プロセッサだけで動く回もあるため、はるかに長くかかることがあります。</string>
+<string name="diagnose_runs">実行回数：%1$d</string>
+<string name="diagnose_runs_about">実行回数：%1$d、約 %2$s</string>
+<string name="diagnose_runs_at_least">実行回数：%1$d、%2$s 以上</string>
 <string name="upscale_no_upscaler">アップスケールに失敗しました。%1$s という名前のアップスケーラがありません</string>
 <string name="upscale_picture_gone">アップスケールに失敗しました。その画像のファイルがありません</string>
 <string name="upscale_with">%1$s でアップスケール中…</string>
@@ -1665,6 +1675,8 @@ Nightmare は、このモデルを使用する箇所に \"Powered by MiniMax-H3-
     <string name="flow_music_about">スタイルの説明と歌詞から、ACE-Step 1.5 がスマホ上で曲を作ります。8 Eliteで30秒の曲に約1分。</string>
     <string name="music_tool_label">音楽（ACE-Step 1.5）</string>
     <string name="music_about">説明と歌詞から NPU 上で曲を作ります。ACE-Step 1.5 turbo (MIT) とそのテキストエンコーダー・VAE、歌詞にメロディを付けるプランナー。「使う」で音楽フローが開きます。</string>
+    <string name="music_on_cpu">このスマートフォンでは、チップの NPU が音を正しく計算できないため、代わりに CPU で動きます。曲の生成に時間がかかります。</string>
+    <string name="music_not_here">このスマートフォンでは動きません。チップの NPU が音を正しく計算できないためです。ACE-Step 1.5 は動きます。</string>
     <string name="mb_kind_music">音楽</string>
     <string name="music_note">説明と歌詞から曲を作るモデルです。NPU で動きます。「使う」で音楽フローが開きます。</string>
     <string name="models_delete_music_body">%1$d MB を解放します。再取得には %2$d MB のダウンロードが必要です。音楽フローは再度要求します。</string>
@@ -1710,6 +1722,7 @@ Nightmare は、このモデルを使用する箇所に \"Powered by MiniMax-H3-
     <string name="music_cover_none">曲なし。YuE2 が自分でメロディを書きます。曲を選ぶと、そのメロディで歌詞を歌います。</string>
     <string name="music_cover_clear">カバーの曲を外す</string>
     <string name="music_cover_unreadable">この音声ファイルを読み込めませんでした: %1$s。MP3、M4A、OGG、FLAC、WAV をお試しください。</string>
+    <string name="music_cover_no_score">この曲の拍を追えなかったため、歌うためのメロディーを作れませんでした。曲の別の部分か、別のバージョンをお試しください。</string>
     <string name="results_cd_upscale_selected">選択した画像をアップスケール</string>
     <string name="upscale_batch_notice">%3$s でアップスケール中（%1$d / %2$d）… 完了したものから新しい結果としてここに表示されます。</string>
     <string name="upscale_batch_done">%2$d 枚中 %1$d 枚をアップスケールしました。新しい結果として保存されました</string>

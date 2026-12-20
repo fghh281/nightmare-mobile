@@ -2915,6 +2915,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             width = bmp?.width ?: 0,
             height = bmp?.height ?: 0,
             times = { id -> if (id == TOTAL_MS_KEY) lastRunMs else nodeMs[id] },
+            ranOn = nodeRanOn.toMap(),
         ) { id ->
             com.abrah.nightmare.canvas.seedFor(g, id) { n -> canvasStatus[n]?.detail }
         }
@@ -3290,7 +3291,8 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             val need = musicNodes.firstNotNullOfOrNull { n ->
                 com.abrah.nightmare.music.MusicNode.downloadFor(
                     com.abrah.nightmare.music.MusicNode.effectiveParams(n)[com.abrah.nightmare.music.MusicNode.MODEL],
-                    ace, xl, yue, m.xlRuns(caps.arch, caps.known), flash, m.flashRuns(caps.arch, caps.known),
+                    ace, xl, yue, m.xlRuns(caps.arch, caps.known, caps.ditNoHmx), flash, m.flashRuns(caps.arch, caps.known, caps.ditNoHmx),
+                    m.yueRuns(caps.arch, caps.ditNoHmx),
                 )
             }
             if (need != null) {
@@ -3807,6 +3809,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             installed = ok,
             onDisk = if (ok) m.bytesOnDisk(ctx) else 0L,
             progress = if (installing == MUSIC_INSTALL_ID) installProgress else null,
+            onCpu = DeviceProbe.caps().let { it.known && m.npuWrong(it.arch, it.ditNoHmx) },
         )
     }
 
@@ -3875,7 +3878,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             installed = ok,
             onDisk = if (ok) m.xlOnDisk(ctx) else 0L,
             progress = if (installing == MUSIC_XL_INSTALL_ID) installProgress else null,
-            supported = DeviceProbe.caps().let { m.xlRuns(it.arch, it.known) },
+            supported = DeviceProbe.caps().let { m.xlRuns(it.arch, it.known, it.ditNoHmx) },
         )
     }
 
@@ -4056,6 +4059,8 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             installed = ok,
             onDisk = if (ok) m.yueOnDisk(ctx) else 0L,
             progress = if (installing == MUSIC_YUE_INSTALL_ID) installProgress else null,
+            supported = DeviceProbe.caps().let { m.yueRuns(it.arch, it.ditNoHmx) },
+            npuWrong = DeviceProbe.caps().let { !m.yueRuns(it.arch, it.ditNoHmx) },
         )
     }
 
@@ -4122,7 +4127,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             onDisk = if (ok) m.flashOnDisk(ctx) else 0L,
             progress = if (installing == MUSIC_FLASH_INSTALL_ID) installProgress else null,
             // ⚠⚠ Never offered where it would run on the CPU ([com.abrah.nightmare.music.MusicModel.flashRuns]).
-            supported = DeviceProbe.caps().let { m.flashRuns(it.arch, it.known) },
+            supported = DeviceProbe.caps().let { m.flashRuns(it.arch, it.known, it.ditNoHmx) },
         )
     }
 
@@ -4257,6 +4262,8 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             installed = ok,
             onDisk = if (ok) m.coverOnDisk(ctx) else 0L,
             progress = if (installing == MUSIC_COVER_INSTALL_ID) installProgress else null,
+            supported = DeviceProbe.caps().let { m.yueRuns(it.arch, it.ditNoHmx) },
+            npuWrong = DeviceProbe.caps().let { !m.yueRuns(it.arch, it.ditNoHmx) },
         )
     }
 
@@ -4819,15 +4826,23 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                     val photo = ops.images.get(picture) ?: com.abrah.nightmare.AddObjects.load(ctx, picture)
                         ?: throw java.io.IOException(ctx.getString(com.abrah.nightmare.R.string.describe_unreadable))
                     val text = mode.describe(ctx, photo)
-                    text ?: throw java.io.IOException(mode.model.label)
+                    com.abrah.nightmare.MinorSafety.require(text ?: throw java.io.IOException(mode.model.label))
                 }
             }
+            if (refusedText(out.exceptionOrNull())) return@launch done(null)
             out.onSuccess { done(it) }.onFailure { e ->
                 ErrorReport.record(e)
                 toast(ctx.getString(com.abrah.nightmare.R.string.describe_failed, e.message ?: e.javaClass.simpleName))
                 done(null)
             }
         }
+    }
+
+    /** ⭐ [com.abrah.nightmare.MinorSafety] refused a text one of the app's models read or wrote: said plainly, the person's own text left as it is. */
+    private fun refusedText(e: Throwable?): Boolean {
+        if (e !is com.abrah.nightmare.MinorSafety.Refused) return false
+        toast(text(R.string.minor_refused))
+        return true
     }
 
     /**
@@ -4839,23 +4854,28 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
     fun enhancePrompt(nodeId: String, param: String, seed: Int, done: (String?) -> Unit) {
         val ctx = getApplication<Application>()
         val vd = com.abrah.nightmare.vlm.VisionDescriber
+        val idea = canvas.workflow.graph.byId[nodeId]?.params?.get(param).orEmpty()
+        // ⚠ Before the download popup too: a refused idea must not first ask for 2.8 GB.
+        if (com.abrah.nightmare.MinorSafety.refuses(idea)) {
+            refusedText(com.abrah.nightmare.MinorSafety.Refused())
+            return done(null)
+        }
         if (!vd.isInstalled(ctx)) {
             pendingDescribe = Pair({ enhancePrompt(nodeId, param, seed, done) }, { done(null) })
             refreshDescribe()
             missingModel = MissingModel.Describe(vd)
             return
         }
-        val idea = canvas.workflow.graph.byId[nodeId]?.params?.get(param).orEmpty()
         val target = com.abrah.nightmare.vlm.PromptEnhance.targetFor(canvas.workflow.graph, nodeId)
         viewModelScope.launch {
             val out = runCatching {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                    val raw = vd.rewrite(ctx, com.abrah.nightmare.vlm.PromptEnhance.ask(target, idea, seed))
-                    com.abrah.nightmare.vlm.PromptEnhance.finish(target, raw)
+                    com.abrah.nightmare.vlm.PromptEnhance.write(target, idea, seed) { vd.rewrite(ctx, it) }
                         ?: throw java.io.IOException(ctx.getString(com.abrah.nightmare.R.string.enhance_unusable))
                 }
             }
             (out.exceptionOrNull() as? kotlinx.coroutines.CancellationException)?.let { throw it }
+            if (refusedText(out.exceptionOrNull())) return@launch done(null)
             out.onSuccess { done(it) }.onFailure { e ->
                 ErrorReport.record(e)
                 toast(ctx.getString(com.abrah.nightmare.R.string.enhance_failed, e.message ?: e.javaClass.simpleName))
@@ -8418,11 +8438,12 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
         // this picture is still its node's latest output, or the times would be another run's.
         val current = origin != null && (auto || canvas.previews[origin]?.first == imageId || canvas.rendered[origin] == imageId)
         val times = if (!current) emptyMap() else nodeMs.toMap() + listOfNotNull(lastRunMs?.let { TOTAL_MS_KEY to it })
+        val ranOn = if (!current) emptyMap() else nodeRanOn.toMap()
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val r = runCatching {
                 results.keep(
                     bmp, imageId, workflow, types, seed, modelLabel, prompt,
-                    batchId, batchLabel, video = clip, favourite = favourite, auto = auto, times = times,
+                    batchId, batchLabel, video = clip, favourite = favourite, auto = auto, times = times, ranOn = ranOn,
                 )
             }
             // ⭐ The run's report beside an autosaved result ([ResultsStore.keepLog]): only the run that made it, so only
@@ -9075,7 +9096,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
     fun detailsOf(r: com.abrah.nightmare.canvas.Result): List<Pair<String, String>> {
         val g = results.flow(r.id)?.workflow?.graph ?: return emptyList()
         // ⭐ The same Time rows as the canvas's info ([detailsOfNode]), from the run that made it.
-        return detailsOfGraph(g, null, r.width, r.height, times = { id: String -> r.times[id] }.takeIf { r.times.isNotEmpty() }) { r.seed }
+        return detailsOfGraph(g, null, r.width, r.height, times = { id: String -> r.times[id] }.takeIf { r.times.isNotEmpty() }, ranOn = r.ranOn) { r.seed }
     }
 
     /**
@@ -9102,6 +9123,8 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
          * another run replaced its picture: [com.abrah.nightmare.canvas.Result.times]).
          */
         times: ((String) -> Long?)? = null,
+        /** ⭐ [com.abrah.nightmare.canvas.Result.ranOn]. */
+        ranOn: Map<String, String> = emptyMap(),
         rolled: (String) -> String?,
     ): List<Pair<String, String>> {
         val types = typesFor(g)
@@ -9141,6 +9164,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             if (samplers.size > 1) for (sampler in samplers) {
                 modelOf(sampler, types)?.let { out += ("Model · " + com.abrah.nightmare.logNameOf(sampler.id, g, nodeTypes)) to it }
             }
+            out += com.abrah.nightmare.canvas.ranOnRows(samplers.map { it.id to com.abrah.nightmare.logNameOf(it.id, g, nodeTypes) }, ranOn)
             if (times == null) return
             // ⚠ Per SAMPLER as well as the whole flow: on a chain the total says
             // nothing about which step was expensive. ⚠⚠ A sampler that came
@@ -9264,6 +9288,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                     batchLabel = j.optString("batchLabel"), times = times,
                     savedAt = j.optLong("savedAt").takeIf { it > 0 },
                     version = str("version"),
+                    ranOn = j.optJSONObject("ranOn")?.let { t -> t.keys().asSequence().associateWith { k -> t.optString(k) } }.orEmpty(),
                 )
                 bmp.recycle()
                 ok++
@@ -9290,8 +9315,9 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
         times: Map<String, Long>,
         savedAt: Long,
         batchLabel: String,
-        /** ⭐ The version that MADE the picture (GitHub #180), not the one saving it. */
-        version: String,
+        /** ⭐ The version that MADE the picture (GitHub #180), not the one saving it; null = not known, and left out. */
+        version: String?,
+        ranOn: Map<String, String> = emptyMap(),
         rolled: (String) -> String?,
     ): PngInfo.Info? {
         if (!Prefs.pngInfo) return null
@@ -9339,16 +9365,17 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                 fields += w.name.knobLabel(getApplication()) to v
             }
             times[TOTAL_MS_KEY]?.let { fields += "Time taken" to com.abrah.nightmare.canvas.formatMs(it) }
+            s?.let { ranOn[it.id] }?.let { fields += "Ran on" to it }
             val caps = DeviceProbe.caps()
             fields += "Device" to (android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL)
             fields += "Chip" to "${caps.soc} HTP v${caps.arch}"
             fields += "Date" to java.time.Instant.ofEpochMilli(savedAt).atZone(java.time.ZoneId.systemDefault())
                 .toLocalDateTime().withNano(0).toString()
-            fields += "Version" to "Nightmare $version"
+            version?.let { fields += "Version" to "Nightmare $it" }
             val json = org.json.JSONObject()
                 .put("app", "Nightmare")
                 .put("format", 1)
-                .put("version", version)
+                .apply { version?.let { put("version", it) } }
                 .put("savedAt", savedAt)
                 .put("seed", seed ?: org.json.JSONObject.NULL)
                 .put("model", model ?: org.json.JSONObject.NULL)
@@ -9357,18 +9384,19 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                 .put("height", height)
                 .put("batchLabel", batchLabel)
                 .put("times", org.json.JSONObject(times.mapValues { it.value }))
+                .put("ranOn", org.json.JSONObject(ranOn as Map<*, *>))
                 .put("flow", workflow.toJson(nodeTypes, view))
             PngInfo.Info(PngInfo.a1111(prompt, negative, fields), json.toString())
         }.onFailure { android.util.Log.w("PngInfo", "no info for a picture: $it") }.getOrNull()
     }
 
     /** ⭐ [pngInfoOf] for a kept result, from its own stored flow. */
-    private fun resultPngInfo(id: String, always: Boolean = false): PngInfo.Info? {
+    internal fun resultPngInfo(id: String, always: Boolean = false): PngInfo.Info? {
         if (!Prefs.pngInfo && !always) return null
         val r = kept.firstOrNull { it.id == id } ?: return null
         val loaded = results.flow(id) ?: return null
         return pngInfoOf(loaded.workflow, loaded.view, null, r.width, r.height, r.times, r.savedAt, r.batchLabel,
-            r.version ?: BuildConfig.VERSION_NAME) { r.seed }
+            results.madeBy(r), r.ranOn) { r.seed }
     }
 
     /** ⭐ [pngInfoOf] for a picture on the canvas, described from the node that shows it. Main thread. */
@@ -9380,7 +9408,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
         val bmp = ops.images.get(imageId)
         val times = buildMap { nodeMs.forEach { (k, v) -> put(k, v) }; lastRunMs?.let { put(TOTAL_MS_KEY, it) } }
         return pngInfoOf(canvas.workflow, canvas.savedView, nodeId, bmp?.width ?: 0, bmp?.height ?: 0, times,
-            System.currentTimeMillis(), "", BuildConfig.VERSION_NAME) { id -> com.abrah.nightmare.canvas.seedFor(g, id) { n -> canvasStatus[n]?.detail } }
+            System.currentTimeMillis(), "", BuildConfig.VERSION_NAME, nodeRanOn.toMap()) { id -> com.abrah.nightmare.canvas.seedFor(g, id) { n -> canvasStatus[n]?.detail } }
     }
 
     /** ⭐ The model a sampler runs: its `model` knob, or for a video node the node type itself (Saved #7288). */
@@ -10361,6 +10389,9 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
      */
     val nodeMs = mutableStateMapOf<String, Long>()
 
+    /** ⭐ Where each sampler last ran, beside [nodeMs] ([com.abrah.nightmare.canvas.Result.ranOn]). */
+    private val nodeRanOn = mutableStateMapOf<String, String>()
+
     // ⚠⚠ The whole-run total is NOT declared here — `lastRunMs` already
     // exists, set from `GraphRun.totalMs` so a sweep can estimate from a
     // measured render. One number, two readers.
@@ -10432,7 +10463,12 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun noteNodeRun(n: NodeRun) {
         canvasStatus[n.id] = NodeStatus(outcome = n.outcome, detail = n.detail)
-        if (n.outcome == Outcome.RAN) nodeMs[n.id] = n.ms
+        if (n.outcome == Outcome.RAN) {
+            nodeMs[n.id] = n.ms
+            // ⭐ …and where: the run log's newest model part is this sampler's ([RunFacts.add] is called as it starts).
+            val sampler = canvas.workflow.graph.byId[n.id]?.let { isSampler(it.type) } == true
+            RunFacts.snapshot().parts.lastOrNull()?.where?.takeIf { sampler }?.let { nodeRanOn[n.id] = it } ?: nodeRanOn.remove(n.id)
+        }
         // ⭐ Item 88: a node that counted steps teaches [RunProgress] its split, and the next node's clock starts now.
         val log = runLog
         val clock = android.os.SystemClock.elapsedRealtime()
@@ -11243,6 +11279,9 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
     /** ⭐ The newest Diagnose section, carried by every report after it (a tester may share a later error). */
     private var lastDiagnosis: String? = null
 
+    /** ⭐ The running Diagnose has a leg in [lastDiagnosis]: Cancel then opens the report of what is done ([cancelDiagnose]). */
+    private var diagnosisHasRows = false
+
     /**
      * ⭐⭐ Diagnose, from a blank picture's report (the user's call, 2026-10-17): the model the failing render
      * ran, re-rendered once per [BlankDiagnosis.LEGS] entry ([HarnessOps.diagnoseBlank]), then the report with
@@ -11256,6 +11295,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             }
             ?: return
         val total = BlankDiagnosis.LEGS.size
+        diagnosisHasRows = false
         diagnosis = Diagnosis(0, total, "")
         val refused = run("diagnose") {
             val done = ops.diagnoseBlank(model, onLeg = { i, n, leg -> diagnosis = Diagnosis(i + 1, n, leg.what) })
@@ -11280,8 +11320,15 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** ⭐ Diagnose from a kept picture's ⓘ ([diagnosePicture]), or null when [pictureDiagnoseModel] says it cannot be. */
-    fun diagnoseFor(r: com.abrah.nightmare.canvas.Result): (() -> Unit)? =
-        pictureDiagnoseModel(r)?.let { spec -> { diagnosePicture(r, spec) } }
+    fun diagnoseFor(r: com.abrah.nightmare.canvas.Result): com.abrah.nightmare.ui.DiagnoseOffer? =
+        pictureDiagnoseModel(r)?.let { spec ->
+            com.abrah.nightmare.ui.DiagnoseOffer(
+                BlankDiagnosis.Depth.entries.associateWith { diagnoseLegs(spec, it).size }, r.times[TOTAL_MS_KEY],
+            ) { diagnosePicture(r, spec, it) }
+        }
+
+    private fun diagnoseLegs(spec: ModelSpec, depth: BlankDiagnosis.Depth): List<BlankDiagnosis.Leg> =
+        BlankDiagnosis.pictureRun(depth, spec, DeviceProbe.caps(), HexFallback.noFusion(getApplication()))
 
     /**
      * ⭐⭐ Diagnose ONE picture: its own flow re-run once per [BlankDiagnosis.pictureLegs] leg, each a fresh backend with
@@ -11290,7 +11337,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
      * picture's own size and inputs, not at the blank check's 256². ⚠ The seed is pinned to the one the picture used,
      * and the node cache dropped per leg: an unchanged graph would otherwise come back from the cache, not the NPU.
      */
-    fun diagnosePicture(r: com.abrah.nightmare.canvas.Result, spec: ModelSpec) {
+    fun diagnosePicture(r: com.abrah.nightmare.canvas.Result, spec: ModelSpec, depth: BlankDiagnosis.Depth) {
         val flow = results.flow(r.id)?.workflow ?: return
         val seed = r.seed?.takeIf { it.isNotBlank() && it != "0" }
         val graph = flow.graph.nodes.filter { isSampler(it.type) && it.params["seed"].let { s -> s.isNullOrBlank() || s == "0" } }
@@ -11300,30 +11347,47 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             runError = text(R.string.batch_nothing_to_collect)
             return
         }
-        val legs = listOf(BlankDiagnosis.PICTURE_CONTROL) +
-            BlankDiagnosis.pictureLegs(spec.family != Family.IRIS, spec.noHmxOn(DeviceProbe.caps()))
+        val legs = diagnoseLegs(spec, depth)
         val setup = results.details(r.id).filter { it.first in setOf("size", "steps", "cfg", "scheduler") }
             .joinToString(", ") { "${it.first} ${it.second}" } + (seed?.let { ", seed $it" } ?: "")
+        diagnosisHasRows = false
         diagnosis = Diagnosis(0, legs.size, "")
         val refused = run("diagnose picture") {
             val batchId = "d" + System.currentTimeMillis()
             val kept = flow.copy(graph = graph)
-            val rows = ops.diagnosePicture(
+            val done = ops.diagnosePicture(
                 kept, terminal, legs, types,
                 onLeg = { i, n, leg -> diagnosis = Diagnosis(i + 1, n, leg.what) },
                 // ⭐ Kept as each leg lands, one group labelled by leg, so a Cancel keeps what was rendered.
                 onPicture = { i, leg, id -> keepResult(id, flow = kept, batchId = batchId, batchLabel = "${i + 1}. ${leg.what}", from = terminal) },
+                onRow = { keepDiagnosis(it, spec.label, setup, legs.size) },
             )
             refreshResults()
-            lastDiagnosis = BlankDiagnosis.pictureReport(spec.label, setup, rows, legs.size)
+            keepDiagnosis(done, spec.label, setup, legs.size)
             diagnosis = Diagnosis(legs.size, legs.size, "", report = errorReport(null))
         }
         if (refused != null) diagnosis = null
     }
 
+    /** A Diagnose shown as running, with nothing rendered: [cancelDiagnose] without a backend. */
+    @androidx.annotation.VisibleForTesting
+    internal fun diagnosisForTest(step: Int, total: Int) {
+        diagnosisHasRows = false
+        diagnosis = Diagnosis(step, total, "")
+    }
+
+    internal fun keepDiagnosis(done: BlankDiagnosis.PictureRun, model: String, setup: String, total: Int) {
+        lastDiagnosis = done.report(model, setup, total)
+        diagnosisHasRows = done.rows.isNotEmpty()
+    }
+
+    /**
+     * ⭐ Cancel keeps what is done: with one leg in, the report opens as it does at the end. ⚠ Why: the first render alone has the
+     * NPU times ([OpTotals]), and the other sixteen legs are 10 to 25 minutes nobody needs for them.
+     */
     fun cancelDiagnose() {
         cancelRun()
-        diagnosis = null
+        diagnosis = diagnosis?.takeIf { diagnosisHasRows }?.copy(what = "", report = errorReport(null))
     }
 
     fun closeDiagnosis() {

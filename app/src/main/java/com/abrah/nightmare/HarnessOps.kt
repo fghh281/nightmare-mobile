@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.abrah.nightmare.canvas.asParams
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 
@@ -496,7 +497,17 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
      * three pictures are written to `files/inpaint/` so they can be pulled and
      * LOOKED at, which is the only check of a seam there is.
      */
+    /** ⚠ Harness only: the built-but-held node types ([SdSampler.HELD], Fibo's inpaint, GitHub #179) join [nodeTypes] while its A/B runs. */
+    @Volatile
+    private var withHeld = false
+
     private suspend fun inpaint(arg: String?) {
+        // ⭐ `fibo:<leg>` names the model too: the selection and the registry stay as they are.
+        withHeld = arg.orEmpty().contains("fibo:")
+        try { inpaintRun(arg) } finally { withHeld = false }
+    }
+
+    private suspend fun inpaintRun(arg: String?) {
         // ⚠ A photo pushed to `files/inpaint/source.jpg` wins: scoped storage
         // shows this app only the gallery pictures IT saved, and those are all
         // renders at the model's size — too small for "Only masked" to crop.
@@ -547,7 +558,8 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
                         // plain img2img and called it an inpaint — the mask
                         // never reached anything.
                         in com.abrah.nightmare.IMAGE_SAMPLER_TYPES -> it.copy(
-                            params = it.params + mapOf(
+                            type = if (withHeld) SdSampler.FIBO2_INPAINT.name else it.type,
+                            params = (if (withHeld) mapOf("model" to "fibo2_edit_turbo", "denoise" to "1.0") else it.params) + mapOf(
                                 MaskNode.OPS to mask.encode(),
                                 PasteNode.STITCH to stitch.toString(),
                                 "seed" to (opt("seed") ?: "4242"),
@@ -778,9 +790,11 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         val shipped = spec.noHmxOn(DeviceProbe.caps())
         val key = ContextKey(ModelCatalog.backendTypeOf(spec.id), spec.id, ModelCatalog.DIT_RES.width, ModelCatalog.DIT_RES.height)
         val out = ArrayList<BlankDiagnosis.Outcome>()
-        val control = if (shipped) BlankDiagnosis.SHIPPED else BlankDiagnosis.LEGS.first()
+        val int8 = spec.i8HmxOn(DeviceProbe.caps())
+        val int8Decode = BackendProcess.int8Decode(spec, DeviceProbe.caps())
+        val control = if (int8) BlankDiagnosis.SHIPPED_INT8 else if (shipped) BlankDiagnosis.SHIPPED else BlankDiagnosis.LEGS.first()
         // A guess until the control is in: what a grey picture would need.
-        var total = 1 + BlankDiagnosis.legsAfter(BlankDiagnosis.Verdict.FLAT, shipped, hasVae).size
+        var total = 1 + BlankDiagnosis.legsAfter(BlankDiagnosis.Verdict.FLAT, shipped, hasVae, int8Decode).size
         suspend fun leg(
             i: Int, leg: BlankDiagnosis.Leg, npu: Boolean,
             judge: (BlankDiagnosis.Outcome) -> BlankDiagnosis.Outcome = { it },
@@ -835,15 +849,15 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
                 out += first
                 // ⭐ Noise keeps the shipped launch for every leg: each leg is one change on what was shipped.
                 val noise = first.verdict == BlankDiagnosis.Verdict.NOISE
-                val rest = BlankDiagnosis.legsAfter(first.verdict, shipped, hasVae).ifEmpty {
-                    if (stopWhenClean) emptyList() else BlankDiagnosis.legsAfter(BlankDiagnosis.Verdict.FLAT, shipped, hasVae)
+                val rest = BlankDiagnosis.legsAfter(first.verdict, shipped, hasVae, int8Decode).ifEmpty {
+                    if (stopWhenClean) emptyList() else BlankDiagnosis.legsAfter(BlankDiagnosis.Verdict.FLAT, shipped, hasVae, int8Decode)
                 }
                 total = 1 + rest.size
                 // ⭐ The culprit legs are judged against the shipped picture ([BlankDiagnosis.against]).
                 val culprit = shipped && hasVae && first.verdict == BlankDiagnosis.Verdict.CLEAN
                 for ((i, l) in rest.withIndex()) {
                     if (cancelled()) break
-                    out += leg(i + 1, l, npu = !noise) { if (culprit) BlankDiagnosis.against(first, it) else it }
+                    out += leg(i + 1, l, npu = !noise && !BlankDiagnosis.keepsShipped(l)) { if (culprit) BlankDiagnosis.against(first, it) else it }
                 }
             }
         } finally {
@@ -859,7 +873,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
      * ⭐⭐ Diagnose ONE picture's [workflow] ([BlankDiagnosis.pictureLegs]): once per [legs] entry a fresh backend with
      * that leg's environment, the node cache dropped (an unchanged graph would come back from it, not the NPU), and the
      * [terminal] node's picture compared with the first leg's. [onLeg] before each leg; [onPicture] gets each picture's
-     * id, to keep. ⚠ The `finally` clears the environment and stops the backend, so the next Run launches as shipped.
+     * id, to keep; [onRow] everything so far after each leg, so a Cancel still has a report. ⚠ The `finally` clears the environment and stops the backend, so the next Run launches as shipped.
      */
     suspend fun diagnosePicture(
         workflow: com.abrah.nightmare.canvas.Workflow,
@@ -868,8 +882,11 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         types: Map<String, NodeType> = nodeTypes(),
         onLeg: (Int, Int, BlankDiagnosis.Leg) -> Unit = { _, _, _ -> },
         onPicture: (Int, BlankDiagnosis.Leg, String) -> Unit = { _, _, _ -> },
-    ): List<BlankDiagnosis.PictureRow> {
+        onRow: (BlankDiagnosis.PictureRun) -> Unit = {},
+    ): BlankDiagnosis.PictureRun {
         val rows = ArrayList<BlankDiagnosis.PictureRow>()
+        var times = emptyList<String>()
+        fun soFar() = BlankDiagnosis.PictureRun(rows.toList(), times)
         var control: IntArray? = null
         try {
             for ((i, leg) in legs.withIndex()) {
@@ -881,12 +898,21 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
                 val t0 = System.currentTimeMillis()
                 val run = if (ensureBackendFor(workflow.graph, types)) runWorkflow(workflow) else null
                 val ms = System.currentTimeMillis() - t0
+                // ⚠ A Cancel ends the render with an error first: that leg is not a result, and no next one may start.
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if (i == 0) {
+                    val ops = BackendProcess.opTotals
+                    // The picture can be here before the log's last lines are read. ⚠ Bounded: a failed render has no decode.
+                    if (run?.error == null) kotlinx.coroutines.withTimeoutOrNull(1_000) { while (!ops.done) kotlinx.coroutines.delay(20) }
+                    times = ops.lines()
+                }
                 val img = run?.outputs?.get(terminal)?.previewImage()
                 val bmp = img?.let { images.get(it.id) }
                 if (img == null || bmp == null) {
                     val why = run?.error ?: BackendProcess.failureReason() ?: "the backend would not start"
                     say("  failed in ${ms / 1000} s: ${why.take(120)}", bad = true)
                     rows += BlankDiagnosis.PictureRow(i + 1, leg.what, ms, null, why)
+                    onRow(soFar())
                     continue
                 }
                 onPicture(i, leg, img.id)
@@ -895,33 +921,46 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
                 if (control == null) control = px
                 say("  ${ms / 1000} s" + (diff?.let { ", %.2f from shipped".format(java.util.Locale.ROOT, it) } ?: ""))
                 rows += BlankDiagnosis.PictureRow(i + 1, leg.what, ms, diff, null)
+                onRow(soFar())
             }
         } finally {
             BackendProcess.diagnosticEnv = emptyMap()
             // ⚠ NonCancellable: a Cancel lands here as a cancellation, which would skip a plain suspend call.
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { stopBackend() }
         }
-        return rows
+        return soFar()
     }
 
     /** ⭐ The `diagnose_picture` op: [diagnosePicture] on a kept result, pinned to its seed, pictures to a folder. */
     private suspend fun diagnosePictureOp(arg: String?) {
-        // ⭐ `new[,steps]`: a fresh Text to image flow on the selected model and size (`model_use`, `res_use`), seed 42 and
+        // ⭐ `new[,steps[,how]]`, how = speed, quick, full, or a number (Full, cancelled after that many legs as the dialog's Cancel does): a fresh Text to image flow on the selected model and size (`model_use`, `res_use`), seed 42 and
         // a neutral prompt, diagnosed with nothing kept: the leg loop on a picture small enough to test with.
         if (arg?.startsWith("new") == true) {
-            val steps = arg.substringAfter(',', "").toIntOrNull()
+            val steps = arg.split(',').getOrNull(1)?.trim()?.toIntOrNull()
+            val stopAt = arg.split(',').getOrNull(2)?.trim()?.toIntOrNull()
             val spec = SelectedModel.spec
             if (!spec.isDit) { say("diagnose_picture new: select a DiT model first", bad = true); return }
             val wf0 = com.abrah.nightmare.canvas.defaultWorkflow()
             val g = wf0.graph.withParams("generate", mapOf("seed" to "42") + (steps?.let { mapOf("steps" to it.toString()) } ?: emptyMap()))
                 .withParams("prompt", mapOf("prompt" to (if (spec.family == Family.ANIMA_DIT) "safe, " else "") + "a red fox in snow, daylight", "negative" to ""))
-            val legs = listOf(BlankDiagnosis.PICTURE_CONTROL) +
-                BlankDiagnosis.pictureLegs(spec.family != Family.IRIS, spec.noHmxOn(DeviceProbe.caps()))
+            val depth = BlankDiagnosis.Depth.entries.firstOrNull { it.name.equals(arg.split(',').getOrNull(2)?.trim(), ignoreCase = true) }
+            val legs = BlankDiagnosis.pictureRun(depth ?: BlankDiagnosis.Depth.FULL, spec, DeviceProbe.caps(), HexFallback.noFusion(ctx))
             val dir = java.io.File(ctx.filesDir, "diagnose_picture").apply { deleteRecursively(); mkdirs() }
-            val rows = diagnosePicture(wf0.copy(graph = g), "output", legs) { i, _, id ->
-                images.get(id)?.let { b -> java.io.File(dir, "%02d.png".format(i + 1)).outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } }
+            var soFar = BlankDiagnosis.PictureRun(emptyList(), emptyList())
+            try {
+                diagnosePicture(
+                    wf0.copy(graph = g), "output", legs,
+                    onLeg = { i, _, _ -> if (i == stopAt) throw kotlinx.coroutines.CancellationException("stopped after $i legs") },
+                    onPicture = { i, _, id ->
+                        images.get(id)?.let { b -> java.io.File(dir, "%02d.png".format(i + 1)).outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } }
+                    },
+                    onRow = { soFar = it },
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // ⚠ Only our own stop: the op's real cancellation goes on.
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
             }
-            say(BlankDiagnosis.pictureReport(spec.label, "new flow, ${SelectedModel.res.width}x${SelectedModel.res.height}, seed 42", rows, legs.size))
+            soFar.report(spec.label, "new flow, ${SelectedModel.res.width}x${SelectedModel.res.height}, seed 42", legs.size).lines().forEach { say(it) }
             say("pictures in ${dir.absolutePath}")
             return
         }
@@ -940,13 +979,12 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         val terminal = terminalImageNodes(graph, types).singleOrNull()
         val spec = graph.nodes.firstNotNullOfOrNull { n -> n.params["model"]?.takeIf { isSampler(n.type) }?.let { ModelCatalog.byId(it) } }
         if (terminal == null || spec?.isDit != true) { say("diagnose_picture: ${r.id} is not one DiT picture", bad = true); return }
-        val legs = listOf(BlankDiagnosis.PICTURE_CONTROL) +
-            BlankDiagnosis.pictureLegs(spec.family != Family.IRIS, spec.noHmxOn(DeviceProbe.caps()))
+        val legs = BlankDiagnosis.pictureRun(BlankDiagnosis.Depth.FULL, spec, DeviceProbe.caps(), HexFallback.noFusion(ctx))
         val dir = java.io.File(ctx.filesDir, "diagnose_picture").apply { deleteRecursively(); mkdirs() }
-        val rows = diagnosePicture(flow.copy(graph = graph), terminal, legs, types) { i, _, id ->
+        val done = diagnosePicture(flow.copy(graph = graph), terminal, legs, types, onPicture = { i, _, id ->
             images.get(id)?.let { b -> java.io.File(dir, "%02d.png".format(i + 1)).outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } }
-        }
-        say(BlankDiagnosis.pictureReport(spec.label, "result ${r.id}, seed ${seed ?: "as kept"}", rows, legs.size))
+        })
+        done.report(spec.label, "result ${r.id}, seed ${seed ?: "as kept"}", legs.size).lines().forEach { say(it) }
         say("pictures in ${dir.absolutePath}")
     }
 
@@ -1760,6 +1798,9 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         try {
             BackendProcess.stop()
             DitEngine.installFrom(ctx, f)
+            // ⭐ Anima's tiny decoder beside it, when pushed there too: a sideload skips the download that brings it ([DitGpu.installInt8Tae]).
+            val tae = java.io.File(ctx.getExternalFilesDir(null), HexAnima.TAEW21.file)
+            if (tae.length() == HexAnima.TAEW21.bytes) tae.copyTo(DitGpu.taeFile(ctx, HexAnima.TAEW21), overwrite = true)
             say("engine_sideload: installed ${DitEngine.bytesOnDisk(ctx)} bytes from ${f.name}, installed=${DitEngine.isInstalled(ctx)}")
         } catch (e: Exception) {
             say("engine_sideload FAILED. ${e.message}", bad = true)
@@ -1823,7 +1864,10 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             ?: return say("bench: no ${dir.absolutePath}/job.txt", bad = true)
         val tag = job.getOrNull(0)?.trim().orEmpty().ifEmpty { "run" }
         val seed = job.getOrNull(1)?.trim()?.toLongOrNull() ?: 12345L
-        val prompt = job.drop(2).joinToString("\n").trim()
+        // ⭐ Optional lines before the prompt: `@size=896x1152`, `@steps=6`, `@loras=<name>@1.0,…` ([SdSampler.LORAS]).
+        val opts = job.drop(2).takeWhile { it.startsWith("@") }.associate { it.drop(1).substringBefore('=').trim() to it.substringAfter('=').trim() }
+        val size = opts["size"]?.let { Res.fromLabel(it) ?: return say("bench: no size in \"$it\"", bad = true) }
+        val prompt = job.drop(2).dropWhile { it.startsWith("@") }.joinToString("\n").trim()
         val spec = SelectedModel.spec
         val types = nodeTypes()
         val json = org.json.JSONObject()
@@ -1846,8 +1890,10 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
                                 "scheduler" to spec.scheduler,
                                 // ⚠ Where a NEW node starts for this model ([ModelSpec.bornAt]), not the size the harness
                                 // last used with it (Anima rendered at 512x512 from a stale selection, 2026-10-24).
-                                "width" to spec.bornAt.width.toString(),
-                                "height" to spec.bornAt.height.toString(),
+                                "width" to (size ?: spec.bornAt).width.toString(),
+                                "height" to (size ?: spec.bornAt).height.toString(),
+                            ) + listOfNotNull(
+                                opts["steps"]?.let { s -> "steps" to s }, opts["loras"]?.let { l -> com.abrah.nightmare.SdSampler.LORAS to l },
                             ),
                         )
                         else -> it
@@ -2785,7 +2831,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
      * the app's first screen.
      */
     fun nodeTypes(): Map<String, NodeType> = try {
-        plugins.types
+        if (withHeld) plugins.types + SdSampler.HELD.associateBy { it.name } else plugins.types
     } catch (e: LinkageError) {
         // ⚠ No plugin engine (libnmjs.so did not load — a JVM test, or a broken
         // install): the built-in nodes still work, and the canvas must not die
@@ -4328,10 +4374,13 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             for (k in 0 until 2) {
                 val t = System.nanoTime()
-                val raw = runCatching { vd.rewrite(ctx, pe.ask(target, idea, seed = 1000 + k)) }
+                // ⭐ The button's own path, its screening included ([com.abrah.nightmare.vlm.PromptEnhance.write]); the raw answer kept for an unusable one.
+                var answer = ""
+                val out = runCatching { pe.write(target, idea, seed = 1000 + k) { ask -> vd.rewrite(ctx, ask).also { answer = it } } }
+                val raw = out.map { answer }
                 val ms = (System.nanoTime() - t) / 1_000_000
                 raw.onFailure { e -> say("  enhance ${target.name.lowercase()} FAILED in $ms ms: ${e.message}", bad = true) }
-                val text = raw.getOrNull()?.let { pe.finish(target, it) }
+                val text = out.getOrNull()
                 say("  enhance ${target.name.lowercase()} ${if (k == 0) "cold" else "warm"} $ms ms, ${raw.getOrNull()?.length ?: 0} chars, ${if (text == null) "UNUSABLE" else "ok"}")
                 (text ?: raw.getOrNull().orEmpty()).chunked(900).forEach { say("  | $it") }
             }

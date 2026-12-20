@@ -221,6 +221,7 @@
     <string name="enhance_again">Try again</string>
     <string name="enhance_failed">Could not enhance the prompt: %1$s</string>
     <string name="enhance_unusable">the answer was not a usable prompt</string>
+    <string name="minor_refused">The app does not write sexual content involving minors. Your text is unchanged.</string>
     <string name="translate_about">Mozilla\'s Firefox Translations model, run offline on this phone.</string>
     <string name="translate_needs_title">Translating needs a model</string>
     <string name="translate_needs_body">%1$s runs on this phone, offline. Download it (%2$s)? The prompt is translated as soon as it lands.</string>
@@ -761,7 +762,16 @@
     <string name="diagnose_starting">Starting…</string>
     <string name="diagnose_progress">%1$d of %2$d: %3$s</string>
     <string name="diagnose_keep_open">Keep the app open. The report opens when it is done; share it as usual.</string>
-    <string name="diagnose_picture_note">Diagnose renders this picture again up to %1$d times, with its own settings and seed, each time with one part moved off the NPU, and keeps every picture in Results as one group, labelled by what was moved. The one that comes out right names the part to fix. It takes about %1$d times as long as this picture did.</string>
+    <string name="diagnose_picture_note">Diagnose renders this picture again with its own settings and seed, keeps every render in Results as one group, and opens a report to send.</string>
+    <string name="diagnose_speed">Speed check</string>
+    <string name="diagnose_speed_detail">Renders it once and times each part of the work. For a picture that took too long.</string>
+    <string name="diagnose_quick">Quick check</string>
+    <string name="diagnose_quick_detail">Renders it again with one part changed each time. For a picture that came out wrong.</string>
+    <string name="diagnose_full">Full check</string>
+    <string name="diagnose_full_detail">Changes every part, one at a time. It can take much longer: some runs use only the processor.</string>
+    <string name="diagnose_runs">Runs: %1$d</string>
+    <string name="diagnose_runs_about">Runs: %1$d, about %2$s</string>
+    <string name="diagnose_runs_at_least">Runs: %1$d, at least %2$s</string>
     <string name="upscale_no_upscaler">upscale failed. No upscaler named %1$s</string>
     <string name="upscale_picture_gone">upscale failed. That picture\'s file is gone</string>
     <string name="upscale_with">Upscaling with %1$s…</string>
@@ -1676,6 +1686,8 @@
     <string name="flow_music_about">A song from a description of its style and your lyrics, made on the phone by ACE-Step 1.5. About a minute for 30 s of music on an 8 Elite.</string>
     <string name="music_tool_label">Music (ACE-Step 1.5)</string>
     <string name="music_about">Makes songs from a description and lyrics, on the NPU: ACE-Step 1.5 turbo (MIT), its text encoder, VAE and the planner that writes the melody for your words. Use opens the Music flow.</string>
+    <string name="music_on_cpu">On this phone it runs on the processor instead, because this chip\'s NPU gets the sound wrong. Songs take longer.</string>
+    <string name="music_not_here">It does not run on this phone: this chip\'s NPU gets the sound wrong. ACE-Step 1.5 runs here.</string>
     <string name="mb_kind_music">Music</string>
     <string name="music_note">Models that make songs from a description and lyrics, on the NPU. Use opens the Music flow.</string>
     <string name="models_delete_music_body">Frees %1$d MB. Getting it back is a %2$d MB download. The Music flow will ask for it again.</string>
@@ -1721,6 +1733,7 @@
     <string name="music_cover_none">No song. YuE2 writes its own melody; pick a song to sing your words to its melody instead.</string>
     <string name="music_cover_clear">Clear the Cover song</string>
     <string name="music_cover_unreadable">This audio file could not be read: %1$s. Try an MP3, M4A, OGG, FLAC or WAV.</string>
+    <string name="music_cover_no_score">This song\'s beat could not be followed, so there is no melody to sing to. Try another part of it, or another version of the song.</string>
     <string name="results_cd_upscale_selected">upscale the selected pictures</string>
     <string name="upscale_batch_notice">Upscaling %1$d of %2$d with %3$s… each appears here as a new result.</string>
     <string name="upscale_batch_done">Upscaled %1$d of %2$d. Kept as new results</string>
