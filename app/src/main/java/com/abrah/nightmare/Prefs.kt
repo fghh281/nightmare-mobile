@@ -1,6 +1,8 @@
 package com.abrah.nightmare
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 
 /**
  * ⭐ The app's own settings, as opposed to the graph's.
@@ -83,10 +85,16 @@ object Prefs {
             p.edit().putBoolean(KEY_NODES_VERTICAL, !p.contains(KEY_VIEW)).apply()
         }
         nodesVertical = p.getBoolean(KEY_NODES_VERTICAL, false)
+        // ⭐ The starting-model question ([Recommended.start]): settled at the first start, like the line above. ⚠⚠ An app
+        // that was here before never sees it, whatever its settings say: an update must not change anybody's model.
+        val fresh = freshInstall(context)
+        if (!p.contains(KEY_START_MODEL)) p.edit().putBoolean(KEY_START_MODEL, fresh && !p.contains(KEY_VIEW)).apply()
+        startModelAsk = fresh && p.getBoolean(KEY_START_MODEL, false)
         hideChat = p.getBoolean(KEY_HIDE_CHAT, false)
         moreOptionsOpen = p.getBoolean(KEY_MORE_OPTIONS, false)
         samplingOpen = p.getBoolean(KEY_SAMPLING_OPEN, false)
         postOpen = p.getBoolean(KEY_POST_OPEN, false)
+        compareOriginal = p.getBoolean(KEY_COMPARE_ORIGINAL, false)
         wanStream = p.getBoolean(KEY_WAN_STREAM, false)
         heatPause = p.getBoolean(KEY_HEAT_PAUSE, false)
         heatPauseAt = p.getInt(KEY_HEAT_PAUSE_AT, HEAT_PAUSE_DEFAULT).takeIf { it in HEAT_PAUSE_STOPS } ?: HEAT_PAUSE_DEFAULT
@@ -174,6 +182,15 @@ object Prefs {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(KEY_POST_OPEN, value).apply()
     }
 
+    /** ⭐ The output slider's other side: the look before (false) or the original. Compose state: the picture follows it at once. */
+    var compareOriginal: Boolean by androidx.compose.runtime.mutableStateOf(false)
+        private set
+
+    fun setCompareOriginal(context: Context, value: Boolean) {
+        compareOriginal = value
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(KEY_COMPARE_ORIGINAL, value).apply()
+    }
+
     // ---- the three views (the user's design, 2026-10-08) ----------------------
 
     private const val KEY_VIEW = "default_view"
@@ -182,6 +199,7 @@ object Prefs {
     private const val KEY_MORE_OPTIONS = "more_options_open"
     private const val KEY_SAMPLING_OPEN = "sampling_open"
     private const val KEY_POST_OPEN = "post_processing_open"
+    private const val KEY_COMPARE_ORIGINAL = "compare_with_original"
 
     /**
      * ⭐ What the app opens on. NULL until the person has been asked (first launch: Nodes for
@@ -194,6 +212,22 @@ object Prefs {
         defaultView = value
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString(KEY_VIEW, value.name).apply()
     }
+
+    /** ⭐ A fresh install that has not yet picked the model it starts with (the first launch's second step). */
+    @Volatile var startModelAsk: Boolean = false
+        private set
+
+    fun startModelAnswered(context: Context) {
+        startModelAsk = false
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(KEY_START_MODEL, false).apply()
+    }
+
+    private const val KEY_START_MODEL = "start_model_ask"
+
+    /** ⚠ Android's own record: an update moves `lastUpdateTime` and never `firstInstallTime`. */
+    private fun freshInstall(context: Context): Boolean = runCatching {
+        context.packageManager.getPackageInfo(context.packageName, 0).let { it.firstInstallTime == it.lastUpdateTime }
+    }.getOrDefault(false)
 
     /** ⭐ The Nodes view top to bottom instead of swiped left to right. */
     @Volatile var nodesVertical: Boolean = false
@@ -477,7 +511,8 @@ object Prefs {
     /**
      * ⭐ On by default where the NPU's matrix unit is broken: the 8s Gen 4 and 8s Gen 3 run a DiT on the NPU's vector
      * units only, 25 to 45 times slower for big matmuls (GitHub #105), and a tester there found the GPU faster. The
-     * user's call (2026-11-21), so a person need not find the setting. Turned off by hand, it stays off.
+     * user's call (2026-11-21), so a person need not find the setting. Turned off by hand, it stays off. ⚠ Not FLUX.2 Klein 4B
+     * since 2026-12-22 ([DitRoute.npuFirst]).
      */
     fun ditGpuDefault(soc: String = DeviceProbe.soc()): Boolean = soc.uppercase().substringBefore(' ') in GPU_FIRST_SOCS
 
@@ -491,6 +526,10 @@ object Prefs {
     /** ⚠ [KEY_DIT_GPU] was set (Settings, the API, a backup): the HMX self-test's default no longer applies ([DitGpu.noHmxDefault]). */
     @Volatile var ditGpuSetByHand: Boolean = false
         private set
+
+    /** ⚠ A test's phone: what [load] reads on a chip in [GPU_FIRST_SOCS] nobody touched, or after a hand-set switch. */
+    @androidx.annotation.VisibleForTesting
+    internal fun ditGpuForTest(on: Boolean, byHand: Boolean) { ditGpu = on; ditGpuSetByHand = byHand }
 
     /**
      * ⭐ GitHub #104: an 8 Gen 1's NPU for Anima through HexAnima's kernels ([HexAnima]), on by default; a failure on

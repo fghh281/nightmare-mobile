@@ -52,6 +52,8 @@ object DitMemoryPlan {
         val gpuWhole: Boolean = false,
         /** ⭐ This launch renders on the GPU route ([DitGpu.runs], not a render that asked for the NPU). */
         val gpu: Boolean = false,
+        /** ⭐ How many characters Anima reads ([SnapRef], [ContextKey.snapRef]): their K and V and adapters beside the model. */
+        val snapRef: Int = 0,
     )
 
     /**
@@ -66,6 +68,8 @@ object DitMemoryPlan {
         val vaeTile: Int?,
         val refCapPixels: Int?,
         val keepDit: Boolean = false,
+        /** ⭐ What must be free to load the model whole ([Footprint.whole] + its floor), for the run log; null = no rule applied. */
+        val wholeNeeds: Long? = null,
     )
 
     /** ⭐⭐ Both halves at once: the plan a launch for [req] gets on [device] with [learnedCap]. */
@@ -119,8 +123,10 @@ object DitMemoryPlan {
         // ⚠ Not on the GPU route's streamed Klein 9B ([gpuStreams]): the map below v79 is the NPU's, and 2.75 is what ran.
         val chip = lowArchDitBudget(spec, device.arch).takeIf { device.belowV79 && spec?.family != Family.WAN && !gpuStreams(req) }
         // ⭐ Step 2 of the budget audit: ONE free-RAM rule ([footprint], [freeRamBudget]) on every RAM class.
-        val freeRam = footprint(req, device)?.let { freeRamBudget(it, device.availBytes) }
-        val budget = maxVramOverride ?: keyBudget ?: chip ?: freeRam
+        val fp = footprint(req, device)
+        val freeRam = fp?.let { freeRamBudget(it, device.availBytes) }
+        // ⚠ The key's budget never RAISES the free-RAM one (a learned 2.25 over SnapRef's 2, [snapRefFootprint]): the smaller of the two.
+        val budget = maxVramOverride ?: keyBudget?.let { cappedDitBudget(freeRam, it) } ?: chip ?: freeRam
         return Plan(
             keyBudget = keyBudget,
             budget = budget,
@@ -144,6 +150,7 @@ object DitMemoryPlan {
             // reference; engine `dit/021` does the encode. An older engine ignores it.
             refCapPixels = BackendProcess.REF_CAP_PIXELS.takeIf { device.belowV79 },
             keepDit = budget == null && keepsDit(req, device),
+            wholeNeeds = fp?.whole?.let { it + fp.floor },
         )
     }
 
@@ -355,10 +362,14 @@ object DitMemoryPlan {
         return when (spec.family) {
             // ⭐ MiniMax H3 Image: an 11.6 GB DiT, held by no phone, streams on every one ([H3_IMAGE_BUDGET]).
             Family.H3IMAGE -> Footprint(null, listOf(H3_IMAGE_BUDGET to 0L))
-            Family.FIBO2 -> Footprint(FIBO_WHOLE, listOf("4" to 0L))
-            Family.FLUX1 -> Footprint(FLUX1_WHOLE, listOf("4" to 0L))
+            // ⭐ Anima with a character reference ([snapRefFootprint]); plain Anima keeps the rule it always had, the import one below.
+            Family.ANIMA_DIT -> if (req.snapRef > 0) snapRefFootprint(req) else importFootprint(spec, req.ditBytes)
+            Family.FIBO2 -> Footprint(FIBO_WHOLE + importExtra(req), listOf("4" to 0L))
+            Family.FLUX1 -> Footprint(FLUX1_WHOLE + importExtra(req), listOf("4" to 0L))
             // ⚠ Krea 2 keeps its two measured whole costs and the 12 GB tester's 1.5 GB floor ([KREA_WHOLE]).
-            Family.KREA2 -> kreaFootprint(big, 0L)
+            // ⚠⚠ GitHub #206: an import's own size counts. It passed 0, so a 14.6 GB INT8 Krea 2 import was taken for the
+            // built-in's 6.8 GB, loaded whole from 10.7 GB free on a 16 GB phone, and Android killed the app.
+            Family.KREA2 -> kreaFootprint(big, req.ditBytes)
             // ⭐ Krea-sized: Krea's footprint, scaled up by the DiT's size, never down (NitroFusion's Q8 is 7.2 GB).
             Family.IDEOGRAM, Family.ZIMAGE ->
                 if (req.gpuWhole) null else kreaFootprint(big, req.ditBytes.takeIf { it > 0 } ?: catalogueDitBytes(spec))
@@ -370,6 +381,12 @@ object DitMemoryPlan {
             Family.FLUX2 -> (if (req.gpuWhole || req.pictures > 0) null else kleinFootprint(req, spec)) ?: importFootprint(spec, req.ditBytes)
             else -> importFootprint(spec, req.ditBytes)
         }
+    }
+
+    /** ⚠ What an import's DiT holds over the largest built-in of its family, whose whole cost was measured; 0 for a built-in. */
+    private fun importExtra(req: Request): Long {
+        val spec = req.spec?.takeIf { it.isCustom } ?: return 0L
+        return (req.ditBytes - builtInDitBytes(spec.family)).coerceAtLeast(0L)
     }
 
     /**
@@ -397,6 +414,24 @@ object DitMemoryPlan {
         val mp = req.width.toLong() * req.height / 1_000_000.0
         return Footprint((KLEIN4_BASE + KLEIN4_PER_MP * mp).toLong(), listOf("2.75" to 0L))
     }
+
+    /**
+     * ⭐ Anima with a character reference ([SnapRef]), whole: ~4.1 GB plus ~0.5 GB a megapixel, the most it took. Measured in the app on the S25 (12 GB,
+     * 2026-12-20, engine `snapref190`, two runs each from a stopped backend): 3.93 and 4.34 GB at 512x768, 4.39 and 3.78 at 1024x1024, against
+     * 2.6 to 3.8 for plain Anima. A run that started lower went under 2 GB free, so below the cost plus [FLOOR] it streams at [SNAPREF_BUDGET].
+     * Streamed, the same pictures byte for byte: 21.5 s against 18.8 and 47 against 44, at most 2.6 GB taken, 2.6 GB free at the lowest from 5.2.
+     * ⚠ Two characters: one more picture's K and V (352 MB) and the two branches (220 MB) on top, [SNAPREF_SECOND]. In the app on the S25 (2026-12-22, engine `duo192`): 4.72 GB
+     * whole at 512x768 against 4.30 for one that day, 2.7 streamed, one picture byte for byte. ⚠ 1024x1024 with two was stopped by heat, not measured.
+     */
+    private fun snapRefFootprint(req: Request): Footprint {
+        val mp = req.width.toLong() * req.height / 1_000_000.0
+        return Footprint((SNAPREF_BASE + SNAPREF_PER_MP * mp + (if (req.snapRef > 1) SNAPREF_SECOND else 0.0)).toLong(), listOf(SNAPREF_BUDGET to 0L))
+    }
+
+    private const val SNAPREF_BASE = 4_100_000_000.0
+    private const val SNAPREF_PER_MP = 500_000_000.0
+    private const val SNAPREF_SECOND = 600_000_000.0
+    private const val SNAPREF_BUDGET = "2"
 
     /**
      * ⭐⭐ GitHub #105: a FLUX.2 DiT too big for the Adreno whole (Klein 9B, 5.6 GB) on the GPU route always streams at 2.75

@@ -112,6 +112,34 @@ open class ModelsScreenshotTest {
         )
     }
 
+    /** ⭐ SnapRef's card in Tools: its author, its licence and its size before anyone taps Download. */
+    @Test
+    fun snapRefCard() = shoot("models-snapref") {
+        ModelsScreen(
+            rows = emptyList(), busy = false, error = null,
+            onInstall = {}, onCancel = {}, onDelete = {}, onSelect = {},
+            snapRef = com.abrah.nightmare.ui.ToolRow(SnapRef.LABEL, SnapRef.BYTES, installed = false),
+            initialKind = com.abrah.nightmare.ui.ModelKind.TOOLS,
+        )
+    }
+
+    /** ⭐ A search is one list, best match first: the music cards named ACE, each its own hit, no SDXL model. */
+    @Test
+    fun aSearchIsOneList() {
+        shoot("models-search-ace") { Searching() }
+    }
+
+    @androidx.compose.runtime.Composable
+    private fun Searching() = ModelsScreen(
+        rows = rows(), busy = false, error = null,
+        onInstall = {}, onCancel = {}, onDelete = {}, onSelect = {},
+        music = com.abrah.nightmare.ui.ToolRow("ACE-Step 1.5", 4_380_940_544L, installed = true, onDisk = 4_380_940_544L),
+        musicXl = com.abrah.nightmare.ui.ToolRow("ACE-Step 1.5 XL", 5_305_828_736L, installed = false),
+        musicYue = com.abrah.nightmare.ui.ToolRow("YuE2 3B", 4_340_729_408L, installed = false),
+        musicFlash = com.abrah.nightmare.ui.ToolRow("ACE-Music V1 Flash", 4_889_678_528L, installed = false),
+        initialQuery = "ace",
+    )
+
     @Test
     fun nothingInstalled() = shoot("models-empty") {
         ModelsScreen(
@@ -402,6 +430,18 @@ open class ModelsScreenshotTest {
     fun workflowsVideoSection() = shoot("workflows-video", LibraryTab.FLOWS) {
         com.abrah.nightmare.ui.WorkflowsScreen(
             recipes = com.abrah.nightmare.canvas.RECIPES.filter { it.section == com.abrah.nightmare.canvas.RECIPES.first { r -> r.id == com.abrah.nightmare.canvas.H3REF }.section },
+            saved = emptyList(),
+            error = null,
+            onOpenRecipe = {}, onOpenSaved = {}, onDeleteSaved = {},
+        )
+    }
+
+    /** ⭐ The Edit flows, Character from one picture last ([com.abrah.nightmare.SnapRef]). ⚠ Tall: it is the third card. */
+    @Test
+    @Config(qualifiers = "+h1500dp")
+    fun workflowsEditSection() = shoot("workflows-edit", LibraryTab.FLOWS) {
+        com.abrah.nightmare.ui.WorkflowsScreen(
+            recipes = com.abrah.nightmare.canvas.RECIPES.filter { it.section == com.abrah.nightmare.canvas.EDIT },
             saved = emptyList(),
             error = null,
             onOpenRecipe = {}, onOpenSaved = {}, onDeleteSaved = {},

@@ -43,7 +43,6 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -95,6 +94,9 @@ import com.abrah.nightmare.canvas.rememberViewerBands
 import com.abrah.nightmare.canvas.ViewerChromeToggle
 import com.abrah.nightmare.canvas.room
 import com.abrah.nightmare.canvas.viewerBand
+import com.abrah.nightmare.canvas.viewerBackdrop
+import com.abrah.nightmare.canvas.viewerSwipeDown
+import com.abrah.nightmare.canvas.viewerSwiped
 import com.abrah.nightmare.canvas.viewerPicture
 import com.abrah.nightmare.canvas.viewerZoom
 import androidx.compose.ui.unit.IntSize
@@ -320,10 +322,10 @@ fun ResultsScreen(
             // is ON and invisible is how someone concludes their pictures were
             // deleted.
             val filtered = filter.active
-            IconButton(onClick = { filtering = true }, modifier = Modifier.size(36.dp)) {
+            HintIconButton(onClick = { filtering = true }, hint = stringResource(R.string.results_cd_filter), modifier = Modifier.size(36.dp)) {
                 Icon(
                     FilterIcon,
-                    contentDescription = stringResource(R.string.results_cd_filter),
+                    contentDescription = null,
                     tint = if (filtered) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -338,13 +340,14 @@ fun ResultsScreen(
             // ⚠ It is the same `onClear` the dialog's own button calls, so the
             // two cannot come to mean different things.
             if (filtered) {
-                IconButton(
+                HintIconButton(
                     onClick = { filter = ResultFilter() },
+                    hint = stringResource(R.string.results_cd_clear_filter),
                     modifier = Modifier.size(36.dp),
                 ) {
                     Icon(
                         Icons.Filled.Close,
-                        contentDescription = stringResource(R.string.results_cd_clear_filter),
+                        contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                     )
                 }
@@ -509,50 +512,48 @@ fun ResultsScreen(
                 }
                 // ⭐ Star the selection — no confirm, a star is one tap to undo.
                 val allStarred = all.filter { it.id in selected }.let { sel -> sel.isNotEmpty() && sel.all { it.favourite } }
-                IconButton(onClick = onStarSelected, modifier = small) {
+                HintIconButton(onClick = onStarSelected, hint = stringResource(if (allStarred) R.string.results_cd_unstar_selected else R.string.results_cd_star_selected), modifier = small) {
                     Icon(
                         Icons.Filled.Star,
-                        contentDescription = stringResource(
-                            if (allStarred) R.string.results_cd_unstar_selected else R.string.results_cd_star_selected,
-                        ),
+                        contentDescription = null,
                         tint = if (allStarred) StarKept else StarIdle,
                     )
                 }
                 // ⭐ Review the selection picture by picture (GitHub #101). ⚠ Grid order, what the person sees.
-                IconButton(onClick = { onReviewSelected(items.map { it.id }.filter { it in selected }) }, modifier = small) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = stringResource(R.string.results_cd_review_selected), tint = onSurface)
+                HintIconButton(onClick = { onReviewSelected(items.map { it.id }.filter { it in selected }) }, hint = stringResource(R.string.results_cd_review_selected), modifier = small) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = onSurface)
                 }
                 // ⭐ GitHub #195: Upscale the selection, picture after picture. ⚠ Refuses by name while another upscale
                 // runs, through the SAME [upscaleRefusal] the single button asks (a clip is skipped inside the batch).
-                IconButton(onClick = {
+                HintIconButton(onClick = {
                     val no = upscaleRefusal(context, 0, 0, false, upscaling)
                     if (no != null) onToast(no)
                     else upscalingBatchPick = items.filter { it.id in selected }
-                }, modifier = small) {
+                }, hint = stringResource(R.string.results_cd_upscale_selected), modifier = small) {
                     Icon(
-                        UpscaleIcon, contentDescription = stringResource(R.string.results_cd_upscale_selected),
+                        UpscaleIcon, contentDescription = null,
                         tint = onSurface.copy(alpha = if (upscaling == null) 1f else 0.38f),
                     )
                 }
-                IconButton(onClick = { deletingSelection = true }, modifier = small) {
+                HintIconButton(onClick = { deletingSelection = true }, hint = stringResource(R.string.results_cd_delete_selected), modifier = small) {
                     Icon(
                         Icons.Filled.Delete,
-                        contentDescription = stringResource(R.string.results_cd_delete_selected),
+                        contentDescription = null,
                         tint = MaterialTheme.colorScheme.error,
                     )
                 }
-                IconButton(onClick = { confirmingDownload = true }, modifier = small) {
+                HintIconButton(onClick = { confirmingDownload = true }, hint = stringResource(R.string.results_cd_save_selected), modifier = small) {
                     Icon(
                         DownloadIcon,
-                        contentDescription = stringResource(R.string.results_cd_save_selected),
+                        contentDescription = null,
                         tint = onSurface,
                     )
                 }
-                IconButton(onClick = { sharing = selected.toList() }, modifier = small) {
-                    Icon(ShareIcon, contentDescription = stringResource(R.string.results_cd_share_selected), tint = onSurface)
+                HintIconButton(onClick = { sharing = selected.toList() }, hint = stringResource(R.string.results_cd_share_selected), modifier = small) {
+                    Icon(ShareIcon, contentDescription = null, tint = onSurface)
                 }
-                IconButton(onClick = onClearSelection, modifier = small) {
-                    Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.results_cd_stop_selecting), tint = onSurface)
+                HintIconButton(onClick = onClearSelection, hint = stringResource(R.string.results_cd_stop_selecting), modifier = small) {
+                    Icon(Icons.Filled.Close, contentDescription = null, tint = onSurface)
                 }
             } else {
                 // ⚠⚠⚠ **An EQUAL SHARE of the row each, not a fixed size.**
@@ -563,57 +564,55 @@ fun ResultsScreen(
                 // is 36dp there — the 24dp icon still fits — and wider on a
                 // wider phone, so the row can never outgrow the screen again.
                 val small = Modifier.weight(1f).height(40.dp)
-                IconButton(onClick = { deleting = shown }, modifier = small) {
+                HintIconButton(onClick = { deleting = shown }, hint = stringResource(R.string.cd_delete_result), modifier = small) {
                     Icon(
                         Icons.Filled.Delete,
-                        contentDescription = stringResource(R.string.cd_delete_result),
+                        contentDescription = null,
                         tint = MaterialTheme.colorScheme.error,
                     )
                 }
-                IconButton(onClick = { onToggleFavourite(shown) }, modifier = small) {
+                HintIconButton(onClick = { onToggleFavourite(shown) }, hint = stringResource(if (shown.favourite) R.string.results_cd_remove_favourite else R.string.results_cd_add_favourite), modifier = small) {
                     Icon(
                         Icons.Filled.Star,
-                        contentDescription = stringResource(
-                            if (shown.favourite) R.string.results_cd_remove_favourite else R.string.results_cd_add_favourite,
-                        ),
+                        contentDescription = null,
                         tint = if (shown.favourite) StarKept else StarIdle,
                     )
                 }
-                IconButton(onClick = { onSave(shown) }, modifier = small) {
-                    Icon(DownloadIcon, contentDescription = stringResource(R.string.results_cd_save_gallery), tint = onSurface)
+                HintIconButton(onClick = { onSave(shown) }, hint = stringResource(R.string.results_cd_save_gallery), modifier = small) {
+                    Icon(DownloadIcon, contentDescription = null, tint = onSurface)
                 }
-                IconButton(onClick = { sharing = listOf(shown.id) }, modifier = small) {
-                    Icon(ShareIcon, contentDescription = stringResource(R.string.err_share), tint = onSurface)
+                HintIconButton(onClick = { sharing = listOf(shown.id) }, hint = stringResource(R.string.err_share), modifier = small) {
+                    Icon(ShareIcon, contentDescription = null, tint = onSurface)
                 }
                 // ⭐ Send into a flow, after share. ⚠ Shown on a clip too and
                 // refusing by name, as Upscale does beside it.
-                IconButton(onClick = {
+                HintIconButton(onClick = {
                     if (shown.videoPath != null) onToast(onlyPictureToFlow)
                     else onSendTo(shown)
-                }, modifier = small) {
-                    Icon(SendToIcon, contentDescription = stringResource(R.string.picture_cd_send_to_flow), tint = onSurface)
+                }, hint = stringResource(R.string.picture_cd_send_to_flow), modifier = small) {
+                    Icon(SendToIcon, contentDescription = null, tint = onSurface)
                 }
                 // ⚠ Always SHOWN, refusing by name (the user's call, 2026-09-17):
                 // a button that vanishes on a clip teaches nothing.
-                IconButton(onClick = {
+                HintIconButton(onClick = {
                     val no = upscaleRefusal(context, shown.width, shown.height, shown.videoPath != null, upscaling)
                     if (no != null) onToast(no) else upscalingPick = shown
-                }, modifier = small) {
+                }, hint = stringResource(R.string.results_cd_upscale_picture), modifier = small) {
                     Icon(
-                        UpscaleIcon, contentDescription = stringResource(R.string.results_cd_upscale_picture),
+                        UpscaleIcon, contentDescription = null,
                         tint = onSurface.copy(alpha = if (upscaling == null) 1f else 0.38f),
                     )
                 }
                 // ⭐ Edit face, after Upscale, refusing a clip by name as Upscale does.
                 onEditFace?.let {
-                    IconButton(onClick = {
+                    HintIconButton(onClick = {
                         if (shown.videoPath != null) onToast(faceNotClip) else if (onEditFaceAsk?.invoke(shown) != true) editingFace = shown
-                    }, modifier = small) {
-                        Icon(Icons.Filled.Face, contentDescription = stringResource(R.string.face_edit_open), tint = onSurface)
+                    }, hint = stringResource(R.string.face_edit_open), modifier = small) {
+                        Icon(Icons.Filled.Face, contentDescription = null, tint = onSurface)
                     }
                 }
-                IconButton(onClick = { info = shown }, modifier = small) {
-                    Icon(Icons.Filled.Info, contentDescription = stringResource(R.string.picture_cd_info_picture), tint = onSurface)
+                HintIconButton(onClick = { info = shown }, hint = stringResource(R.string.picture_cd_info_picture), modifier = small) {
+                    Icon(Icons.Filled.Info, contentDescription = null, tint = onSurface)
                 }
                 // ⭐⭐⭐ **A normal icon in the row** — the user's call,
                 // 2026-09-22: *"make the open result icon same size and space it
@@ -625,10 +624,10 @@ fun ResultsScreen(
                 // than the seven icons before it — for no difference in what it
                 // does. ⚠ Still the flow ICON and never the words (the user,
                 // 2026-09-17, twice).
-                IconButton(onClick = { onOpenFlow(shown) }, modifier = small) {
+                HintIconButton(onClick = { onOpenFlow(shown) }, hint = stringResource(R.string.open_flow), modifier = small) {
                     Icon(
                         ShareFlowIcon,
-                        contentDescription = stringResource(R.string.open_flow),
+                        contentDescription = null,
                         tint = onSurface,
                     )
                 }
@@ -926,6 +925,21 @@ fun ResultViewer(
         offset = androidx.compose.ui.geometry.Offset.Zero
     }
     val current = items.getOrNull(pager.currentPage) ?: items.first()
+    // ⭐ Swipe down closes, from above the picture ([com.abrah.nightmare.canvas.viewerSwipeDown]), as on the canvas.
+    val swipe = com.abrah.nightmare.canvas.rememberViewerSwipe()
+    val viewerDensity = androidx.compose.ui.platform.LocalDensity.current
+    val roomTopPx = with(viewerDensity) { roomTop.toPx() }
+    val roomBottomPx = with(viewerDensity) { roomBottom.toPx() }
+    val swipeZone = com.abrah.nightmare.canvas.viewerSwipeZone(
+        bands,
+        if (current.width <= 0 || current.height <= 0) 0f else com.abrah.nightmare.canvas.viewerFrame(
+            current.width, current.height, box, with(viewerDensity) { com.abrah.nightmare.canvas.VIEWER_SIDE.toPx() },
+            roomTopPx, roomBottomPx, 1f, androidx.compose.ui.geometry.Offset.Zero,
+        ).top,
+    )
+    val pictureCentre = androidx.compose.runtime.rememberUpdatedState(
+        androidx.compose.ui.geometry.Offset(box.width / 2f, roomTopPx + (box.height - roomTopPx - roomBottomPx) / 2f),
+    )
     // ⭐ A JUMP, not `animateScrollToPage`: the tester asked for no animation (Saved #7314), and a jump cannot be
     // cancelled half way by the next quick tap (the Results grid's lesson, 2026-10-10).
     val edgeTap: (Int) -> Unit = { side ->
@@ -936,7 +950,8 @@ fun ResultViewer(
     Box(
         Modifier
             .fillMaxSize()
-            .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.96f))
+            .viewerBackdrop(swipe, 0.96f)
+            .viewerSwipeDown(swipe, { scaleState.value <= 1.01f }, { swipeZone.value }, onDismiss)
             // ⚠⚠ The tap-to-close lives on the PICTURE now, not on this Box:
             // a `clickable` here would swallow the pinch before it reached the
             // image. Tapping the letterboxed margin still closes, because the
@@ -956,7 +971,7 @@ fun ResultViewer(
         // (`CanvasScreen.FullscreenImage`).
         androidx.compose.foundation.pager.HorizontalPager(
             state = pager,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().viewerSwiped(swipe),
             userScrollEnabled = scale <= 1.01f,
         ) { page ->
             val item = viewerItems.getOrNull(page) ?: return@HorizontalPager
@@ -983,7 +998,7 @@ fun ResultViewer(
                             offset = offsetState,
                             bounds = { box },
                             onDismiss = onDismiss,
-                            onEdgeTap = edgeTap,
+                            onEdgeTap = edgeTap, centre = { pictureCentre.value },
                         ),
                 ) {
                     com.abrah.nightmare.ui.ClipPlayer(
@@ -1022,7 +1037,7 @@ fun ResultViewer(
                             offset = offsetState,
                             bounds = { box },
                             onDismiss = onDismiss,
-                            onEdgeTap = edgeTap,
+                            onEdgeTap = edgeTap, centre = { pictureCentre.value },
                         )
                         // ⚠⚠ Clear of the actions above and the seed below,
                         // and CLIPPED to that band so a zoom cannot draw over
@@ -1064,10 +1079,7 @@ fun ResultViewer(
             if (current.videoPath != null) ClipSeekBar(clipHandle, Modifier.fillMaxWidth().padding(horizontal = 12.dp))
             // ⭐⭐ The SIZE first, in its own pill, then the seed in its own —
             // asked for 2026-09-22, and the same pair the canvas viewer draws.
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            com.abrah.nightmare.canvas.ViewerPills(above = if (items.size > 1) 8.dp else 36.dp) {
                 if (current.width > 0) {
                     com.abrah.nightmare.canvas.SizePill(
                         current.width, current.height,
@@ -1087,6 +1099,8 @@ fun ResultViewer(
                         current.batchLabel.let { if (it.isBlank()) "" else "   $it" },
                     style = NoteTextStyle,
                     color = androidx.compose.ui.graphics.Color.White,
+                    // ⚠ Beside the eye's corner, so a long batch label wraps before it.
+                    modifier = Modifier.padding(horizontal = com.abrah.nightmare.canvas.VIEWER_CORNER),
                 )
             }
         }
@@ -1123,10 +1137,10 @@ fun ResultViewer(
             // full screen, next to the buttons you actually came for, deleting
             // the picture AND its flow with no undo. Careless; reported from the
             // phone, 2026-09-10.
-            IconButton(onClick = { confirmingDelete = true }, modifier = viewerIcon) {
+            HintIconButton(onClick = { confirmingDelete = true }, hint = stringResource(R.string.cd_delete_result), modifier = viewerIcon) {
                 Icon(
                     Icons.Filled.Delete,
-                    contentDescription = stringResource(R.string.cd_delete_result),
+                    contentDescription = null,
                     tint = MaterialTheme.colorScheme.error,
                 )
             }
@@ -1141,14 +1155,10 @@ fun ResultViewer(
             // ⚠ N−1 of N again (`docs/ARCHITECTURE.md` §5.6), and the missed
             // place was the one the finger found.
             onToggleFavourite?.let { toggle ->
-                IconButton(onClick = { toggle(current) }, modifier = viewerIcon) {
+                HintIconButton(onClick = { toggle(current) }, hint = if (current.favourite) { stringResource(R.string.results_cd_remove_favourite) } else { stringResource(R.string.results_cd_add_favourite) }, modifier = viewerIcon) {
                     Icon(
                         Icons.Filled.Star,
-                        contentDescription = if (current.favourite) {
-                            stringResource(R.string.results_cd_remove_favourite)
-                        } else {
-                            stringResource(R.string.results_cd_add_favourite)
-                        },
+                        contentDescription = null,
                         tint = if (current.favourite) com.abrah.nightmare.ui.StarKept
                             else androidx.compose.ui.graphics.Color.White,
                     )
@@ -1160,20 +1170,20 @@ fun ResultViewer(
             // where someone wants that.
             // ⚠ The DOWNLOAD glyph: the floppy means "keep in Results"
             // everywhere since 2026-09-15 and this writes to the gallery.
-            IconButton(onClick = { onSave(current) }, modifier = viewerIcon) {
+            HintIconButton(onClick = { onSave(current) }, hint = stringResource(R.string.results_cd_save_gallery), modifier = viewerIcon) {
                 Icon(
                     com.abrah.nightmare.ui.DownloadIcon,
-                    contentDescription = stringResource(R.string.results_cd_save_gallery),
+                    contentDescription = null,
                     tint = androidx.compose.ui.graphics.Color.White,
                 )
             }
             // ⚠ The seed is drawn BELOW the picture now — see above. ⚠ Still no
             // `onLock`: locking writes onto the OPEN canvas, and a result in a
             // list is not necessarily from that graph.
-            IconButton(onClick = { onShare(current) }, modifier = viewerIcon) {
+            HintIconButton(onClick = { onShare(current) }, hint = stringResource(R.string.picture_cd_share_picture), modifier = viewerIcon) {
                 Icon(
                     ShareIcon,
-                    contentDescription = stringResource(R.string.picture_cd_share_picture),
+                    contentDescription = null,
                     tint = androidx.compose.ui.graphics.Color.White,
                 )
             }
@@ -1181,7 +1191,7 @@ fun ResultViewer(
             current.videoPath?.let { path ->
                 val saved = stringResource(R.string.clip_frame_saved)
                 val failed = stringResource(R.string.clip_frame_failed)
-                IconButton(onClick = {
+                HintIconButton(onClick = {
                     val at = clipHandle.positionMs
                     frameScope.launch {
                         val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -1189,17 +1199,17 @@ fun ResultViewer(
                         }
                         onToast(if (ok) saved else failed)
                     }
-                }, modifier = viewerIcon) {
-                    Icon(FrameIcon, contentDescription = stringResource(R.string.picture_cd_save_frame), tint = androidx.compose.ui.graphics.Color.White)
+                }, hint = stringResource(R.string.picture_cd_save_frame), modifier = viewerIcon) {
+                    Icon(FrameIcon, contentDescription = null, tint = androidx.compose.ui.graphics.Color.White)
                 }
             }
             // ⭐ Send into a flow, after share — [PictureActions]' order. ⚠ Not
             // on a clip: no flow takes a video as its input.
             onSendTo?.takeIf { current.videoPath == null }?.let { send ->
-                IconButton(onClick = { send(current) }, modifier = viewerIcon) {
+                HintIconButton(onClick = { send(current) }, hint = stringResource(R.string.picture_cd_send_to_flow), modifier = viewerIcon) {
                     Icon(
                         SendToIcon,
-                        contentDescription = stringResource(R.string.picture_cd_send_to_flow),
+                        contentDescription = null,
                         tint = androidx.compose.ui.graphics.Color.White,
                     )
                 }
@@ -1208,15 +1218,15 @@ fun ResultViewer(
             // (`docs/UI.md` §8.11): delete · star · download · share · send ·
             // upscale · info · Open.
             onUpscale?.let {
-                IconButton(onClick = {
+                HintIconButton(onClick = {
                     val no = upscaleRefusal(
                         context, current.width, current.height, current.videoPath != null, upscaling,
                     )
                     if (no != null) onToast(no) else upscalingPick = current
-                }, modifier = viewerIcon) {
+                }, hint = stringResource(R.string.results_cd_upscale_picture), modifier = viewerIcon) {
                     Icon(
                         UpscaleIcon,
-                        contentDescription = stringResource(R.string.results_cd_upscale_picture),
+                        contentDescription = null,
                         tint = androidx.compose.ui.graphics.Color.White
                             .copy(alpha = if (upscaling == null) 1f else 0.38f),
                     )
@@ -1225,14 +1235,14 @@ fun ResultViewer(
             // ⭐ Edit face, after Upscale, as in the Results row.
             onEditFace?.let {
                 val notClip = stringResource(R.string.face_edit_not_clip)
-                IconButton(onClick = { if (current.videoPath != null) onToast(notClip) else if (onEditFaceAsk?.invoke(current) != true) editingFace = current }, modifier = viewerIcon) {
-                    Icon(Icons.Filled.Face, contentDescription = stringResource(R.string.face_edit_open), tint = androidx.compose.ui.graphics.Color.White)
+                HintIconButton(onClick = { if (current.videoPath != null) onToast(notClip) else if (onEditFaceAsk?.invoke(current) != true) editingFace = current }, hint = stringResource(R.string.face_edit_open), modifier = viewerIcon) {
+                    Icon(Icons.Filled.Face, contentDescription = null, tint = androidx.compose.ui.graphics.Color.White)
                 }
             }
-            IconButton(onClick = { showInfo = !showInfo }, modifier = viewerIcon) {
+            HintIconButton(onClick = { showInfo = !showInfo }, hint = stringResource(R.string.picture_cd_info_picture), modifier = viewerIcon) {
                 Icon(
                     Icons.Filled.Info,
-                    contentDescription = stringResource(R.string.picture_cd_info_picture),
+                    contentDescription = null,
                     tint = androidx.compose.ui.graphics.Color.White,
                 )
             }
@@ -1251,10 +1261,10 @@ fun ResultViewer(
             // twice: the icon was clipped away and only the fill was left.
             // Exactly the overflow that made the ⓘ a dot on the inspector row
             // (`PictureActions`), which is why the whole row is 32dp now.
-            IconButton(onClick = { onOpenFlow(current) }, modifier = viewerIcon) {
+            HintIconButton(onClick = { onOpenFlow(current) }, hint = stringResource(R.string.open_flow), modifier = viewerIcon) {
                 Icon(
                     ShareFlowIcon,
-                    contentDescription = stringResource(R.string.open_flow),
+                    contentDescription = null,
                     tint = androidx.compose.ui.graphics.Color.White,
                 )
             }
@@ -1317,10 +1327,12 @@ internal fun resultGridHeight(width: androidx.compose.ui.unit.Dp): androidx.comp
 @Composable
 private fun ResultsSheetHandle(open: Boolean, onOpen: (Boolean) -> Unit) {
     var dragged by remember { mutableStateOf(0f) }
+    val fold = rememberIconHint(stringResource(if (open) R.string.results_cd_fold_preview else R.string.results_cd_open_preview))
     Box(
         Modifier
             .fillMaxWidth()
             .height(24.dp)
+            .iconHint(fold)
             .clickable { onOpen(!open) }
             .pointerInput(open) {
                 detectVerticalDragGestures(
@@ -1334,9 +1346,10 @@ private fun ResultsSheetHandle(open: Boolean, onOpen: (Boolean) -> Unit) {
             },
         contentAlignment = Alignment.Center,
     ) {
+        IconHintBubble(fold)
         Icon(
             if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-            contentDescription = stringResource(if (open) R.string.results_cd_fold_preview else R.string.results_cd_open_preview),
+            contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(20.dp),
         )

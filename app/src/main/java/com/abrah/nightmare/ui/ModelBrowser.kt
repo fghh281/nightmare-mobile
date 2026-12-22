@@ -39,7 +39,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -111,35 +110,62 @@ fun matchesSub(spec: ModelSpec, sub: SubKind): Boolean = when (sub) {
     SubKind.IMPORTED -> spec.isCustom
 }
 
-/**
- * ⭐ Every word of [query] must appear in the model's name, id, family or
- * capability words — or its starter prompt, which is what makes "anime" find
- * the anime checkpoints without a tag list nobody maintains.
- */
-fun matchesQuery(spec: ModelSpec, query: String): Boolean = matchesWords(
-    buildString {
-        append(spec.label).append(' ').append(spec.id).append(' ').append(spec.family.label)
-        if (spec.isInpaintModel()) append(" inpaint")
-        if (spec.family.edit) append(" edit")
-        if (spec.family.dit) append(" dit")
-        if (spec.isCustom) append(" imported")
-        if (spec.community) append(" community")
-        append(' ').append(ModelCatalog.styleWords(spec))
-        append(' ').append(spec.prompt)
-    },
-    query,
-)
+/** ⭐ What a checkpoint is, for the search: its family, what it does, whose it is. ⚠ Never its starter prompt ("ace" in "face"). */
+internal fun typeWords(spec: ModelSpec): String = buildString {
+    // ⭐ "SD 1.5" is typed sd15 too.
+    append(spec.id).append(' ').append(spec.family.label).append(' ').append(spec.family.label.replace(".", ""))
+    if (spec.isInpaintModel()) append(" inpaint inpainting")
+    if (spec.family.edit) append(" edit editing")
+    if (spec.family.dit) append(" dit")
+    if (spec.isCustom) append(" imported")
+    if (spec.community) append(" community")
+    append(' ').append(ModelCatalog.lookWords(spec))
+}
+
+fun matchesQuery(spec: ModelSpec, query: String): Boolean = searchRank(spec.label, typeWords(spec), query) != null
+
+private val PARTS = Regex("""\p{L}+|\d+""")
+private val HUMPS = Regex("""\p{Lu}?\p{Ll}+|\p{Lu}+(?!\p{Ll})""")
+
+/** Letters and digits apart: "YuE2" is yue, 2. */
+private fun parts(s: String): List<String> = PARTS.findAll(s).map { it.value.lowercase() }.toList()
+
+/** …and the words inside a run-together name: "AbsoluteReality" has a reality. */
+private fun words(s: String): List<String> =
+    parts(s) + HUMPS.findAll(s).map { it.value.lowercase() }.filter { it.length > 2 }
 
 /**
- * ⭐ The search's one word rule: every word of [query] appears in [hay]. ⚠ Shared by the checkpoints
- * ([matchesQuery]) and the video, upscaler and tool cards the search also finds (#6288: a search on the
- * Models screen did not find the video models).
+ * ⭐⭐ The search's one rule, for every kind of card (the user, 2026-12-22: "If i type ace its not showing ace models at top
+ * but some sdxl models"): each word typed must START a word. 0 when [name] starts with what was typed, 1 when every word is
+ * in the name, 2 when the family or type words ([type]) are needed, null for no match.
  */
-fun matchesWords(hay: String, query: String): Boolean {
-    val words = query.lowercase().split(' ', ',').filter { it.isNotBlank() }
-    val h = hay.lowercase()
-    return words.all { it in h }
+internal fun searchRank(name: String, type: String, query: String): Int? {
+    val typed = parts(query)
+    // ⚠ Only signs typed: nothing to look for is everything when blank, nothing otherwise.
+    if (typed.isEmpty()) return if (query.isBlank()) 0 else null
+    val own = parts(name)
+    if (own.size >= typed.size && typed.indices.all { own[it].startsWith(typed[it]) }) return 0
+    val inName = words(name)
+    if (typed.all { t -> inName.any { it.startsWith(t) } }) return 1
+    val all = inName + words(type)
+    return if (typed.all { t -> all.any { it.startsWith(t) } }) 2 else null
 }
+
+fun matchesWords(hay: String, query: String): Boolean = searchRank(hay, "", query) != null
+
+/** ⭐ One card the search can find: what it is called, what it is, and how its own tab draws it. */
+internal class ModelHit(
+    val name: String,
+    val type: String,
+    val installed: Boolean,
+    val show: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
+)
+
+/** ⭐ The hits for [query], best first: by [searchRank], then installed, then the order given. */
+internal fun searchHits(cards: List<ModelHit>, query: String): List<ModelHit> =
+    cards.mapNotNull { c -> searchRank(c.name, c.type, query)?.let { it to c } }
+        .sortedWith(compareBy({ it.first }, { !it.second.installed }))
+        .map { it.second }
 
 /** ⭐ What the list shows, in its three sections. */
 data class ModelSections(
@@ -166,8 +192,10 @@ fun sectionsOf(
     }
     return ModelSections(
         // ⚠ The one in use first; otherwise the catalogue's curated order.
-        installed = shown.filter { it.installed }.sortedByDescending { it.selected },
-        available = shown.filter { !it.installed && !it.unsupported() },
+        // ⭐ An import that lost a part stays here, where its owner looks for it: down among the downloads it read as gone
+        // (Telegram #9489, 2026-12-21).
+        installed = shown.filter { it.installed || it.spec.isCustom }.sortedByDescending { it.selected },
+        available = shown.filter { !it.installed && !it.spec.isCustom && !it.unsupported() },
         unsupported = shown.filter { it.unsupported() },
     )
 }
@@ -232,7 +260,7 @@ internal fun routeOf(
 /** ⭐ The H3 video models, drawn on the MiniMax H3 page beside H3 Image, not on the Wan page ([pageLabel]). */
 internal fun isH3Video(spec: com.abrah.nightmare.ModelSpec): Boolean = spec.backendType == com.abrah.nightmare.ModelCatalog.H3
 
-private fun gb2(bytes: Long): String =
+internal fun gb2(bytes: Long): String =
     String.format(java.util.Locale.ROOT, "%.2f GB", bytes / (1024.0 * 1024 * 1024))
 
 // ---------------------------------------------------------------------------
@@ -303,7 +331,7 @@ internal fun SearchBox(
         // ⭐ ✕ clears the search in one tap, only while there is text (the user, 2026-10-22). ⚠ Here, so the Models
         // browser and the LoRA browser both get it: they share this one box.
         trailingIcon = if (query.isEmpty()) null else {
-            { IconButton(onClick = { onQuery("") }) { Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.search_clear)) } }
+            { HintIconButton(onClick = { onQuery("") }, hint = stringResource(R.string.search_clear)) { Icon(Icons.Filled.Close, contentDescription = null) } }
         },
         // ⚠ Only with [onSubmit]: the Models browser's keyboard stays as it was.
         keyboardOptions = if (onSubmit == null) androidx.compose.foundation.text.KeyboardOptions.Default
@@ -341,7 +369,13 @@ internal fun Badge(text: String, color: Color? = null) {
  * button: wrapped to its text it read as cramped on the phone (1.6.082).
  */
 @Composable
-internal fun FamilyMenu(counts: List<Pair<Family, Int>>, onPick: (Family) -> Unit) {
+internal fun FamilyMenu(
+    counts: List<Pair<Family, Int>>,
+    /** ⭐ How many music models there are; 0 draws no Music row. ⚠ Music is no [Family]: nothing launches it as one. */
+    music: Int = 0,
+    onMusic: () -> Unit = {},
+    onPick: (Family) -> Unit,
+) {
     var open by remember { mutableStateOf(false) }
     var widthPx by remember { mutableStateOf(0) }
     Box(Modifier.fillMaxWidth()) {
@@ -392,6 +426,24 @@ internal fun FamilyMenu(counts: List<Pair<Family, Int>>, onPick: (Family) -> Uni
                         onClick = { open = false; onPick(f) },
                     )
                 }
+            }
+            if (music > 0) {
+                androidx.compose.material3.HorizontalDivider()
+                DropdownMenuItem(
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(10.dp).clip(CircleShape).background(MaterialTheme.colorScheme.tertiary))
+                            Spacer(Modifier.width(10.dp))
+                            Text(kindLabel(ModelKind.MUSIC), modifier = Modifier.weight(1f))
+                            Text(
+                                music.toString(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    },
+                    onClick = { open = false; onMusic() },
+                )
             }
         }
     }
@@ -458,6 +510,8 @@ internal fun ModelCardV2(
     onToggleSpeed: (ModelSpec) -> Unit = {},
     /** ⭐ Run on (Auto / NPU / GPU / CPU), from ⋮ ([RunOnDialog]). */
     onRunOn: (ModelSpec) -> Unit = {},
+    /** ⭐ Why it is recommended ([WhyRow]); null everywhere but in the Recommended section. */
+    why: String? = null,
 ) {
     val spec = row.spec
     val dim = row.unsupported()
@@ -470,7 +524,7 @@ internal fun ModelCardV2(
         ),
         border = if (row.selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)) else null,
     ) {
-        Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp)) {
+        Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = if (why == null) 12.dp else 4.dp)) {
             Row(verticalAlignment = Alignment.Top) {
                 Column(Modifier.weight(1f).padding(end = 8.dp)) {
                     Text(
@@ -525,8 +579,63 @@ internal fun ModelCardV2(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            why?.let { WhyRow(it) }
         }
     }
+}
+
+/** ⭐ "Why is this recommended?" at the foot of a card in the Recommended section: closed until tapped. */
+@Composable
+private fun WhyRow(text: String) {
+    var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(end = 8.dp)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable(role = androidx.compose.ui.semantics.Role.Button) { open = !open },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                stringResource(R.string.rec_why),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.studio.accentText,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                if (open) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (open) Text(
+            text, Modifier.padding(bottom = 8.dp),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** ⭐ What [WhyRow] says: what it is best at, then this chip's own build, its time where we measured one, and the download. */
+@Composable
+internal fun whyText(pick: com.abrah.nightmare.Recommended.Pick, row: ModelRow, caps: com.abrah.nightmare.DeviceProbe.Caps): String {
+    val size = gb2(row.fetchBytes.takeIf { it > 0 } ?: row.build?.bytes ?: 0L).replace(' ', '\u00A0') // never "9.36" on one line and "GB" on the next
+    val time = com.abrah.nightmare.Recommended.timeOf(pick.spec, caps)
+    return stringResource(pick.role.what) + " " + when {
+        time == null -> stringResource(R.string.rec_chip, size)
+        time.clip -> stringResource(R.string.rec_chip_clip, time.seconds, time.size, size)
+        else -> stringResource(R.string.rec_chip_time, time.seconds, time.size, size)
+    }
+}
+
+/**
+ * ⭐ The Recommended section's rows: each pick still to be downloaded. ⚠ An installed one stays in Installed only, one on
+ * its way in Downloading, so with everything installed there is no section.
+ */
+internal fun recommendedRows(
+    picks: List<com.abrah.nightmare.Recommended.Pick>,
+    rows: List<ModelRow>,
+): List<Pair<com.abrah.nightmare.Recommended.Pick, ModelRow>> = picks.mapNotNull { p ->
+    rows.firstOrNull { it.spec.id == p.spec.id && !it.installed && it.progress == null && it.build != null }?.let { p to it }
 }
 
 @Composable
@@ -546,7 +655,8 @@ private fun StatusLine(row: ModelRow, modifier: Modifier) {
     }
     val size = when {
         row.installed -> gb2(row.onDisk)
-        row.partial -> gb2(row.fetchBytes)
+        // ⚠ An import Repair cannot help has no size to download.
+        row.partial && (!spec.isCustom || row.repairable) -> gb2(row.fetchBytes)
         row.build != null -> gb2(row.build.bytes)
         else -> null
     }
@@ -615,6 +725,9 @@ private fun ModelAction(
             Spacer(Modifier.width(4.dp))
             Text(stringResource(R.string.use))
         }
+        row.spec.isCustom && row.repairable -> StudioOutlinedButton(onClick = { onInstall(row.spec) }, enabled = !busy) {
+            Text(stringResource(R.string.repair))
+        }
         row.spec.isCustom -> {}
         row.build == null -> {}
         row.queued -> QueuedButton { onInstall(row.spec) }
@@ -649,7 +762,7 @@ private fun ModelMenu(
     // ⚠ Never Local Dream's files — it keeps them, and deletes them itself. Shown greyed with why, as on the model
     // in use: with no ⋮ at all, one of them read as an import that cannot be deleted (GitHub #56).
     val canDelete = (row.installed || row.spec.isCustom || row.partial) && row.progress == null
-    val canRepair = row.partial && row.build != null && row.progress == null
+    val canRepair = row.partial && (row.build != null || row.repairable) && row.progress == null
     // ⭐ Our own imports only: a name lives in the model's `config.json`, and Local Dream's are its files.
     // ⚠ Not `spec.home != null`: only Local Dream's models carry one, so that test hid Rename on every import (Saved #7783).
     val canRename = row.spec.isCustom && row.installed && row.progress == null && !row.fromLocalDream
@@ -669,8 +782,8 @@ private fun ModelMenu(
     }
     var open by remember { mutableStateOf(false) }
     Box {
-        IconButton(onClick = { open = true }, modifier = Modifier.size(40.dp)) {
-            Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.mb_more))
+        HintIconButton(onClick = { open = true }, hint = stringResource(R.string.mb_more), modifier = Modifier.size(40.dp)) {
+            Icon(Icons.Filled.MoreVert, contentDescription = null)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             if (canRename) {
@@ -760,13 +873,15 @@ internal fun AddonCard(
     /** ⭐ [ModelRow.queued] / [ModelRow.queueable], for a model row drawn on this card (Wan). */
     queued: Boolean = false,
     queueable: Boolean = false,
+    /** ⭐ [ModelCardV2]'s, for a video model in the Recommended section. */
+    why: String? = null,
 ) {
     Card(
         Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
-        Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp)) {
+        Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = if (why == null) 12.dp else 4.dp)) {
             Row(verticalAlignment = Alignment.Top) {
                 Column(Modifier.weight(1f).padding(end = 8.dp)) {
                     Text(
@@ -790,8 +905,8 @@ internal fun AddonCard(
                 if ((installed || partial) && progress == null) {
                     var open by remember { mutableStateOf(false) }
                     Box {
-                        IconButton(onClick = { open = true }, modifier = Modifier.size(40.dp)) {
-                            Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.mb_more))
+                        HintIconButton(onClick = { open = true }, hint = stringResource(R.string.mb_more), modifier = Modifier.size(40.dp)) {
+                            Icon(Icons.Filled.MoreVert, contentDescription = null)
                         }
                         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                             DropdownMenuItem(
@@ -848,6 +963,7 @@ internal fun AddonCard(
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            why?.let { WhyRow(it) }
         }
     }
 }
@@ -858,15 +974,19 @@ private fun addonSize(bytes: Long): String =
 
 /** ⭐ A family page's header: back, the family's name, its count, its note. */
 @Composable
-internal fun FamilyHeader(family: Family, count: Int, note: String, onBack: () -> Unit) {
+internal fun FamilyHeader(family: Family, count: Int, note: String, onBack: () -> Unit) = PageHeader(
+    pageLabel(family),
+    stringResource(if (family.isModern()) R.string.mb_group_dit else R.string.mb_group_classic) +
+        " · " + stringResource(R.string.mb_models_count, count),
+    familyColor(family), note, onBack,
+)
+
+/** ⭐ The header of any page the Family menu opens: a family's, and Music's. */
+@Composable
+internal fun PageHeader(title: String, subtitle: String, color: Color, note: String, onBack: () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
-        BackRow(
-            pageLabel(family),
-            stringResource(if (family.isModern()) R.string.mb_group_dit else R.string.mb_group_classic) +
-                " · " + stringResource(R.string.mb_models_count, count),
-            onBack,
-        ) {
-            Box(Modifier.padding(end = 8.dp).size(12.dp).clip(CircleShape).background(familyColor(family)))
+        BackRow(title, subtitle, onBack) {
+            Box(Modifier.padding(end = 8.dp).size(12.dp).clip(CircleShape).background(color))
         }
         Surface(
             shape = RoundedCornerShape(20.dp),

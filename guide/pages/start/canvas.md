@@ -29,7 +29,8 @@ controls around it.
 
 All three edit the same flow, and Run is at the bottom of each. The view's page and the Run
 bar (seed, memory, Run, the run log and errors) each sit on their own card. The first time you open the app
-it asks which one to start on; change it in **Settings → Appearance → Views**.
+it asks which one to start on; change it in **Settings → Appearance → Views**. A new install then
+asks which model to start with, the fastest or the highest quality, where your phone runs both.
 
 <figure markdown>
   ![The Default view](../img/screen-nodes.png){ .screen }
@@ -102,6 +103,9 @@ The two padlocks at the bottom right lock the **zoom** (magnifier) and the **pan
 (four-way arrow) separately, so a pinch or a stray drag cannot move the view while you work.
 The number beside them is the zoom level; you can zoom out to 0.15x to see a big flow whole.
 
+!!! tip "What does this icon do?"
+    Press and hold any icon and it tells you. A normal tap just presses it.
+
 !!! tip "A wire that would make a loop is refused"
     While you drag a wire, it turns red if connecting it would be refused (for example a wire
     that would make the flow run in a circle). The reason stays in the bar at the bottom.
@@ -145,7 +149,7 @@ progress as a percentage, then the latest lines. The other steps are still a swi
 is done the picture takes the frame's place, and the full log is in the panel above Run. In the
 Advanced view the **run log** above the button shows, as it runs:
 
-- the node running now and its progress as a percentage;
+- the node running now and its progress as a percentage, or "decoding" while a finished DiT picture is turned into pixels;
 - one line for each model as it starts: its name, what runs it (NPU, NPU INT8, GPU or CPU), the size or length,
   the steps and the seed;
 - each finished node and how long it took;

@@ -5,8 +5,17 @@ Open **Models**. Along the top are chips by what a model does: **All**, **Genera
 (try `anime`, `inpaint`, `flux`) and a **Family** menu that opens one family's own page, with
 its typical size and anything to know before downloading.
 
+A search in **All** is one list, the best match first: a model whose name starts with what you typed, then one with it in
+the name, then its family or kind (`anime`, `video`, `music`, `upscale`). Installed ones come first in each. It finds music
+models, upscalers and tools too.
+
 The list has three parts: **Installed** (the model in use first), **Available**, and, folded
 away at the bottom, **Not for this phone**: models your chip or RAM cannot run.
+
+**All** has two more. **Recommended**, after Installed, is the best model of each kind for your
+phone's chip that you do not have yet: best quality, quick edits, anime, the smallest, SDXL and
+video, where the chip runs them. Tap **Why is this recommended?** on a card for what it is best at
+and its download size. **Music** lists the music models, which the **Family** menu opens too.
 
 ## Reading a card
 
@@ -45,8 +54,9 @@ node and pick under **Checkpoint**.
 phone), **NPU**, **GPU** or **CPU**. A choice your phone cannot do is greyed out with the reason (no OpenCL
 driver, a model family not tested on the GPU yet, weights that are not a GGUF, an NPU that hangs on these
 models). The choice is kept per model, across app updates, and the run log says which one ran. On the
-8s Gen 4 and 8s Gen 3, whose NPU runs these models without its 16-bit matrix unit, Auto renders FLUX.2 Klein on the
-GPU, imported and Mr.J's Klein models included, when enough memory is free as it starts.
+8s Gen 4 and 8s Gen 3, Auto runs FLUX.2 Klein 4B on the NPU in its 8-bit mode, imported and Mr.J's 4B models
+included, or on the GPU if that mode fails its check on your phone. Klein 9B renders on the GPU when enough memory is
+free as it starts.
 
 ## Delete
 

@@ -23,7 +23,7 @@ import org.robolectric.annotation.Config
 @Config(qualifiers = "w411dp-h891dp-xxhdpi")
 class ModelMenuTest {
 
-    @get:Rule
+    @get:Rule(order = com.abrah.nightmare.FastIdle.OUTER)
     val fastIdle = com.abrah.nightmare.FastIdle()
 
     @get:Rule
@@ -93,5 +93,27 @@ class ModelMenuTest {
         val moss = ModelCatalog.builtIn.first { it.family == com.abrah.nightmare.Family.MOSS }
         openImport(moss.copy(id = "moody", isCustom = true, files = emptyList(), ownLora = null))
         rule.onNodeWithText(app.getString(R.string.mb_moss_speed)).assertExists()
+    }
+
+    /** ⭐ Telegram #9489: an import that lost a part says which, and one button brings it back. */
+    @Test
+    fun anImportThatLostAPartOffersItsRepair() {
+        val import = spec.copy(id = "my_krea", label = "my_krea", isCustom = true, files = emptyList(), builds = emptyList())
+        var asked: String? = null
+        fun row(repairable: Boolean) = ModelRow(
+            spec = import, installed = false, selected = false, partial = true, repairable = repairable,
+            missing = listOf("tokenizer.json"), fetchBytes = if (repairable) 7_032_403L else 0L,
+        )
+        val repairable = androidx.compose.runtime.mutableStateOf(true)
+        rule.setContent {
+            NightmareTheme { ModelCardV2(row(repairable.value), busy = false, onInstall = { asked = it.id }, onCancel = {}, onDelete = {}, onUse = {}) }
+        }
+        rule.onNodeWithText(app.getString(R.string.incomplete_missing, "tokenizer.json")).assertExists()
+        rule.onNodeWithText(app.getString(R.string.repair)).performClick()
+        rule.runOnIdle { org.junit.Assert.assertEquals("my_krea", asked) }
+        // ⚠ Its own weights gone: there is nothing of ours to download, so no button promises it.
+        repairable.value = false
+        rule.waitForIdle()
+        rule.onNodeWithText(app.getString(R.string.repair)).assertDoesNotExist()
     }
 }

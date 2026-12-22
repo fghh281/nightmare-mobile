@@ -11,11 +11,6 @@ touch. No server, no account, no cloud.
 **[User guide](https://abrahampaulj.github.io/nightmare-mobile/)** ·
 **[Report a problem](https://github.com/AbrahamPaulJ/nightmare-mobile/issues)**
 
-> **Testers wanted on Google Play.** Nightmare Mobile is in a closed test on Google Play. To join:
-> 1. Join the Google Group [nightmare-testers](https://groups.google.com/g/nightmare-testers) (only its members can join the test).
-> 2. Open the [opt-in page](https://play.google.com/apps/testing/com.abrah.nightmare.play) and press **Become a tester**.
-> 3. [Install it from Google Play](https://play.google.com/store/apps/details?id=com.abrah.nightmare.play).
-
 <p align="center">
   <a href="https://abrahampaulj.github.io/nightmare-mobile/demo/"><img src="media/demo-race.jpg" alt="21 text to image models racing on one Galaxy S25 Ultra, from Anything V5 in 3 seconds to Qwen Image 2.1 in 4 minutes 48; links to the 65 second demo video"></a>
 </p>
@@ -38,7 +33,7 @@ touch. No server, no account, no cloud.
   from CivitAI and Hugging Face, inside the app, or install [Mr.J's](https://huggingface.co/Mr-J-369) ([Fancy AI](https://github.com/Mr-J-369/Fancy-Ai)) phone builds from their own tab.
 - **The desktop toolbox**: inpaint and outpaint, tap to select (Segment Anything), ControlNet, IP-Adapter,
   LoRAs, hires fix, Fix faces and hands (ADetailer), editing by instruction (FLUX.2 Klein, Qwen Image,
-  Fibo 2.0, MiniMax H3 Image), background removal (RMBG 3.0), upscalers, seed, setting and prompt sweeps as grids, and A1111 `parameters` in every saved PNG.
+  Fibo 2.0, MiniMax H3 Image), background removal (RMBG 3.0), one or two characters from a picture each (SnapRef on Anima, no LoRA), upscalers, seed, setting and prompt batches as grids, and A1111 `parameters` in every saved PNG.
   A picture described as a prompt, and a short idea written up as a full one, by Qwen3-VL 4B on the phone.
 - **Offline and private**: nothing is uploaded, and an optional content filter (Settings, Results) holds back
   nudity on the phone. A local API (off by default) also speaks AUTOMATIC1111's
@@ -59,7 +54,7 @@ is public in [`backend-patches/`](backend-patches/):
 - **Most of the models, brought to the phone here**: Qwen Image 2.1, Krea 2, Anima, MOSS-Image, Iris, Ideogram 4,
   FLUX.3 Klein, Fibo 2.0 Edit and Dev, FLUX.1 dev and Fill, and MiniMax H3 Image, and all of the video: Wan 2.2 5B and 14B, motion transfer (Wan 2.2
   Fun Control) and MiniMax H3 with sound. Where the engine lacked a model or ran it wrong on the NPU, we ported or
-  fixed it: 85 patches to stable-diffusion.cpp and ggml's Hexagon backend.
+  fixed it: more than 180 patches to stable-diffusion.cpp and ggml's Hexagon backend.
 - **A 14B video model on a 12 GB phone**: Wan 2.2 14B's two experts stream from storage instead of sitting in RAM.
 - **Faster NPU kernels, measured**: tensor concat about 23 times faster, a cheaper softmax and earlier prefetch
   in flash attention (a 5 s Wan clip renders 8.6 % faster from that alone), threaded copies.

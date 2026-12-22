@@ -1,5 +1,9 @@
 package com.abrah.nightmare.canvas
 
+import com.abrah.nightmare.ui.HintIconButton
+import com.abrah.nightmare.ui.IconHintBubble
+import com.abrah.nightmare.ui.iconHint
+import com.abrah.nightmare.ui.rememberIconHint
 import com.abrah.nightmare.ui.studio
 import com.abrah.nightmare.ui.StudioTextButton
 import com.abrah.nightmare.ui.StudioButton
@@ -50,7 +54,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -159,6 +162,8 @@ internal data class EditorTile(
      * the tile is drawn dimmed and its tab shows this sentence instead of [panel].
      */
     val unavailable: String? = null,
+    /** ⭐ What a tap does instead of opening the popup, which then has no tab for it: choosing the first picture. */
+    val onTap: (() -> Unit)? = null,
     val panel: @Composable () -> Unit,
 )
 
@@ -207,6 +212,8 @@ internal fun InpaintEditors(
     ip: EditorTile? = null,
     /** ⭐ An inpaint node's Draw tab, after Mask ([drawTile]). */
     draw: EditorTile? = null,
+    /** ⭐ Anima's two characters, in place of the one Reference tile ([characterTiles]). */
+    pair: List<EditorTile>? = null,
 ) {
     // ⚠⚠ Keyed on the NODE: the inspector can now switch node under this
     // composable ([NodeStrip]), and an unkeyed `remember` would leave the
@@ -331,14 +338,16 @@ internal fun InpaintEditors(
         // ⚠⚠ Not on SD 1.5 Swap: there the `reference` picture is IP-Adapter's,
         // and its tile crops it (the same `ref_*` region) — two tiles showing
         // one picture read as two inputs (reported 2026-10-01).
-        if (refPhoto != null && ip == null) add(EditorTile(stringResource(R.string.inspector_reference), refFramed, panel = refPanel))
+        if (pair != null) addAll(pair)
+        else if (refPhoto != null && ip == null) add(EditorTile(stringResource(R.string.inspector_reference), refFramed, panel = refPanel))
         control?.let { add(it) }
         ip?.let { add(it) }
     }
     if (tiles.isEmpty()) return
-    val labels = tiles.map { it.label }
+    val tabs = tiles.filter { it.onTap == null }
+    val labels = tabs.map { it.label }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        tiles.forEachIndexed { i, tile ->
+        tiles.forEach { tile ->
             Column(
                 // ⚠ Dimmed, never removed (`docs/UI.md` §8.18): still tappable — it opens on the reason.
                 Modifier.weight(1f).then(if (tile.unavailable != null) Modifier.alpha(0.38f) else Modifier),
@@ -363,13 +372,15 @@ internal fun InpaintEditors(
                         .aspectRatio(outAspect)
                         .clip(RoundedCornerShape(10.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .clickable { open = i }
+                        .clickable { tile.onTap?.invoke() ?: run { open = tabs.indexOf(tile) } }
                 val thumb = tile.thumb
                 if (thumb == null && tile.empty) {
-                    Box(thumbModifier, contentAlignment = Alignment.Center) {
+                    val choose = rememberIconHint(stringResource(R.string.inspector_cd_choose_tile, tile.label))
+                    Box(Modifier.iconHint(choose).then(thumbModifier), contentAlignment = Alignment.Center) {
+                        IconHintBubble(choose)
                         Icon(
                             Icons.Filled.Add,
-                            contentDescription = stringResource(R.string.inspector_cd_choose_tile, tile.label),
+                            contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(36.dp),
                         )
@@ -390,9 +401,10 @@ internal fun InpaintEditors(
     }
     // ⚠ Clamped: the tile list shrinks the moment a wire is pulled, and an
     // index kept across that would open a tab that is no longer there.
-    val tab = (open ?: return).coerceIn(0, tiles.lastIndex)
+    if (tabs.isEmpty()) return
+    val tab = (open ?: return).coerceIn(0, tabs.lastIndex)
     val body: @Composable () -> Unit = {
-        val t = tiles[tab]
+        val t = tabs[tab]
         InpaintPopupBody(tab, labels, onTab = { open = it }, t.unavailable?.let { why -> { UnavailableNotice(why) } } ?: t.panel)
     }
     if (inlineTab != null) {
@@ -406,6 +418,35 @@ internal fun InpaintEditors(
     val dialogH = rememberDialogHeight()
     com.abrah.nightmare.ui.PullDownSheet(onDismiss = { open = null }) {
         Box(Modifier.fillMaxWidth().height(dialogH * 0.92f)) { body() }
+    }
+}
+
+/**
+ * ⭐ Two characters on Anima, first left and second right, each what the one Reference tile is: the part the model reads, and a tap
+ * opens the editor on its own tab. ⚠ A slot with no picture yet has nothing to crop, so its tap picks one.
+ */
+@Composable
+internal fun characterTiles(
+    node: com.abrah.nightmare.Node,
+    slots: List<ReferenceSlot>,
+    onPicked: (sourceNode: String, uri: String) -> Unit,
+    panel: @Composable (slot: ReferenceSlot) -> Unit,
+): List<EditorTile> {
+    // ⚠ Saveable: the picker is another activity, and a recreation while it is open dropped the chosen photo.
+    var picking by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    val pick = rememberImagePick { uri -> picking?.let { onPicked(it, uri) }; picking = null }
+    val name = stringResource(R.string.inspector_reference)
+    return slots.mapIndexed { i, s ->
+        val rect = portCropRectOf(node, s.port)
+        val framed = rememberOffMain(node.id, "tile ${s.port}", s.picture, rect, keep = true) {
+            val src = s.picture ?: return@rememberOffMain null
+            CropNode.render(src.asAndroidBitmap(), rect.x, rect.y, rect.w, rect.h, 0, 0, CropNode.PAD_BLACK).first.asImageBitmap()
+        }
+        EditorTile(
+            "$name ${i + 1}", framed.takeIf { s.picture != null }, empty = s.picture == null,
+            onTap = if (s.picture != null) null else ({ if (s.pickable) { picking = s.sourceNode; pick() } }),
+            panel = { panel(s) },
+        )
     }
 }
 
@@ -567,11 +608,10 @@ internal fun BorderBatchToggle(armed: String?, onClick: () -> Unit) {
 
 @Composable
 internal fun BatchToggle(armed: String?, onClick: () -> Unit) {
-    IconButton(onClick = onClick, modifier = Modifier.size(32.dp)) {
+    HintIconButton(onClick = onClick, hint = if (armed == null) stringResource(R.string.inspector_sweep_this) else stringResource(R.string.inspector_sweeping, armed), modifier = Modifier.size(32.dp)) {
         Icon(
             com.abrah.nightmare.ui.BatchIcon,
-            contentDescription = if (armed == null) stringResource(R.string.inspector_sweep_this)
-            else stringResource(R.string.inspector_sweeping, armed),
+            contentDescription = null,
             tint = if (armed != null) MaterialTheme.colorScheme.primary
             else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(18.dp),
@@ -598,8 +638,8 @@ internal fun PromptToolbar(
 ) {
     @Composable
     fun B(icon: androidx.compose.ui.graphics.vector.ImageVector, what: Int, enabled: Boolean = true, onClick: () -> Unit) =
-        IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(32.dp)) {
-            Icon(icon, contentDescription = stringResource(what), modifier = Modifier.size(20.dp))
+        HintIconButton(onClick = onClick, hint = stringResource(what), enabled = enabled, modifier = Modifier.size(32.dp)) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
         }
     Row(verticalAlignment = Alignment.CenterVertically) {
         B(androidx.compose.material.icons.Icons.Filled.KeyboardArrowUp, R.string.tag_heavier, onClick = onHeavier)
@@ -703,10 +743,10 @@ internal fun DescribeToggle(
         shape = CircleShape,
         modifier = Modifier.padding(end = 8.dp).offset(y = (-8).dp),
     ) {
-        IconButton(onClick = { open = true }, modifier = Modifier.size(32.dp)) {
+        HintIconButton(onClick = { open = true }, hint = stringResource(R.string.describe_action), modifier = Modifier.size(32.dp)) {
             Icon(
                 com.abrah.nightmare.ui.DescribeIcon,
-                contentDescription = stringResource(R.string.describe_action),
+                contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp),
             )
@@ -875,10 +915,10 @@ internal fun TranslateToggle(undo: Boolean, onClick: () -> Unit, modifier: Modif
         shape = CircleShape,
         modifier = modifier.padding(end = 8.dp).offset(y = (-8).dp),
     ) {
-        IconButton(onClick = onClick, modifier = Modifier.size(32.dp)) {
+        HintIconButton(onClick = onClick, hint = stringResource(if (undo) R.string.translate_undo else R.string.translate_action), modifier = Modifier.size(32.dp)) {
             Icon(
                 if (undo) com.abrah.nightmare.ui.UndoIcon else com.abrah.nightmare.ui.TranslateIcon,
-                contentDescription = stringResource(if (undo) R.string.translate_undo else R.string.translate_action),
+                contentDescription = null,
                 tint = if (undo) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp),
             )
@@ -920,15 +960,16 @@ internal fun EnhanceToggle(prompt: String, onEnhance: (seed: Int, done: (String?
         shape = CircleShape,
         modifier = Modifier.padding(end = 8.dp).offset(y = (-8).dp),
     ) {
-        IconButton(
+        HintIconButton(
             onClick = {
                 if (undoing != null) { onWrite(undoing.first); undo = null } else start()
             },
+            hint = stringResource(if (undoing != null) R.string.enhance_undo else R.string.enhance_action),
             modifier = Modifier.size(32.dp),
         ) {
             Icon(
                 if (undoing != null) com.abrah.nightmare.ui.UndoIcon else com.abrah.nightmare.ui.SparkleIcon,
-                contentDescription = stringResource(if (undoing != null) R.string.enhance_undo else R.string.enhance_action),
+                contentDescription = null,
                 tint = if (undoing != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp),
             )

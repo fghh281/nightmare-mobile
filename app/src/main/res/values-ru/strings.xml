@@ -36,7 +36,7 @@
     <string name="batch_runs">запусков: %1$d</string>
     <string name="batch_one_run">1 запуск</string>
     <string name="batch_kept">каждый запуск сохраняется в Результатах вместе со схемой, которая его создала</string>
-    <string name="batch_nothing_to_sweep">на этом холсте пока нечего перебирать: добавьте сэмплер или узел с числовым параметром</string>
+    <string name="batch_nothing_to_sweep">на этом холсте пока нечего запускать серией: добавьте сэмплер или узел с числовым параметром</string>
     <string name="batch_run_n">Запустить %1$d</string>
     <string name="batch_progress">серия %1$d из %2$d</string>
     <string name="batch_stop">Остановить после текущего</string>
@@ -74,6 +74,7 @@
     <string name="run_starting">запуск…</string>
     <string name="run_forming_cd">Изображение формируется</string>
     <string name="run_preparing">подготовка</string>
+    <string name="run_decoding">декодирование</string>
     <string name="cancel_run">Отмена</string>
     <string name="stop_run_title">Остановить запуск?</string>
     <string name="stop_run_body">Он идёт уже %1$s. Готовые узлы сохраняют результаты, и новый запуск продолжит с них.</string>
@@ -116,7 +117,7 @@
     <string name="mask_tap_working">Ищем объект…</string>
     <string name="mask_tap_hint">Коснитесь объекта, чтобы выбрать его. Повторное касание увеличивает область, ещё одно снимает выбор.</string>
     <string name="tools">Инструменты</string>
-    <string name="tools_note">Небольшие помощники, работающие на процессоре телефона. Подключите к схеме, чтобы использовать.</string>
+    <string name="tools_note">Небольшие помощники и дополнения. Схема сама предложит нужное, когда оно понадобится.</string>
     <string name="segmenter_about">Коснитесь объекта в маске Inpaint, чтобы выбрать его. Включите «Enable tap to select» в редакторе маски.</string>
     <string name="download_source">Источник загрузки</string>
     <string name="download_source_note">Откуда скачиваются файлы моделей. Измените, если Hugging Face работает медленно или недоступен: настройка действует для всех моделей, апскейлеров, сегментатора и видеомоделей.</string>
@@ -649,12 +650,12 @@
     <string name="inspector_not_installed">%1$s · не установлена</string>
     <string name="inspector_cd_choose_tile">выбрать изображение для %1$s</string>
     <string name="inspector_cd_edit_tile">изменить %1$s</string>
-    <string name="inspector_sweep_title">Перебор: %1$s</string>
+    <string name="inspector_sweep_title">Серия: %1$s</string>
     <string name="inspector_pick_up_to">выберите до %1$d</string>
     <string name="inspector_from">"от  %1$s"</string>
     <string name="inspector_to">"до  %1$s"</string>
     <string name="inspector_step">"шаг  %1$s"</string>
-    <string name="inspector_not_sweeping">перебор выключен: регулятор сохраняет значение</string>
+    <string name="inspector_not_sweeping">серия выключена: регулятор сохраняет значение</string>
     <string name="inspector_sweep_runs">%1$d запусков · %2$s</string>
     <string name="inspector_release">Отключить</string>
     <string name="inspector_arm">Включить</string>
@@ -785,9 +786,9 @@
     <string name="save_count_gallery">Сохранено в галерею: %1$s</string>
     <string name="save_nothing">нечего сохранять</string>
     <string name="mask_objects_not_found">на изображении не найдено: %1$s: закрасьте область для перерисовки</string>
-    <string name="batch_nothing_to_sweep_values">нечего перебирать: проверьте значения</string>
+    <string name="batch_nothing_to_sweep_values">для серии нет значений: проверьте их</string>
     <string name="batch_nothing_to_collect">нечего собирать: граф не создаёт финального изображения</string>
-    <string name="batch_two_endings">два выхода (%1$s): для перебора нужен один</string>
+    <string name="batch_two_endings">два выхода (%1$s): для серии нужен один</string>
     <string name="models_named_not_installed">%1$s не установлена</string>
     <string name="models_named_incomplete">%1$s установлена не полностью: отсутствует %2$s</string>
     <string name="hint_fixed_family_shape">это семейство рендерит фиксированный размер %1$s и обрезает до выбранной формы: перезагрузка не нужна, но более широкое изображение не становится больше</string>
@@ -799,6 +800,7 @@
     <string name="hint_sampler">сэмплер; дистиллированной модели обычно нужен опубликованный её автором</string>
     <string name="hint_prompt_cond">что рисовать: сэмплер читает это через провод cond</string>
     <string name="hint_what_draw">что рисовать</string>
+    <string name="prompt_prefix_title">Префикс</string>
     <string name="prompt_prefix_label">Постоянный промпт для %1$s</string>
     <string name="prompt_prefix_hint">Добавляется перед вашим промптом каждый раз, когда рисует эта модель. Хранится на этом телефоне, для каждой модели свой.</string>
     <string name="hint_negative">чего не должно быть на изображении</string>
@@ -830,7 +832,7 @@
     <string name="hint_loras">адаптеры поверх этого чекпойнта</string>
     <string name="hint_controlnet">canny находит края фото; depth и openpose принимают готовую карту глубины или скелет позы</string>
     <string name="hint_ip_adapter">plus копирует объект и стиль референса; face следует за лицом</string>
-    <string name="hint_autosave">сохранять каждый запуск в результатах</string>
+    <string name="hint_autosave">Сохраняет каждый запуск в результатах. Одна запись на картинку: последний вариант и его оригинал.</string>
     <string name="hint_auto_upscale">увеличить результат перед сохранением: изображение выше остаётся версией до увеличения</string>
     <string name="hint_upscale_scale">во сколько раз увеличить: если изображение превысит 4096 пкс, используется наибольший допустимый размер</string>
     <string name="hint_video_prompt">что анимировать</string>
@@ -858,6 +860,8 @@
     <string name="flow_flux_edit_about">FLUX.2 Klein, FLUX.3 Klein, Qwen Image 2.1, Fibo 2.0 Edit или MiniMax H3 Image на 8 Gen 3 или новее (альфа на 8 Gen 3). Фотография и промпт: всё изображение перерисовывается по нему, а не слегка изменяется. Подключите второе изображение к порту reference и назовите их image 1 и image 2 в промпте.</string>
     <string name="flow_remove_bg_name">Удалить фон</string>
     <string name="flow_remove_bg_about">Фотография с прозрачным фоном, сохраняется как PNG. Волосы и мягкие края остаются мягкими. RMBG 3.0 от Bria, на 8 Gen 3 или новее.</string>
+    <string name="flow_snapref_name">Персонаж по одной картинке</string>
+    <string name="flow_snapref_about">Персонаж с вашей картинки в новой сцене, с помощью Anima и SnapRef. Волосы и лицо сохраняются; одежда может измениться, поэтому опишите её в промпте.</string>
     <string name="flow_t2v_name">Текст в видео</string>
     <string name="flow_t2v_about">Описание в ролик. По умолчанию Wan 2.2 Turbo (минуты, намного лучше); переключите узел видео на Neodragon для 2 с примерно за 30 с.</string>
     <string name="flow_i2v_name">Изображение в видео</string>
@@ -909,7 +913,7 @@
     <string name="knob_allow_padding">Разрешить заполнение</string>
     <string name="knob_auto_upscale">Автоувеличение</string>
     <string name="knob_match_colours">Сохранять цвета</string>
-    <string name="knob_auto_colour">Автоцвет</string>
+    <string name="knob_auto_colour">Коррекция цвета</string>
     <string name="knob_adjust_colours">Настроить цвета</string>
     <string name="knob_brightness">Яркость</string>
     <string name="knob_contrast">Контраст</string>
@@ -917,7 +921,7 @@
     <string name="knob_warmth">Теплота</string>
     <string name="hint_match_colours">Сохраняет цвета входной картинки: изображение в изображение, инпейнт и исправление лиц или рук возвращаются в её цветах, без цветного шва. Ничего не делает, если картинки на входе нет и ничего не исправляется.</string>
     <string name="hint_auto_colour">Исправляет тусклую или с оттенком картинку: тёмное делает тёмным, светлое светлым и убирает цветовой оттенок. Тёплая сцена остаётся тёплой.</string>
-    <string name="hint_adjust_colours">Показывает четыре ползунка (яркость, контраст, насыщенность, теплота), чтобы подстроить картинку вручную после автоцвета. «Применить сейчас» покажет изменение на последней картинке без новой генерации.</string>
+    <string name="hint_adjust_colours">Яркость, контраст, насыщенность и теплота, после коррекции цвета. Действует на картинку на экране и на каждую новую.</string>
     <string name="hint_warmth">Ниже 0 холоднее (синее), выше 0 теплее (оранжевее).</string>
     <string name="knob_enlarge">Увеличить ×2</string>
     <string name="knob_fix_seed">Сид исправления</string>
@@ -948,16 +952,17 @@
     <string name="hint_fix_faces">После рендера: найти каждое лицо и перерисовать его крупно с этим промптом и моделью, затем вписать обратно (ADetailer). Нужен детектор лиц и рук из Модели, Инструменты. Плюс один рендер на лицо.</string>
     <string name="hint_fix_hands">После рендера: найти каждую руку и перерисовать её крупно, как «Исправить лица». Плюс один рендер на руку.</string>
     <string name="more_options">Дополнительно</string>
-    <string name="post_every_run">После каждого запуска</string>
     <string name="post_upscale_title">Увеличение</string>
-    <string name="post_upscale_desc">Увеличивает картинку перед сохранением. Картинка выше остаётся как была.</string>
-    <string name="post_upscale_now">Увеличить</string>
+    <string name="post_upscale_desc">Увеличивает картинку на экране и каждую новую после запуска.</string>
     <string name="post_colour_title">Коррекция цвета</string>
-    <string name="post_colour_desc">Исправляет тусклую или с оттенком картинку: тёмное темнее, светлое светлее, без цветового оттенка. Тёплая сцена остаётся тёплой.</string>
-    <string name="post_colour_now">Исправить</string>
+    <string name="post_colour_desc">Исправляет тусклую или с оттенком картинку: тёмное темнее, светлое светлее, без цветового оттенка. Тёплая сцена остаётся тёплой. Действует на картинку на экране и на каждую новую.</string>
     <string name="post_adjust_title">Настройка цвета</string>
-    <string name="post_adjust_desc">Яркость, контраст, насыщенность и теплота, после коррекции цвета.</string>
+    <string name="post_adjust_desc">Яркость, контраст, насыщенность и теплота, после коррекции цвета. Действует на картинку на экране и на каждую новую.</string>
     <string name="post_adjust_now">Применить</string>
+    <string name="post_failed">Не изменено: %1$s</string>
+    <string name="post_no_memory">не хватило памяти телефона</string>
+    <string name="cd_look_back">Предыдущий вариант</string>
+    <string name="cd_look_forward">Следующий вариант</string>
     <string name="post_processing">Постобработка</string>
     <string name="more_options_on">Включено: %1$s</string>
     <string name="hint_detail_denoise">Насколько перерисовывать каждое лицо или руку. 0,4 сохраняет позу и исправляет детали; больше меняет сильнее.</string>
@@ -979,10 +984,10 @@
         <item quantity="other">Пакет: %1$d зерна</item>
     </plurals>
     <string name="log_labeled_status">%1$s · %2$s</string>
-    <string name="log_cd_release_seed_sweep">отключить перебор зёрен</string>
-    <string name="log_batching_knob">Пакет: %1$d знач. %2$s</string>
+    <string name="log_cd_release_seed_sweep">отключить серию сидов</string>
+    <string name="log_batching_knob">Серия: %1$d знач. %2$s</string>
     <string name="log_batching_knob_values">Пакет: %1$d знач. %2$s: %3$s</string>
-    <string name="log_cd_release_knob_batch">отключить пакет %1$s</string>
+    <string name="log_cd_release_knob_batch">отключить серию %1$s</string>
     <string name="log_total_runs">= %1$d запусков</string>
     <!-- Окна холста, настройки маски и прогресс. -->
     <string name="canvas_delete_node_title">Удалить «%1$s»?</string>
@@ -1007,7 +1012,7 @@
     <string name="canvas_switch">Переключить</string>
     <string name="inspector_drop_original_title">Убрать оригинал?</string>
     <string name="inspector_drop_original_body">Увеличенное изображение ниже останется и станет единственным на этом узле. Оригинал нигде не сохраняется, если вы его не оставили; запуск вернёт его.</string>
-    <string name="inspector_batching_values">Пакетная обработка %1$d значений: %2$s</string>
+    <string name="inspector_batching_values">Серия из %1$d значений: %2$s</string>
     <string name="cd_picture_being_masked">изображение, для которого создаётся маска</string>
     <string name="cd_choose_mask_slider">выбрать параметр для ползунка</string>
     <string name="mask_pixels">%1$d пикс.</string>
@@ -1192,6 +1197,10 @@
     <string name="shell_menu">Меню</string>
     <string name="views_info_cd">Что такое три вида</string>
     <string name="current_model">Текущая модель</string>
+    <string name="cd_zoom_lock">Закрепить масштаб</string>
+    <string name="cd_zoom_unlock">Открепить масштаб</string>
+    <string name="cd_pan_lock">Закрепить холст</string>
+    <string name="cd_pan_unlock">Открепить холст</string>
     <string name="views_next_cd">Следующий вид</string>
     <string name="views_choose_cd">Выбрать вид</string>
     <string name="views_info_title">Три вида одной схемы</string>
@@ -1332,6 +1341,7 @@
     <string name="hint_motion_mode">Как видео задаёт движение: Поза считывает всё тело, руки и лицо (DWPose), Как есть берёт уже готовое видео позы или глубины</string>
     <string name="wan_motion_pose">Поза</string>
     <string name="wan_motion_as_is">Как есть</string>
+    <string name="cd_info_about">Подробнее: %1$s</string>
     <string name="inspector_cd_choice_info">Что делает каждый вариант: %1$s</string>
     <string name="motion_info_title">Какой режим выбрать</string>
     <string name="motion_info_pose">Для обычного видео с человеком: танец, ходьба, жесты. Тело, руки и лицо считываются с каждого кадра, и ваша картинка их повторяет.</string>
@@ -1459,8 +1469,8 @@
     <string name="inspector_sweep_prompts_note">Один промпт на строку, до %1$d. Каждая картинка берёт следующий; остальное на узле не меняется.</string>
     <string name="inspector_sweep_prompts">%1$d запусков, по одному на каждый промпт</string>
     <string name="output_auto_upscale_on">этот выход уже увеличивает каждый результат. Снимите автоувеличение, чтобы выбрать</string>
-    <string name="inspector_sweep_this">перебирать этот параметр</string>
-    <string name="inspector_sweeping">перебор: %1$s</string>
+    <string name="inspector_sweep_this">серия по этому параметру</string>
+    <string name="inspector_sweeping">серия: %1$s</string>
     <string name="agent_clear_chat_title">Удалить этот чат?</string>
     <string name="agent_clear_chat_body">Переписка и прикреплённые к ней изображения будут удалены. Настройка останется.</string>
     <string name="agent_profile_delete_title">Удалить настройку %1$s?</string>
@@ -1490,8 +1500,11 @@
     <string name="accent_teal">Бирюзовый</string>
     <string name="accent_orange">Оранжевый</string>
     <string name="accent_pink">Розовый</string>
-    <string name="compare_handle_cd">Сравнить с исходной картинкой: потяните влево, чтобы её показать</string>
+    <string name="compare_handle_cd">Сравнение: потяните влево, чтобы увидеть картинку до изменений</string>
     <string name="compare_handle_state">Исходная картинка показана на %1$d%%</string>
+    <string name="compare_with">Сравнить с</string>
+    <string name="compare_with_previous">Предыдущий шаг</string>
+    <string name="compare_with_original">Оригинал</string>
     <string name="sampling_fold">Сэмплер, зерно и CFG</string>
     <string name="sampling_seed_value">зерно %1$s</string>
     <string name="sampling_cfg_value">CFG %1$s</string>
@@ -1529,6 +1542,14 @@
     <string name="models_delete_interp_body">Освободится %1$d МБ. Повторная загрузка займёт %2$d МБ. Видеоузел с включённым плавным движением снова попросит её.</string>
     <string name="whole_body_about">Считывает тело, руки и лицо человека с каждого кадра для режима Поза в Переносе движения (DWPose, Apache 2.0).</string>
     <string name="models_delete_whole_body_body">Освободится %1$d МБ. Повторная загрузка займёт %2$d МБ. Перенос движения в режиме Поза снова попросит её.</string>
+    <string name="snapref_about">Позволяет Anima нарисовать персонажа по одной картинке, без LoRA (SnapRef v3 от 0ppxnhximxr, лицензия CircleStone Non-Commercial: не для коммерческого использования).</string>
+    <string name="models_delete_snapref_body">Освободится %1$d МБ. Повторная загрузка займёт %2$d МБ. Anima запросит его снова, когда вы дадите ей картинку персонажа.</string>
+    <string name="snapref_needs_chip">Референс персонажа в Anima требует 8 Elite или новее. Уберите картинку-референс, чтобы создать изображение без неё</string>
+    <string name="snapref_characters">Персонажи</string>
+    <string name="snapref_one">Один</string>
+    <string name="snapref_two">Два</string>
+    <string name="snapref_one_hint">Два: вторая картинка, по одному персонажу на каждой.</string>
+    <string name="snapref_two_hint">По одному персонажу на картинке. Напишите в промпте, кто в кадре (1girl, 1boy или 2girls) и где стоит, без \"solo\". Одежда может перемешаться, поэтому опишите её.</string>
     <string name="wan_follow_picture">Клип принимает форму вашей картинки; эти ползунки задают число пикселей (832x480 для быстрой пробы, 1280x720 для чётких лиц).</string>
     <!-- MiniMax H3 (npu/H3Node.kt), video with sound -->
     <string name="video_model_h3">MiniMax H3 (со звуком)</string>
@@ -1558,9 +1579,9 @@
     <string name="dit_v69_npu">NPU для Anima и MOSS (ядра HexAnima)</string>
     <string name="dit_v69_npu_hint">На этом чипе Anima и MOSS-Image работают на NPU через ядра HexAnima: при первом запуске загружается 40 МБ, затем для каждой модели один раз создаются преобразованные веса (около 2,5 ГБ для Anima; 12 ГБ для MOSS-Image, исходные файлы сохраняются). Изображения тоже декодируются на NPU. Если генерация не удалась, приложение выключит этот параметр, и следующий запуск пойдёт на GPU или CPU. Другие модели DiT используют GPU или CPU.</string>
     <string name="dit_gpu">GPU для моделей DiT</string>
-    <string name="dit_gpu_hint">FLUX.2 Klein 4B рисует на графическом чипе (Adreno) вместо NPU. Телефоны старше 8 Gen 2 используют его для Klein 4B независимо от переключателя: там он заменяет CPU, которому требовалось до 20 минут на картинку. Скачиваются второй движок (23 МБ) и модель Q4_0. Медленнее рабочего NPU; экран во время работы отвечает.</string>
-    <string name="dit_taesd">Быстрый декодер на GPU</string>
-    <string name="dit_taesd_hint">Превращает готовую картинку в пиксели маленьким декодером примерно за 15 секунд при 1024x1024, почти как полный. Выключено: полный декодер модели, который там работает минуты.</string>
+    <string name="dit_gpu_hint">FLUX.2 Klein 4B рисует на графическом чипе (Adreno) вместо NPU. Телефоны старше 8 Gen 2 используют его для Klein 4B независимо от переключателя: там он заменяет CPU, которому требовалось до 20 минут на картинку. Скачиваются второй движок (23 МБ) и модель Q4_0. Медленнее рабочего NPU; экран во время работы отвечает. На 8s Gen 3 и 8s Gen 4 FLUX.2 Klein 4B работает на NPU, если не выбрать GPU в меню модели «Где запускать».</string>
+    <string name="dit_taesd">Быстрый декодер</string>
+    <string name="dit_taesd_hint">Превращает готовую картинку в пиксели маленьким декодером примерно за 15 секунд при 1024x1024, почти как полный. Для моделей на GPU, а на 8s Gen 3 и 8s Gen 4 также для Z-Image и Anima. Выключено: полный декодер модели, который там работает минуты.</string>
     <string name="speed_title">Скорость</string>
     <string name="speed_note">Быстрее, ценой небольшой потери деталей.</string>
     <string name="dit_spectrum">Предсказывать часть шагов (Anima, MOSS-Image, от 8 шагов)</string>
@@ -1667,6 +1688,7 @@
     <string name="notification_free_memory">Освободить память</string>
     <string name="notification_exit">Выйти</string>
     <!-- Music (ACE-Step 1.5) -->
+    <string name="hint_prompt_wan_t2v">Опишите также фон и свет или нажмите ✨.</string>
     <string name="hint_prompt_music">стиль песни: жанр, инструменты, голос, настроение и темп. Текст песни пишется в узле «Музыка»</string>
     <string name="hint_negative_music">в «Музыке» не используется</string>
     <string name="knob_lyrics">Слова</string>
@@ -1747,4 +1769,21 @@
     <string name="fold_collapsed">Свёрнуто</string>
     <string name="music_flash_about">ACE-Music V1 Flash (TimeDomain, лицензия ACE Music v1 Flash Community License) для музыки: более новая модель, которая сама планирует песню (темп, тональность и структуру) и поёт на многих языках. Она работает на NPU; нужен 8 Elite или новее. Загружая её, вы принимаете её лицензию и правила допустимого использования. Выбирается в поле «Модель» узла «Музыка».</string>
     <string name="music_flash_credit">Сделано с [ACE Music](%1$s). Используя её, вы принимаете её [лицензию и правила допустимого использования](%2$s).</string>
+    <string name="mb_section_recommended">Рекомендуем</string>
+    <string name="rec_why">Почему мы это рекомендуем?</string>
+    <string name="rec_what_quality">Самые проработанные и детальные картинки, на которые способен этот телефон.</string>
+    <string name="rec_what_edit">Быстрые картинки, а ещё правит ваши фото: просто напишите, что изменить.</string>
+    <string name="rec_what_anime">Создана для аниме и иллюстраций.</string>
+    <string name="rec_what_fastest">Самая быстрая и самая маленькая: удобно пробовать идеи.</string>
+    <string name="rec_what_sdxl">Чёткие, детальные картинки SDXL без долгого ожидания.</string>
+    <string name="rec_what_video">Короткие видео по описанию или по картинке.</string>
+    <string name="rec_chip">Оптимизирована под чип этого телефона. Загрузка: %1$s.</string>
+    <string name="rec_chip_time">Оптимизирована под чип этого телефона: картинка %2$s примерно за %1$d с. Загрузка: %3$s.</string>
+    <string name="rec_chip_clip">Оптимизирована под чип этого телефона: 5-секундный клип %2$s примерно за %1$d с. Загрузка: %3$s.</string>
+    <string name="start_model_title">С какой модели начать?</string>
+    <string name="start_model_fastest">Самая быстрая</string>
+    <string name="start_model_quality">Лучшее качество</string>
+    <string name="start_model_size">Загрузка: %1$s</string>
+    <string name="start_model_picture">Картинки %1$s</string>
+    <string name="start_model_picture_time">%1$s примерно за %2$d с</string>
 </resources>

@@ -18,7 +18,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -46,9 +45,9 @@ import com.abrah.nightmare.R
  * which asks for a zip.
  */
 @Composable
-fun ImportButton(enabled: Boolean, onClick: () -> Unit) {
-    IconButton(onClick = onClick, enabled = enabled) {
-        Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.import_add_cd), tint = MaterialTheme.colorScheme.primary)
+fun ImportButton(enabled: Boolean, @androidx.annotation.StringRes hint: Int = R.string.import_add_cd, onClick: () -> Unit) {
+    HintIconButton(onClick = onClick, hint = stringResource(hint), enabled = enabled) {
+        Icon(Icons.Filled.Add, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
     }
 }
 

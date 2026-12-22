@@ -7,8 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -39,7 +38,6 @@ import com.abrah.nightmare.ui.NoteTextStyle
  * S25's (Android 17) did not, and a dev build has no R8. Keep new page sections out of that body, and run
  * `tools/verify_dex.sh` on a release APK (HANDOFF §3b).
  */
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun NodeResultPreview(
     node: com.abrah.nightmare.Node,
@@ -49,9 +47,10 @@ internal fun NodeResultPreview(
     beforeImage: ImageBitmap?,
     clip: List<ImageBitmap>?,
     hasClip: Boolean,
-    upscaledFocus: BringIntoViewRequester,
     runFrame: RunLogState?,
     runFrameAspect: Float,
+    /** ⭐ An Output that shows a picture: its frame keeps the slider's room from the start, or the first look shrank it. */
+    pictureOutput: Boolean,
     /** ⭐ [preview] is the picture forming ([isLiveFrame]): drawn inside the run frame. */
     previewLive: Boolean = false,
     faceNode: Boolean,
@@ -72,19 +71,69 @@ internal fun NodeResultPreview(
     onUpscale: (() -> Unit)?,
     upscaleDisabledReason: String?,
     onShowInfo: (() -> Unit)?,
-    compareSource: ImageBitmap? = null,
-    compareRect: CropRect? = null,
+    compareWith: CompareWith? = null,
+    looks: LooksNav? = null,
 ) {
+    // ⭐⭐⭐ **The icons, ABOVE the picture they act on** — the user's
+    // call, 2026-09-22, and the same order the Received half uses.
+    // ⚠ The SAME row the fullscreen viewer draws, in the same order,
+    // with the same confirm on the bin (`docs/UI.md` §8.3).
+    // ⭐ A Face edit node draws it UNDER its picture and without the bin (the user, 2026-10-21): the
+    // picture is the page there, and Run makes it again.
+    val actions: @Composable () -> Unit = { if (onSaveImage != null) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            PictureActions(
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                deleteTint = MaterialTheme.colorScheme.error,
+                isClip = hasClip,
+                // ⭐⭐ With a Received picture above, this drops the
+                // ENLARGEMENT and leaves that one as the node's output.
+                // With no pair, it empties the node as it always did.
+                onDelete = if (faceNode) null else if (beforeImage != null) onDropEnlargement else onClearOutput,
+                deleteTitle = if (beforeImage != null) stringResource(R.string.inspector_drop_upscaled_title) else null,
+                deleteBody = if (beforeImage != null) {
+                    stringResource(R.string.inspector_drop_upscaled_body)
+                } else null,
+                onKeep = onKeepImage,
+                onDownload = { onSaveImage() },
+                onShare = { onShareImage() },
+                onSendTo = { onSendImage() },
+                onStar = onStarImage,
+                kept = kept,
+                favourite = favourite,
+                keepDisabledReason = keepDisabledReason,
+                onDisabledAction = onDisabledAction,
+                starKeptTint = com.abrah.nightmare.ui.StarKept,
+                starIdleTint = com.abrah.nightmare.ui.StarIdle,
+                // ⚠⚠ Disabled while `auto upscale` is on — the user's
+                // call: the node is already enlarging every render, so
+                // a button offering to enlarge it again is offering
+                // nothing.
+                onUpscale = onUpscale,
+                upscaleDisabledReason = upscaleDisabledReason,
+                onInfo = onShowInfo,
+            )
+        }
+    } }
     // ⭐⭐ While a Default view run goes, the output page shows the run where its picture will
     // be — the frame at the render's shape, log inside, no popup ([RunFrame], 2026-10-10).
     // ⭐ With a frame of the picture forming, the frame shows IT under a slim progress line ([OutputSlot.FORMING]).
+    // ⭐ Enlarging: the icons and the arrows keep their places, dimmed, so pressing Upscale moves nothing (the user, 2026-12-22).
+    val enlarging = looks?.upscaling == true && preview != null
     if (runFrame != null && node.type == "core.output") {
+        if (enlarging) Resting(actions)
         RunFrame(
-            runFrame, runFrameAspect,
-            Modifier.fillMaxWidth().heightIn(max = pictureCap()),
+            runFrame,
+            // ⭐ Enlarging the picture that is there: it stays in the frame, at its own shape, over the run's line.
+            if (looks?.upscaling == true && preview != null) preview.width.toFloat() / preview.height.coerceAtLeast(1) else runFrameAspect,
+            Modifier.fillMaxWidth().heightIn(max = pictureCap()).then(if (pictureOutput) Modifier.padding(horizontal = SIDE_ROOM) else Modifier),
             fullLogOnTap = false,
-            forming = preview?.takeIf { outputSlot(true, previewLive) == OutputSlot.FORMING },
+            forming = preview?.takeIf { outputSlot(true, previewLive || looks?.upscaling == true) == OutputSlot.FORMING },
         )
+        if (enlarging) looks?.let { Resting { LooksRow(it) } }
     } else preview?.takeIf { cropSource == null && maskSource == null }?.let { still ->
         // ⭐ Only labelled when there is a "Received" picture above it to
         // read against — every other node with a preview still shows one
@@ -96,50 +145,6 @@ internal fun NodeResultPreview(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        // ⭐⭐⭐ **The icons, ABOVE the picture they act on** — the user's
-        // call, 2026-09-22, and the same order the Received half uses.
-        // ⚠ The SAME row the fullscreen viewer draws, in the same order,
-        // with the same confirm on the bin (`docs/UI.md` §8.3).
-        // ⭐ A Face edit node draws it UNDER its picture and without the bin (the user, 2026-10-21): the
-        // picture is the page there, and Run makes it again.
-        val actions: @Composable () -> Unit = { if (onSaveImage != null) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                PictureActions(
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    deleteTint = MaterialTheme.colorScheme.error,
-                    isClip = hasClip,
-                    // ⭐⭐ With a Received picture above, this drops the
-                    // ENLARGEMENT and leaves that one as the node's output.
-                    // With no pair, it empties the node as it always did.
-                    onDelete = if (faceNode) null else if (beforeImage != null) onDropEnlargement else onClearOutput,
-                    deleteTitle = if (beforeImage != null) stringResource(R.string.inspector_drop_upscaled_title) else null,
-                    deleteBody = if (beforeImage != null) {
-                        stringResource(R.string.inspector_drop_upscaled_body)
-                    } else null,
-                    onKeep = onKeepImage,
-                    onDownload = { onSaveImage() },
-                    onShare = { onShareImage() },
-                    onSendTo = { onSendImage() },
-                    onStar = onStarImage,
-                    kept = kept,
-                    favourite = favourite,
-                    keepDisabledReason = keepDisabledReason,
-                    onDisabledAction = onDisabledAction,
-                    starKeptTint = com.abrah.nightmare.ui.StarKept,
-                    starIdleTint = com.abrah.nightmare.ui.StarIdle,
-                    // ⚠⚠ Disabled while `auto upscale` is on — the user's
-                    // call: the node is already enlarging every render, so
-                    // a button offering to enlarge it again is offering
-                    // nothing.
-                    onUpscale = onUpscale,
-                    upscaleDisabledReason = upscaleDisabledReason,
-                    onInfo = onShowInfo,
-                )
-            }
-        } }
         if (!faceNode) actions()
         // ⭐⭐ A clip loops here exactly as it does on the node.
         //
@@ -166,25 +171,22 @@ internal fun NodeResultPreview(
         // 2026-09-23: a 1dp outline, 12dp corners, hugging the picture —
         // node view only). ⚠ Every other node keeps the plain picture.
         // ⭐ The output with an input picture behind it: before and after on one divider ([ComparePicture]).
-        if (node.type == "core.output" && clip == null && compareSource != null) {
+        // ⚠ …and any picture output: one with nothing to compare keeps the slider's room, so neither the first look nor a
+        // step past the original moves the picture.
+        if (pictureOutput && clip == null) {
             ComparePicture(
                 after = shown,
-                before = compareSource,
-                beforeRect = compareRect ?: CropRect(0f, 0f, 1f, 1f),
+                with = compareWith,
                 contentDescription = stringResource(R.string.inspector_cd_node_image),
-                box = if (beforeImage != null) {
-                    Modifier.height(pictureCap(pair = true)).bringIntoViewRequester(upscaledFocus)
-                } else Modifier.heightIn(max = pictureCap()),
+                box = Modifier.heightIn(max = pictureCap()),
                 onClick = onViewFullscreen,
+                frameOf = looks?.takeIf { it.count > 1 }?.original ?: shown,
             )
         } else if (node.type == "core.image" || node.type == "core.output") {
             FramedPicture(
                 bitmap = shown,
                 contentDescription = stringResource(R.string.inspector_cd_node_image),
-                box = if (beforeImage != null) {
-                    Modifier.height(pictureCap(pair = true))
-                        .bringIntoViewRequester(upscaledFocus)
-                } else Modifier.heightIn(max = pictureCap()),
+                box = Modifier.heightIn(max = pictureCap()),
                 onClick = onViewFullscreen,
             )
         } else Image(
@@ -208,6 +210,7 @@ internal fun NodeResultPreview(
                 .clickable { if (faceNode) onEditFace() else onViewFullscreen() },
         )
         if (faceNode) actions()
+        looks?.let { LooksRow(it) }
     }
     // ⭐ Animate portrait's page shows the driving clip PLAYING (the user, 2026-10-21: "similar to sampler of wan
     // fun", the input clip), above the seconds it reads.

@@ -15,7 +15,7 @@ There are five kinds of node. Every flow, ready-made or yours, is built from the
 | [Video with sound](#video-with-sound) (MiniMax H3) | Generate | prompt, image, reference | video, last frame |
 | [Output](#output) | Common | media | - |
 
-Every node's sheet ends with **Reset node** (all settings back to default, and any batch sweep on
+Every node's sheet ends with **Reset node** (all settings back to default, and any batch on
 it released) and **Delete node**.
 Double-tap a node's name in its sheet to rename it.
 
@@ -113,6 +113,7 @@ the node's settings. It opens and closes with a tap and remembers which; closed,
 | **Variation seed**, **Variation strength** | SD 1.5, SDXL and Anima (not the DiT models yet) | A second seed mixed into the starting noise, as in the WebUI: a picture you like, nudged. Strength 0 is the seed alone; 0.05 to 0.3 keeps the picture and changes details; 1 is the variation seed alone. Under **More options** |
 | **Match colours** | every Image node but Iris, Wan, MOSS and Ideogram | Image to image, inpaint and Fix faces / hands come back in the colours of the picture going in, so a redrawn patch has no tinted seam. Does nothing when nothing goes in and nothing is fixed |
 | **Schedule** | SD 1.5, SDXL, the DiT models but Wan and Iris | How the noise steps are spaced: Normal, Karras or Exponential (not with LCM); the DiT models also have SGM Uniform, Bong Tangent, Simple, Beta, Beta57, Linear Quadratic and Radiance Shift. Normal is each model's own; on a 4- or 8-step DiT model the other two need about 12 steps |
+| **Shift** | the DiT models but Wan and Iris | From 0 to 20. 0 is the model's own (Z-Image 3, NitroFusion 2 6). Higher spends more of the steps on the layout, lower on fine detail. A change reloads the model, a few seconds. Under **More options** |
 | **Layout** | MOSS-Image | Under **More options**: draw a box for each thing in the picture and say what it is (an object, a character, or text with its exact words). The prompt stays the picture's overall description. MOSS-Image was trained on this kind of prompt, so things land where you put them, and text is spelled as written. A layout written for ComfyUI's MOSS Layout Prompt node can be pasted into the prompt instead. Also on MOSS Inpaint: the boxes sit on your photo and each one is repainted, so a box alone is a mask. Ported from LinXce's ComfyUI node |
 | **Denoise** | with an image | How much of the photo is replaced. 0 keeps it, 1 replaces it. Image to image opens at 0.65, Image edit at 1.0 |
 | **Resolution** | SD 1.5 | The sizes this model supports. A new size reloads the model on the next Run |
@@ -212,16 +213,17 @@ It has no **Seconds** (the part of the video sets the length) and takes no LoRAs
 
 ## Output
 
-Where the result lands. It shows the picture or clip; tap it to see it full screen. Its finishing steps sit under **Post-processing** at the end of its settings, folded until you open it (closed, its header names the ones switched on). It remembers whether you left it open, apart from a sampler's **More options**. There are three cards, **Upscale**, **Colour correction** and **Adjust colours**, each with:
+Where the result lands. It shows the picture or clip; tap it to see it full screen. On a flow that starts from a picture (image to image, an edit, a style change) a **line** with a handle compares the two: drag it to see the picture you started from. It works full screen and zoomed in too. Its finishing steps sit under **Post-processing** at the end of its settings, folded until you open it (closed, its header names the ones switched on). It remembers whether you left it open, apart from a sampler's **More options**. There are three rows, **Upscale**, **Colour correction** and **Adjust colours**, each with a switch. Press the ⓘ beside a name to read what it does.
 
-- **After every Run**: a switch that applies the step to every new picture.
-- A button. **Correct** applies colour correction to the last picture right now. **Upscale** and **Adjust** open a window with that step's settings (the upscaler and scale, or the four sliders) and a button that applies it to the last picture. Nothing is rendered again and no seed is locked: the flow reruns on that picture's own seeds, so only the Output works.
-- Under the name, what Upscale and Adjust colours are set to (for example *Anime 4x · 4x*), so the settings in the window are never out of sight.
+- They work on the picture that is **there**, at once: nothing is drawn again and the seed stays as it is. The next Run uses the same settings.
+- Under **Upscale** and **Adjust colours** is what they are set to (for example *Anime 4x · 4x*). Tap it for the settings: the upscaler and scale, or the four sliders.
+- An upscale shows its progress, and **Cancel** in place of Run stops it and puts the picture back.
+- **‹ ›** under the picture step back and forward through the looks you tried on it. The first is always the untouched picture; on every other one the line compares it with that first picture, full screen too.
 
 | setting | what it does |
 |---|---|
-| **Autosave** | *On (default):* every Run is kept in Results with the flow that made it |
-| **Upscale** | Enlarge the result before keeping it. The node then shows what it received above what it made. Greyed out on an output wired a video: a clip cannot be upscaled |
+| **Autosave** | *On (default):* every picture is kept in Results with the flow that made it, one item per picture: it holds the look you leave it with. *Off:* the save icon keeps the picture as you see it |
+| **Upscale** | Enlarge the result before keeping it. Greyed out on an output wired a video: a clip cannot be upscaled |
 | **Colour correction** | Fixes a dull or tinted picture: darks darker, brights brighter, a colour cast removed, after any upscale. A warm scene stays warm |
 | **Adjust colours** | **Brightness**, **Contrast**, **Saturation** and **Warmth** sliders (each -1 to 1, 0 unchanged) in its window, after Colour correction |
 | **Upscaler** | In the Upscale window: which upscaler to use. Install them under Models → Upscalers |

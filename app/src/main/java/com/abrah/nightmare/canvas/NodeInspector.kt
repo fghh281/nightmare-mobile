@@ -1,5 +1,7 @@
 package com.abrah.nightmare.canvas
 
+import com.abrah.nightmare.ui.HintIconButton
+import com.abrah.nightmare.ui.HintFilledIconButton
 import com.abrah.nightmare.ui.studio
 import com.abrah.nightmare.ui.StudioTextButton
 import com.abrah.nightmare.ui.StudioButton
@@ -34,7 +36,6 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
@@ -50,10 +51,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -325,8 +324,8 @@ fun NodeInspector(
     loraEpoch: Int = 0,
     /** ⭐⭐ Enlarge the node's picture by editing the flow behind it. */
     onUpscale: ((String) -> Unit)? = null,
-    /** ⭐ Apply one post-processing step to the last picture now ([com.abrah.nightmare.HarnessViewModel.applyPostNow]). */
-    onApplyPostNow: ((String) -> Unit)? = null,
+    /** ⭐ The looks tried on an Output's picture ([com.abrah.nightmare.PostLooks]); null in a golden. */
+    postLooks: com.abrah.nightmare.PostLooks? = null,
     /** ⭐ GitHub #189: the two upscale buttons as split buttons in the Output's Upscale settings; null keeps plain chips. */
     upscaleButtons: com.abrah.nightmare.ui.UpscaleButtons? = null,
     /** ⭐⭐⭐ Drop the enlargement, keeping what the node received. */
@@ -543,7 +542,8 @@ fun NodeInspector(
             // ⭐ …and so is a prompt's hint: a prompt into MiniMax H3 is read in sections ([com.abrah.nightmare.npu.H3Prompt]).
             promptHint = R.string.hint_prompt_h3.takeIf {
                 state.workflow.graph.nodes.any { n -> n.type == com.abrah.nightmare.npu.H3Node.name && n.inputs.values.any { it.node == nodeId } }
-            } ?: R.string.hint_prompt_music.takeIf { feedsMusic(state.workflow.graph, nodeId) },
+            } ?: R.string.hint_prompt_music.takeIf { feedsMusic(state.workflow.graph, nodeId) }
+                ?: R.string.hint_prompt_wan_t2v.takeIf { feedsWanTextToVideo(state.workflow.graph, nodeId) },
             // ⭐ …and a prompt into Music says what it is for: it showed the picture hints (Saved #8751).
             negativeHint = R.string.hint_negative_music.takeIf { feedsMusic(state.workflow.graph, nodeId) },
             // ⭐ The one picture model this prompt feeds: its fixed prompt is edited above the prompt ([PromptPrefixRow]).
@@ -628,12 +628,7 @@ fun NodeInspector(
             cropSource = if (node.type in FRAMES) sourceId?.let(imageFor) else null,
             // ⭐ The output's before/after ([ComparePicture]): the picture wired into the node that feeds it, and that
             // node's framing, so both sides show one region. Null on a flow with no input picture (text to image).
-            compareSource = if (node.type == "core.output") {
-                node.inputs["media"]?.node?.let { state.pictureInto(it, types) }?.let(imageFor)
-            } else null,
-            compareRect = if (node.type == "core.output") {
-                node.inputs["media"]?.node?.let { state.workflow.graph.byId[it] }?.let(::cropRectOf)
-            } else null,
+            compareWith = compareFor(state, types, nodeId, postLooks, imageFor),
             // ⭐⭐ FLUX.2's reference, resolved through the SAME `pictureInto`
             // the base uses — it takes the port as an argument precisely so a
             // second picture into one node does not need a second rule.
@@ -773,6 +768,14 @@ fun NodeInspector(
                 state.referencePorts(nodeId, types).mapNotNull { port ->
                     node.inputs[port]?.let { src -> ReferenceSlot(port, src.node, state.pictureInto(nodeId, types, port)?.let(imageFor)) }
                 },
+            characterSlots = com.abrah.nightmare.SnapRef.PORTS.mapNotNull { port ->
+                node.inputs[port]?.let { src ->
+                    ReferenceSlot(
+                        port, src.node, state.pictureInto(nodeId, types, port)?.let(imageFor),
+                        pickable = state.workflow.graph.byId[src.node]?.type == "core.image",
+                    )
+                }
+            }.takeIf { it.size == com.abrah.nightmare.SnapRef.PORTS.size },
             referenceRoomless = if (!nodeShowsReferences(node, types)) null else {
                 val ctx = LocalContext.current
                 remember(nodeId, node.params["width"], node.params["height"], node.inputs.size) {
@@ -800,7 +803,7 @@ fun NodeInspector(
                 ?.takeIf { previewId != null && actsOnItsPicture }
                 ?.let { up -> { up(nodeId) } },
             onDropEnlargement = onDropEnlargement?.let { d -> { d(nodeId) } },
-            onApplyPostNow = onApplyPostNow,
+            looks = if (node.type == "core.output") postLooks?.let { looksNav(it, nodeId, imageFor) } else null,
             upscaleButtons = upscaleButtons,
             // ⚠⚠ Dimmed only while an enlargement is ON the node — the user's
             // call, 2026-09-23: after the Made picture is binned, the Received
@@ -808,7 +811,7 @@ fun NodeInspector(
             upscaleDisabledReason =
                 if (clipNoUpscale != null || nodeId in clipNodes(state.workflow.graph, state.videos)) {
                     clipNoUpscale ?: stringResource(R.string.output_clip_no_upscale)
-                } else if (com.abrah.nightmare.MediaOutputNode.autoUpscales(node) && beforeId != null) {
+                } else if (com.abrah.nightmare.MediaOutputNode.autoUpscales(node) && node.type == "core.output" && previewId != null) {
                     stringResource(R.string.output_auto_upscale_on)
                 } else null,
             onInfo = detailsOf?.takeIf { previewId != null }?.let { d -> { d(nodeId) } },
@@ -1034,8 +1037,7 @@ internal fun NodeInspectorBody(
     /** The picture a `crop` node is framing — its upstream image. */
     cropSource: ImageBitmap? = null,
     /** ⭐ The output's "before": the picture its renderer started from, and the renderer's framing of it. */
-    compareSource: ImageBitmap? = null,
-    compareRect: CropRect? = null,
+    compareWith: CompareWith? = null,
     /** ⭐ The picture wired into `reference`, if any. FLUX.2 samplers only. */
     refSource: ImageBitmap? = null,
     /** ⭐ The picture wired into `control`, if any. SD 1.5 Swap samplers only. */
@@ -1143,6 +1145,8 @@ internal fun NodeInspectorBody(
     onResetDefaults: ((String) -> Unit)? = null,
     /** ⭐ A DiT edit's References row ([ReferencesRow]); null where the node has none. */
     references: List<ReferenceSlot>? = null,
+    /** ⭐ Anima's two characters, once both are wired ([characterTiles]); null with one. */
+    characterSlots: List<ReferenceSlot>? = null,
     referenceRoomless: String? = null,
     onAddReference: ((String) -> Unit)? = null,
     onRemoveReference: ((String) -> Unit)? = null,
@@ -1198,8 +1202,8 @@ internal fun NodeInspectorBody(
     onInstallControlNet: ((String) -> Unit)? = null,
     onDeleteControlNet: ((String) -> Unit)? = null,
     busy: Boolean = false,
-    /** ⭐ A post-processing card's button: apply that step to the last picture now ([com.abrah.nightmare.HarnessViewModel.applyPostNow]). */
-    onApplyPostNow: ((String) -> Unit)? = null,
+    /** ⭐ The Output's looks: back and forward under its picture, and what its settings windows preview on ([LooksNav]). */
+    looks: LooksNav? = null,
     /** ⭐ GitHub #189: the two upscale buttons as split buttons in the Output's Upscale settings; null keeps plain chips. */
     upscaleButtons: com.abrah.nightmare.ui.UpscaleButtons? = null,
     /** ⭐⭐ What made this picture — the rows for [com.abrah.nightmare.ui.ResultInfoDialog]. */
@@ -1228,16 +1232,6 @@ internal fun NodeInspectorBody(
     // button is an UNDO while the field still holds exactly that English, and
     // stops being one the moment the text is edited (`docs/TRANSLATE.md`).
     var translated by remember(nodeId) { mutableStateOf<Map<String, Pair<String, String>>>(emptyMap()) }
-    // ⭐⭐ A Default view run that ENLARGED this output ends on the Upscaled picture, not on the
-    // Original above it (the user, 2026-10-11): the new picture was below the fold. ⚠ Only when
-    // a run ends here — opening the page later keeps its top. ⚠ Keyed on the pair too: the
-    // Original can land a frame after the run frame goes.
-    val upscaledFocus = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
-    // ⚠⚠ A function of its own, never inline here: inline, R8 parked this effect's Boolean key in a register the
-    // body later boxes as an int, and ART's verifier rejected the class (`tools/verify_dex.sh` on the 1.6.363
-    // candidate, `[0x121C] register v270 has type Precise Reference: java.lang.Boolean but expected Integer`).
-    FocusUpscaledAfterRun(nodeId, runFrame != null, beforeImage != null, upscaledFocus)
-
     Column(
         Modifier
             .fillMaxWidth()
@@ -1245,7 +1239,7 @@ internal fun NodeInspectorBody(
             .padding(bottom = 20.dp)
             // ⭐ Fades at an edge with more beyond it ([com.abrah.nightmare.ui.fadingEdges]), not a hard cut.
             .then(if (scrolls) rememberScrollState().let {
-                Modifier.navigationBarsPadding().fadingEdges(it).verticalScroll(it)
+                Modifier.navigationBarsPadding().fadingEdges(it).verticalScrollThatStays(it, nodeId, looks?.let { l -> Triple(l.at, l.count, runFrame != null) }, looks?.asked ?: 0)
             } else Modifier),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -1328,16 +1322,16 @@ internal fun NodeInspectorBody(
                 ) {
                     var choosing by remember(nodeId) { mutableStateOf(false) }
                     // ⭐ An icon only, at the name's end (the user's mock, 2026-10-23).
-                    IconButton(onClick = { choosing = true }) {
-                        Icon(com.abrah.nightmare.ui.SwapIcon, contentDescription = stringResource(R.string.swap_flow), tint = MaterialTheme.studio.accentText)
+                    HintIconButton(onClick = { choosing = true }, hint = stringResource(R.string.swap_flow)) {
+                        Icon(com.abrah.nightmare.ui.SwapIcon, contentDescription = null, tint = MaterialTheme.studio.accentText)
                     }
                     if (choosing) SwapFlowDialog(swapFlows, onPick = { choosing = false; onSwapFlow(it) }, onDismiss = { choosing = false })
                 }
                 if (node.type == "core.image") swapFlows.firstOrNull { !it.takesPicture }?.let { t2i ->
                     var confirming by remember(nodeId) { mutableStateOf(false) }
                     // ⭐ The card's ✕ (the user's mock, 2026-10-23): it asks first, so an icon is enough.
-                    IconButton(onClick = { confirming = true }) {
-                        Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.remove_input), tint = MaterialTheme.colorScheme.onSurface)
+                    HintIconButton(onClick = { confirming = true }, hint = stringResource(R.string.remove_input)) {
+                        Icon(Icons.Filled.Close, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface)
                     }
                     if (confirming) androidx.compose.material3.AlertDialog(
                         onDismissRequest = { confirming = false },
@@ -1759,8 +1753,9 @@ internal fun NodeInspectorBody(
         // and `PadRule.NEVER`. Fitting a reference to the canvas is exactly
         // what FLUX.2's reference-token scheme exists to avoid
         // (`docs/MODELS.md` §9).
-        val refPanel: @Composable () -> Unit = refPanel@{
-            val src = refSource ?: return@refPanel
+        val refPanelOf: @Composable (ImageBitmap?, String) -> Unit = refPanel@{ source, port ->
+            val src = source ?: return@refPanel
+            val snapRefNode = (type as? com.abrah.nightmare.SdSampler)?.let { com.abrah.nightmare.SnapRef.takes(it.family, it.inpaint) } == true
             // ⭐⭐⭐ **The reference's OWN size, first** — the slot the Crop tab
             // uses for Shape + Resolution, filled by a control of this picture's
             // own ([SdSampler.REF_MAX]).
@@ -1778,7 +1773,8 @@ internal fun NodeInspectorBody(
             // and the warning below states the cost the canvas really does set.
             type?.widgets.orEmpty()
                 .firstOrNull { it.name == com.abrah.nightmare.SdSampler.REF_MAX }
-                ?.takeIf { popup }
+                // ⭐ Not on Anima: SnapRef reads every reference at one size ([com.abrah.nightmare.SnapRef]).
+                ?.takeIf { popup && !snapRefNode }
                 ?.let { w ->
                     Chooser(
                         label = stringResource(R.string.inspector_reference_size),
@@ -1820,7 +1816,7 @@ internal fun NodeInspectorBody(
             val refDenoise = node.params["denoise"]?.toFloatOrNull()
                 ?: type?.widgets.orEmpty()
                     .firstOrNull { it.name == "denoise" }?.default?.toFloatOrNull()
-            if (refDenoise != null && refDenoise < 1f) {
+            if (refDenoise != null && refDenoise < 1f && !snapRefNode) {
                 Text(
                     stringResource(R.string.inspector_reference_denoise_warning, refDenoise),
                     style = NoteTextStyle,
@@ -1829,11 +1825,11 @@ internal fun NodeInspectorBody(
             }
             CropEditor(
                 source = src,
-                rect = refCropRectOf(node),
+                rect = portCropRectOf(node, port),
                 // ⚠ ONE write per gesture, for the reason the crop above says:
                 // four separate writes per pointer event is what crashed the
                 // app mid-drag.
-                onChange = { r -> onSetParams(nodeId, r.asRefParams().toMap()) },
+                onChange = { r -> onSetParams(nodeId, r.asPortParams(port)) },
                 interactive = true,
                 outW = src.width,
                 // ⚠⚠ The REFERENCE's OWN aspect, so the region is a zoom into
@@ -1860,7 +1856,8 @@ internal fun NodeInspectorBody(
             // person choosing the resolution two lines above is the only one who
             // can avoid it, so the warning belongs here and not in a crash report.
             val refCost = framingOutSize(node, type)
-            if (refCost.first.toLong() * refCost.second > 512L * 512L && !isH3ImageNode(node)) {
+            // ⚠ Not on Anima: SnapRef reads every reference at one size of its own, whatever the canvas.
+            if (refCost.first.toLong() * refCost.second > 512L * 512L && !isH3ImageNode(node) && !snapRefNode) {
                 Text(
                     stringResource(
                         R.string.inspector_reference_cost_warning,
@@ -2149,6 +2146,23 @@ internal fun NodeInspectorBody(
                 DrivingVideoPanel(node, live, drivingVideo, clipW, clipH) { onSetParams(nodeId, it) }
             }
         }
+        // ⭐ Anima's character picture: one character or two. The wire IS the choice ([com.abrah.nightmare.SnapRef.characters]), so
+        // it calls what the References row calls: Two wires a second image node in, One takes it out again.
+        val characters = (type as? com.abrah.nightmare.SdSampler)?.let { com.abrah.nightmare.SnapRef.characters(it.family, it.inpaint, node) } ?: 0
+        if (characters > 0 && onAddReference != null && onRemoveReference != null) {
+            val one = stringResource(R.string.snapref_one)
+            val two = stringResource(R.string.snapref_two)
+            Chooser(
+                label = stringResource(R.string.snapref_characters),
+                hint = stringResource(if (characters > 1) R.string.snapref_two_hint else R.string.snapref_one_hint),
+                options = listOf(one, two),
+                current = if (characters > 1) two else one,
+                onPick = {
+                    if (it == two && characters == 1) onAddReference("")
+                    else if (it == one && characters > 1) onRemoveReference(com.abrah.nightmare.SnapRef.SECOND)
+                },
+            )
+        }
         // ⭐ The Default view's References row on a DiT edit (images 2 to 4); Advanced wires them ([ReferencesRow]).
         if (!nodeActions && references != null && onAddReference != null && onRemoveReference != null) {
             ReferencesRow(
@@ -2159,7 +2173,9 @@ internal fun NodeInspectorBody(
                 onRemove = onRemoveReference,
             )
         }
-        if (popup && (cropSource != null || refSource != null || controlTile != null || videoTile != null)) {
+        val pair = characterSlots?.takeIf { popup }?.let { characterTiles(node, it, onPicked = { src, uri -> onSetParam(src, "uri", uri) }) { s -> refPanelOf(s.picture, s.port) } }
+        val refPanel: @Composable () -> Unit = { refPanelOf(refSource, "reference") }
+        if (popup && (cropSource != null || refSource != null || pair != null || controlTile != null || videoTile != null)) {
             InpaintEditors(
                 node = node,
                 type = type,
@@ -2175,6 +2191,7 @@ internal fun NodeInspectorBody(
                 control = controlTile ?: videoTile,
                 ip = ipTile,
                 draw = drawSource?.let { d -> drawTile(d, onSaveDrawingOn) },
+                pair = pair,
             )
         } else {
             cropPanel()
@@ -2283,7 +2300,7 @@ internal fun NodeInspectorBody(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                SizePill(pic.width, pic.height)
+                SizePill(pic.width, pic.height, room = looks?.sizeRoom ?: 0)
                 if (seed != null) SeedRow(
                     seed,
                     locked = seedLock?.locked == true,
@@ -2387,8 +2404,8 @@ internal fun NodeInspectorBody(
         // ⭐ The picture or clip, its actions, the run in progress and Animate's driver ([NodeResultPreview]).
         NodeResultPreview(
             node = node, preview = preview, cropSource = cropSource, maskSource = maskSource,
-            beforeImage = beforeImage, clip = clip, hasClip = hasClip, upscaledFocus = upscaledFocus,
-            runFrame = runFrame, runFrameAspect = runFrameAspect, previewLive = previewLive, faceNode = faceNode, drivingVideo = drivingVideo,
+            beforeImage = beforeImage, clip = clip, hasClip = hasClip,
+            runFrame = runFrame, runFrameAspect = runFrameAspect, pictureOutput = node.type == "core.output" && !hasClip && autoUpscaleLocked == null, previewLive = previewLive, faceNode = faceNode, drivingVideo = drivingVideo,
             onViewFullscreen = onViewFullscreen, onEditFace = { faceEditing = true },
             onSaveImage = onSaveImage, onShareImage = onShareImage, onSendImage = onSendImage,
             onStarImage = onStarImage, favourite = favourite, keepDisabledReason = keepDisabledReason,
@@ -2396,7 +2413,8 @@ internal fun NodeInspectorBody(
             onClearOutput = onClearOutput, onDropEnlargement = onDropEnlargement,
             onUpscale = onUpscale, upscaleDisabledReason = upscaleDisabledReason,
             onShowInfo = onInfo?.let { { showingInfo = true } },
-            compareSource = compareSource, compareRect = compareRect,
+            compareWith = compareWith,
+            looks = looks,
         )
         // ⭐ Face edit's page: the picture (above, once it has run), what is changed, Edit face ([FaceEditControls]).
         if (faceNode) {
@@ -2418,7 +2436,7 @@ internal fun NodeInspectorBody(
         // (§5.7). An inpaint node carried it too (the user, 2026-09-17).
         // ⚠ Only under a RESULT ([outputSlot]): during a run the picture forming is the 128x128 projection, and its
         // size read as the render's (the user, 1.6.404 walkthrough).
-        if (node.type != "core.output" || outputSlot(runFrame != null, previewLive) == OutputSlot.RESULT) {
+        if (node.type != "core.output" || looks?.upscaling == true || outputSlot(runFrame != null, previewLive) == OutputSlot.RESULT) {
             preview?.takeIf { cropSource == null && maskSource == null }?.let { sizeAndSeed(it) }
         }
 
@@ -2808,16 +2826,23 @@ internal fun NodeInspectorBody(
                     w.name,
                     checked = (node.params[w.name] ?: w.default).equals("true", ignoreCase = true),
                     enabled = why == null, locked = why,
-                    divider = w.name != com.abrah.nightmare.MediaOutputNode.UPSCALE,
                     onChange = { v -> if (why == null) onSetParam(nodeId, w.name, v.toString()) },
-                    onNow = onApplyPostNow?.let { now -> { now(w.name) } },
-                    busy = busy,
                     summary = outputPostSummary(w.name, widgets, node.params),
-                    settings = if (settingWidgets.isEmpty()) null else {
-                        {
-                            for (s in settingWidgets) OutputPostSetting(s, node.params[s.name] ?: s.default.orEmpty(), { onSetParam(nodeId, s.name, it) }, upscaleButtons)
-                        }
-                    },
+                    settings = settingWidgets,
+                    params = node.params,
+                    onSettings = { onSetParams(nodeId, it) },
+                    upscaleButtons = upscaleButtons,
+                    original = looks?.original,
+                )
+                continue
+            }
+            // ⭐ …and the Output's Autosave, the row above them.
+            if (w.type == "bool" && (pass == 2 || isOutput)) {
+                com.abrah.nightmare.ui.OptionRow(
+                    name = w.name.localizedKnobLabel(), info = w.localizedHint(), value = why,
+                    checked = (node.params[w.name] ?: w.default).equals("true", ignoreCase = true),
+                    enabled = why == null,
+                    onChange = { v -> if (why == null) onSetParam(nodeId, w.name, v.toString()) },
                 )
                 continue
             }
@@ -2865,6 +2890,7 @@ internal fun NodeInspectorBody(
                             widget = w,
                             current = node.params[w.name] ?: w.default.orEmpty(),
                             onSet = { onSetParam(nodeId, w.name, it) },
+                            compact = pass == 2,
                         )
                     }
                     if (batchable) {
@@ -3050,7 +3076,8 @@ internal fun NodeInspectorBody(
                 readOnly = why != null,
                 enabled = why == null,
                 label = { ProseLabel(w.name, why, if (isProse) com.abrah.nightmare.PromptTokens.count(if (wanted) seeded.value.text else current, promptBudget) else null) },
-                supportingText = {
+                trailingIcon = if (pass == 2 && why == null) w.localizedHint()?.let { { com.abrah.nightmare.ui.InfoBubble(w.name.localizedKnobLabel(), it) } } else null,
+                supportingText = if (pass == 2 && why == null) null else ({
                     val range = if (w.min != null && w.max != null) {
                         "  ${w.min}..${w.max}"
                     } else ""
@@ -3060,7 +3087,7 @@ internal fun NodeInspectorBody(
                         // ⚠ Not error red: a LOCKED knob is information, not a failure (`docs/UI.md` §8.5).
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                },
+                }),
                 // ⚠ Only Text Encode has these now, and a prompt is the one
                 // field people paste paragraphs into.
                 singleLine = !isProse,
@@ -3190,25 +3217,6 @@ internal fun NodeInspectorBody(
     }
 }
 
-/** A run that ends on this output with an Upscaled picture scrolls to it ([NodeInspectorBody]'s `upscaledFocus`). */
-@Composable
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-private fun FocusUpscaledAfterRun(
-    nodeId: String,
-    running: Boolean,
-    hasBefore: Boolean,
-    focus: androidx.compose.foundation.relocation.BringIntoViewRequester,
-) {
-    var ranHere by remember(nodeId) { mutableStateOf(false) }
-    LaunchedEffect(running, hasBefore) {
-        if (running) ranHere = true
-        else if (ranHere && hasBefore) {
-            ranHere = false
-            focus.bringIntoView()
-        }
-    }
-}
-
 /** ⭐ Pure: the single picture model prompt node [nodeId] feeds ([com.abrah.nightmare.PromptPrefix] is applied there), or null. */
 internal fun prefixModelFor(graph: com.abrah.nightmare.Graph, nodeId: String): com.abrah.nightmare.ModelSpec? =
     graph.nodes.filter { n ->
@@ -3220,11 +3228,16 @@ internal fun prefixModelFor(graph: com.abrah.nightmare.Graph, nodeId: String): c
  * ⚠ Kept on the phone, not in the flow ([com.abrah.nightmare.PromptPrefix]).
  */
 @Composable
-private fun PromptPrefixRow(spec: com.abrah.nightmare.ModelSpec) {
+internal fun PromptPrefixRow(spec: com.abrah.nightmare.ModelSpec) {
     val context = LocalContext.current.applicationContext
     var text by remember(spec.id) { mutableStateOf(com.abrah.nightmare.PromptPrefix.get(context, spec.id)) }
-    // ⚠ One line, its explanation only while it is being typed in: most people never use it, and a full box with two
-    // lines of hint above every prompt pushed the prompt itself down the page.
+    // ⭐ Folded until a person uses it (the user, 2026-12-22): open when this model has one, closed next time once it is
+    // cleared. ⚠ Never folded WHILE it is being cleared: the field would go from under the keyboard.
+    var open by remember(spec.id) { mutableStateOf(text.isNotBlank()) }
+    MoreOptionsHeader(open, emptyList(), { open = !open }, title = R.string.prompt_prefix_title, minHeight = 48.dp)
+    if (!open) return
+    // ⚠ One line, its explanation only while it is being typed in: a full box with two lines of hint above every prompt
+    // pushed the prompt itself down the page.
     var focused by remember { mutableStateOf(false) }
     OutlinedTextField(
         value = text,
@@ -3243,6 +3256,15 @@ private fun PromptPrefixRow(spec: com.abrah.nightmare.ModelSpec) {
 /** ⭐ Whether prompt node [nodeId] feeds a Music node ([com.abrah.nightmare.music.MusicNode]). */
 private fun feedsMusic(graph: com.abrah.nightmare.Graph, nodeId: String): Boolean =
     graph.nodes.any { n -> n.type == com.abrah.nightmare.music.MusicNode.name && n.inputs.values.any { it.node == nodeId } }
+
+/**
+ * ⭐ GitHub #203: a prompt into Wan 2.2 Turbo with no picture wired says to describe the background and the light too: with
+ * a picture the clip takes both from it, so image to video says nothing.
+ */
+internal fun feedsWanTextToVideo(graph: com.abrah.nightmare.Graph, nodeId: String): Boolean =
+    graph.nodes.any { n ->
+        n.type == com.abrah.nightmare.npu.WanVideoNode.name && n.inputs["image"] == null && n.inputs["prompt"]?.node == nodeId
+    }
 
 /**
  * ⭐ The Default view, top to bottom: when a run ends while the list is scrolled away from its result (the prompt in
@@ -3285,11 +3307,12 @@ private fun JumpToResult(
             ),
             label = "jumpAlpha",
         )
-        androidx.compose.material3.FilledIconButton(
+        HintFilledIconButton(
             onClick = {
                 offered = false
                 scope.launch { list.animateScrollToItem(index) }
             },
+            hint = stringResource(R.string.jump_to_result),
             shape = androidx.compose.foundation.shape.CircleShape,
             colors = androidx.compose.material3.IconButtonDefaults.filledIconButtonColors(
                 containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
@@ -3298,7 +3321,7 @@ private fun JumpToResult(
         ) {
             Icon(
                 if (below) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp,
-                contentDescription = stringResource(R.string.jump_to_result),
+                contentDescription = null,
                 modifier = Modifier.size(32.dp),
             )
         }

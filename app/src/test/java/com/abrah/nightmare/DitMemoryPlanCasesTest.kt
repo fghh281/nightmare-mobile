@@ -37,6 +37,8 @@ class DitMemoryPlanCasesTest {
         val gpuWhole: Boolean = false,
         /** ⭐ The launch renders on the GPU route ([DitMemoryPlan.Request.gpu]). */
         val gpu: Boolean = false,
+        /** ⭐ Anima reading a character ([DitMemoryPlan.Request.snapRef]). */
+        val snapRef: Int = 0,
         val expect: String,
         val why: String = "",
     )
@@ -170,6 +172,34 @@ class DitMemoryPlanCasesTest {
         Case("1.6.420 a streamed MOSS import", 79, gb16, 9 * gb, "moss_image", 1024, 1024, importBytes = 10_200_000_000L,
             expect = "budget=4 nokeep", why = "a budget evicts as it goes"),
         Case("1.6.420 Krea is not kept", 79, gb16, 12 * gb, "krea2_turbo", 1024, 1024, expect = "whole nokeep", why = "not measured"),
+        // ── SnapRef on Anima (S25, 2026-12-20: up to 4.34 GB at 512x768, 4.39 at 1024², `dit/190`) ──
+        Case("GitHub #182 S25 a character at 512x768", 79, gb12, 6_430_000_000L, "anima_turbo_1_1", 512, 768, pictures = 1, snapRef = 1,
+            expect = "whole nodisk", why = "it left 2.50 GB free"),
+        Case("GitHub #182 S25 a character at 512x768, less free", 79, gb12, 5_800_000_000L, "anima_turbo_1_1", 512, 768, pictures = 1, snapRef = 1,
+            expect = "budget=2 disk", why = "whole, it went under 2 GB free and was stopped"),
+        Case("GitHub #182 S25 a character at 1024", 79, gb12, 6_900_000_000L, "anima_turbo_1_1", 1024, 1024, pictures = 1, snapRef = 1,
+            expect = "whole nodisk", why = "it left 3.12 GB free"),
+        Case("GitHub #182 S25 a character at 1024, less free", 79, gb12, 6_550_000_000L, "anima_turbo_1_1", 1024, 1024, pictures = 1, snapRef = 1,
+            expect = "budget=2 disk", why = "whole, a run that started here left 2.16 GB, too close to the floor"),
+        Case("SNAPREF.md §7 two characters at 512x768", 79, gb12, 7_000_000_000L, "anima_turbo_1_1", 512, 768, pictures = 2, snapRef = 2, expect = "whole nodisk"),
+        Case("SNAPREF.md §7 two characters, where one still loads whole", 79, gb12, 6_600_000_000L, "anima_turbo_1_1", 512, 768, pictures = 2, snapRef = 2,
+            expect = "budget=2 disk", why = "a second picture's K and V and the two branches come on top"),
+        Case("GitHub #182 plain Anima is not gated", 79, gb12, 4 * gb, "anima_turbo_1_1", 1024, 1024, expect = "whole nodisk",
+            why = "the gate is the reference's alone: plain Anima's launch did not change"),
+        // ── GitHub #206: an import of a family with measured costs counts its own size (a 16 GB 8 Elite, 1.6.440) ──
+        Case("GitHub #206 INT8 Krea 2 import 16 GB", 79, gb16, 10_755L shl 20, "krea2_turbo", 1024, 1024, importBytes = 14_563_100_000L,
+            expect = "budget=5", why = "it counted as the built-in's 6.8 GB, loaded whole and Android closed the app as the DiT " +
+                "loaded; the same model streamed at 5 GiB finished in 2m10s"),
+        Case("GitHub #206 the same import at its crash", 79, gb16, 9_346L shl 20, "krea2_turbo", 1024, 1024, importBytes = 14_563_100_000L,
+            expect = "budget=5", why = "the crash report's own free RAM when it loaded whole"),
+        Case("GitHub #206 the built-in Krea from the same free RAM", 79, gb16, 10_755L shl 20, "krea2_turbo", 1024, 1024,
+            expect = "whole", why = "unchanged"),
+        Case("GitHub #206 a Krea import no bigger than the built-in", 79, gb16, 10_755L shl 20, "krea2_turbo", 1024, 1024,
+            importBytes = 6_837_146_720L, expect = "whole"),
+        Case("GitHub #206 sibling, INT8 Fibo import 16 GB", 79, gb16, 10_755L shl 20, "fibo2_edit_turbo", 1024, 1024,
+            importBytes = 13_000_000_000L, expect = "budget=4", why = "Fibo ignored an import's size too; reasoned, no report"),
+        Case("GitHub #206 sibling, INT8 FLUX.1 import 16 GB", 79, gb16, 13_000_000_000L, "flux1_dev", 1024, 1024,
+            importBytes = 12_700_000_000L, expect = "budget=4", why = "FLUX.1 ignored it too; reasoned, no report"),
     )
 
     private fun planOf(c: Case): DitMemoryPlan.Plan {
@@ -177,7 +207,7 @@ class DitMemoryPlanCasesTest {
         val spec = if (c.importBytes > 0) base.copy(isCustom = true) else base
         val clip = c.profile?.let { DitMemoryPlan.Clip(WanVideoNode.pinnedBytes(c.w, c.h, c.frames, it), it, c.stream) }
         return DitMemoryPlan.plan(
-            DitMemoryPlan.Request(spec, spec.family, c.w, c.h, c.pictures, clip, c.importBytes, c.gpuWhole, gpu = c.gpu),
+            DitMemoryPlan.Request(spec, spec.family, c.w, c.h, c.pictures, clip, c.importBytes, c.gpuWhole, gpu = c.gpu, snapRef = c.snapRef),
             DitMemoryPlan.Device(c.arch, known = true, ramBytes = c.ramBytes, availBytes = c.availBytes),
             c.learnedCap,
         )

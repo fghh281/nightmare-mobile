@@ -1,5 +1,8 @@
 package com.abrah.nightmare.canvas
 
+import com.abrah.nightmare.ui.IconHintBubble
+import com.abrah.nightmare.ui.iconHint
+import com.abrah.nightmare.ui.rememberIconHint
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -33,7 +36,13 @@ import androidx.compose.ui.unit.dp
 import com.abrah.nightmare.R
 
 /** One reference on the row: its port, the image node holding it, and its picture once loaded. */
-internal data class ReferenceSlot(val port: String, val sourceNode: String, val picture: ImageBitmap?)
+internal data class ReferenceSlot(
+    val port: String,
+    val sourceNode: String,
+    val picture: ImageBitmap?,
+    /** Whether [sourceNode] is an image node, whose picture a tap may change. */
+    val pickable: Boolean = true,
+)
 
 /**
  * ⭐⭐ A DiT edit's References row, the Default view's way to add images 2 to 4 (the user's call, 2026-10-21):
@@ -84,31 +93,37 @@ internal fun ReferencesRow(
                             .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
                             .padding(horizontal = 5.dp),
                     )
-                    Icon(
-                        Icons.Filled.Close,
-                        contentDescription = stringResource(R.string.references_remove, i + 2),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.align(Alignment.TopEnd).padding(2.dp).size(20.dp)
+                    val remove = rememberIconHint(stringResource(R.string.references_remove, i + 2))
+                    Box(
+                        Modifier.align(Alignment.TopEnd).padding(2.dp).size(20.dp).iconHint(remove)
                             .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.8f), RoundedCornerShape(10.dp))
                             .clickable { onRemove(s.port) },
-                    )
+                    ) {
+                        Icon(
+                            Icons.Filled.Close, contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(20.dp),
+                        )
+                        IconHintBubble(remove)
+                    }
                 }
             }
             val dead = when {
                 slots.size >= com.abrah.nightmare.SdSampler.MAX_REFERENCES - 1 -> full
                 else -> roomless
             }
+            val add = rememberIconHint(dead ?: stringResource(R.string.references_add))
             Box(
-                Modifier.size(64.dp).clip(RoundedCornerShape(10.dp))
+                Modifier.size(64.dp).iconHint(add).clip(RoundedCornerShape(10.dp))
                     .border(BorderStroke(1.dp, MaterialTheme.colorScheme.outline), RoundedCornerShape(10.dp))
                     .clickable { if (dead != null) onToast(dead) else pickNew() },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     Icons.Filled.Add,
-                    contentDescription = dead ?: stringResource(R.string.references_add),
+                    contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurface.copy(alpha = if (dead != null) 0.38f else 1f),
                 )
+                IconHintBubble(add)
             }
         }
     }

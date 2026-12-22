@@ -98,7 +98,8 @@ object BackendProcess {
             put(I8ONLY_KEY, "1")
             when {
                 int8Decode(spec, caps) -> Unit
-                spec.family == Family.ANIMA_DIT && tinyDecoder != null -> put("NM_DIT_TAESD", tinyDecoder)
+                // ⭐ On the NPU: Z-Image's at 1024² took 1.4 s there and 33 s on the CPU, the same picture (S25 forced to v73, 43 dB).
+                DitGpu.int8Tae(spec) != null && tinyDecoder != null -> put("NM_DIT_TAESD", tinyDecoder)
                 else -> put("NM_DIT_BACKEND", BlankDiagnosis.CPU_VAE)
             }
         }
@@ -989,6 +990,8 @@ object BackendProcess {
         flowShift: String? = null,
         /** ⭐ [ContextKey.plainStart]: H3 Image's photo is only the start, never a reference. */
         plainStart: Boolean = false,
+        /** ⭐ [ContextKey.snapRef]: the engine reads [SnapRef]'s adapter. */
+        snapRef: Int = 0,
     ): Start =
         // ⚠⚠ [launchLock] for the whole launch: the API, OpService and the UI all reach here, and two starts at
         // once orphaned one (A won the port; B's monitor cleared `process` and the key for A, so A was never held,
@@ -1066,6 +1069,7 @@ object BackendProcess {
                     ditBytes = ditBytesOf(context, spec) + ownLoraBytesOf(context, spec),
                     gpuWhole = gpuWhole(spec),
                     gpu = dit && !npu && !diagnosing && DitGpu.runs(spec),
+                    snapRef = snapRef,
                 )
                 // ⭐⭐ GitHub #105: Klein 9B on the GPU route only when free RAM holds its streamed footprint now; short of it
                 // this launch takes the NPU route, as every launch did before ([DitMemoryPlan.gpuRouteFits]).
@@ -1290,7 +1294,7 @@ object BackendProcess {
                         // ⭐ FLUX.1 ([Family.FLUX1], `dit/092`): CLIP-L's path, this model's or its donor's, and both its text
                         // encoders on the CPU, which is how it was measured. ⚠ Before the diagnostic override, which beats it.
                         if (spec?.family == Family.FLUX1) {
-                            (listOf(look) + spec.donorDirs(model)).map { File(it, ModelCatalog.FLUX1_CLIP_L) }.firstOrNull { it.isFile }
+                            spec.partFile(model, ModelCatalog.FLUX1_CLIP_L)
                                 ?.let { put("NM_DIT_CLIP_L", it.absolutePath) }
                             put("NM_DIT_BACKEND", FLUX1_BACKEND)
                         }
@@ -1298,7 +1302,7 @@ object BackendProcess {
                         // ⭐ MiniMax H3 Image ([Family.H3IMAGE]): FastH3's text route, Qwen3-VL-4B through ClipProj (`dit/076`).
                         // The `krea2` launch has no ClipProj argument; the engine reads its path here.
                         if (spec?.family == Family.H3IMAGE) {
-                            (listOf(look) + spec.donorDirs(model)).map { File(it, ModelCatalog.H3_CLIPPROJ) }.firstOrNull { it.isFile }
+                            spec.partFile(model, ModelCatalog.H3_CLIPPROJ)
                                 ?.let { put("NM_H3_CLIPPROJ", it.absolutePath) }
                         }
                         // ⭐ Run on: CPU ([DitRoute], the person's pick): the whole DiT on the CPU, whatever the chip.
@@ -1342,6 +1346,8 @@ object BackendProcess {
                         // ⭐ MiniMax H3 Image the same (GitHub #149): `dit/100` reads the pictures as H3's reference blocks.
                         // ⚠ Not for its image to image ([ContextKey.plainStart]).
                         if (spec?.family == Family.FLUX3 || (spec?.family == Family.H3IMAGE && !plainStart)) put("NM_DIT_NATIVE_EDIT", "1")
+                        // ⭐ SnapRef on Anima (`dit/190`, [ContextKey.snapRef]): the adapter, and the backend's leave to pass a reference.
+                        if (snapRef > 0) putAll(SnapRef.env(context, snapRef))
                         // ⭐⭐ Anima, on ANY chip: every fusion but `MUL_MAT_ADD` (ggml-hexagon's bit 8;
                         // 246 = the other six). That fusion computes Anima's adds wrong and the picture
                         // comes back black. ⚠ It replaced `OPFILTER=ADD` (1.6.141–145), which was right
@@ -1363,11 +1369,10 @@ object BackendProcess {
                         if (belowV79) put("GGML_HEXAGON_OPFUSION", "0")
                         // ⭐ MOSS-Image's Qwen3.5 is not Qwen2's vocabulary: the engine reads its tokenizer.json from here
                         // (`dit/028`), and refuses to start without it.
-                        // ⭐ Its own tokenizer, else its donor's ([ModelSpec.partsFrom]: MOSS Base borrows SFT's, backend 040).
+                        // ⭐ Its own tokenizer, else whichever model holds it now ([ModelSpec.partFile]).
                         if (spec?.family == Family.MOSS) put(
                             "SD_QWEN35_TOKENIZER",
-                            (File(look, "tokenizer.json").takeIf { it.isFile } ?: spec.donorDir(model)?.let { File(it, "tokenizer.json") }
-                                ?: File(model, "tokenizer.json")).absolutePath,
+                            (spec.partFile(model, "tokenizer.json") ?: File(model, "tokenizer.json")).absolutePath,
                         )
                         // ⭐ Wan 2.2 A14B (engine `dit/044`): its high-noise expert and Lightning's two halves, one per
                         // expert, read by the engine from here so the `--type wan` launch stays the 5B's.
@@ -1428,7 +1433,7 @@ object BackendProcess {
                     where = if (dit) launchedMode(routeWhere(spec, gpuRoute, hmxCaps(context, DeviceProbe.caps())), env) else "NPU",
                     engine = if (dit) DitEngine.pin + (if (hexTiles != null) " + HexAnima" else "") else QnnPack.SDK,
                     memory = if (dit && memPlan != null) {
-                        RunFacts.ditMemory(memPlan, spectrum = "NM_SPECTRUM" in env, keepsRunners = "NM_KEEP_RUNNERS" in env)
+                        RunFacts.ditMemory(memPlan, spectrum = "NM_SPECTRUM" in env, keepsRunners = "NM_KEEP_RUNNERS" in env, availBytes = ditDevice.availBytes)
                     } else RunFacts.qnnMemory("--lowram" in cmd),
                 )
                 launched?.let { say("running: ${it.where}; engine ${it.engine}; ${it.memory.joinToString("; ")}") }
@@ -1455,7 +1460,7 @@ object BackendProcess {
                 // ⚠ Null for an upscale-only process: it holds no checkpoint, so
                 // there is no context key and nothing for the readout to name.
                 launchedKey = if (upscalerOnly) null else ContextKey(
-                    ModelCatalog.backendTypeOf(modelId), modelId, res.width, res.height, memoryBudget, npu, flowShift, plainStart,
+                    ModelCatalog.backendTypeOf(modelId), modelId, res.width, res.height, memoryBudget, npu, flowShift, plainStart, snapRef,
                 )
                 upscalerServer = upscalerOnly
                 appContext = context.applicationContext

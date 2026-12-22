@@ -187,6 +187,8 @@ data class ModelRow(
     val missing: List<String> = emptyList(),
     /** ⭐ [ModelSpec.partial] — a built-in that says Repair, not Download. */
     val partial: Boolean = false,
+    /** ⭐ An incomplete import whose lost parts Repair can bring back ([com.abrah.nightmare.CustomModels.repairBytes]). */
+    val repairable: Boolean = false,
     /** ⭐ [ModelSpec.fetchBytes] — what the button will download. */
     val fetchBytes: Long = 0,
     /** ⭐ [ModelSpec.ramNeeded] — non-zero: the chip could, the RAM cannot. */
@@ -312,6 +314,10 @@ fun ModelsScreen(
     wholeBody: ToolRow? = null,
     onInstallWholeBody: () -> Unit = {},
     onDeleteWholeBody: () -> Unit = {},
+    /** ⭐ Anima's character reference ([com.abrah.nightmare.SnapRef]). */
+    snapRef: ToolRow? = null,
+    onInstallSnapRef: () -> Unit = {},
+    onDeleteSnapRef: () -> Unit = {},
     /** ⭐ Music's ACE-Step 1.5 ([com.abrah.nightmare.music.MusicModel]); null where the build has no music engine. */
     music: ToolRow? = null,
     onInstallMusic: () -> Unit = {},
@@ -327,6 +333,8 @@ fun ModelsScreen(
     musicFlash: ToolRow? = null,
     /** ⭐ The kind pill it opens on, null for its own choice (All, or Video on a video-only phone). For goldens of a tab. */
     initialKind: ModelKind? = null,
+    /** ⚠ For a golden only: a search already typed. */
+    initialQuery: String = "",
     onInstallMusicFlash: () -> Unit = {},
     onDeleteMusicFlash: () -> Unit = {},
     /** ⭐ YuE2 covers' transcriber and audio encoder ([com.abrah.nightmare.music.MusicModel.COVER_FILES], P4). */
@@ -370,6 +378,10 @@ fun ModelsScreen(
     controlnets: Map<String, ToolRow> = emptyMap(),
     onInstallControlNet: (String) -> Unit = {},
     onDeleteControlNet: (String) -> Unit = {},
+    /** ⭐ The Recommended section of All ([com.abrah.nightmare.Recommended.picks]); empty draws none. */
+    recommended: List<com.abrah.nightmare.Recommended.Pick> = emptyList(),
+    /** ⭐ The phone the Recommended texts speak of; a golden names its own. */
+    caps: com.abrah.nightmare.DeviceProbe.Caps = com.abrah.nightmare.DeviceProbe.caps(),
 ) {
     // ⭐ Tap → first drawn frame, for the lag report of 2026-09-27 (`NmPerf`).
     androidx.compose.runtime.LaunchedEffect(Unit) {
@@ -456,23 +468,16 @@ fun ModelsScreen(
     var deletingPose by remember { mutableStateOf(false) }
     var deletingInterp by remember { mutableStateOf(false) }
     var deletingWholeBody by remember { mutableStateOf(false) }
+    var deletingSnapRef by remember { mutableStateOf(false) }
     var deletingMusic by remember { mutableStateOf(false) }
     var deletingMusicXl by remember { mutableStateOf(false) }
     var deletingMusicYue by remember { mutableStateOf(false) }
     var deletingMusicFlash by remember { mutableStateOf(false) }
     var deletingMusicCover by remember { mutableStateOf(false) }
     var deletingMusicImport by remember { mutableStateOf<com.abrah.nightmare.HarnessViewModel.MusicImportRow?>(null) }
-    val musicWords = "music song audio ace step lyrics sing"
     var deletingDetailer by remember { mutableStateOf(false) }
     var deletingFilter by remember { mutableStateOf(false) }
     var deletingLivePortrait by remember { mutableStateOf(false) }
-    val livePortraitWords = livePortrait?.let { it.label + " liveportrait face edit smile expression head portrait animate" }
-    // ⚠ What a search finds the detector by, here AND in the tools-matched test below: one list of words.
-    val detailerWords = detailer?.let { it.label + " adetailer face hand fix" }
-    // ⚠ The same: the Tools card and the All search match Smooth motion by these words.
-    val interpWords = "ifrnet smooth motion frames fps interpolation video wan"
-    // ⚠ The same for the whole-body pose.
-    val wholeBodyWords = "dwpose whole body pose hands face skeleton motion transfer dance"
     var deletingDepth by remember { mutableStateOf(false) }
     var deletingDescribe by remember { mutableStateOf<com.abrah.nightmare.DescribeModel?>(null) }
     var deletingControlNet by remember { mutableStateOf<String?>(null) }
@@ -541,8 +546,11 @@ fun ModelsScreen(
         var kind by androidx.compose.runtime.saveable.rememberSaveable {
             mutableStateOf(initialKind ?: if (rows.isEmpty() && (video != null || wans.isNotEmpty())) ModelKind.VIDEO else ModelKind.ALL)
         }
-        var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+        var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(initialQuery) }
         var familyPage by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Family?>(null) }
+        // ⭐ Music's own page, from the Family menu (the user, 2026-12-22), as Wan has one beside its Video tab.
+        var musicPage by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+        val musicCount = listOfNotNull(music, musicXl, musicYue, musicFlash, musicCover).size + musicImports.size
         var sub by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(SubKind.ALL) }
         // ⭐ The Mr.J tab's search, chips and sort ([mrjFilter]).
     var mrjQuery by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
@@ -566,8 +574,9 @@ fun ModelsScreen(
         }
         // ⚠ Back leaves the family page before it leaves the screen.
         if (familyPage != null) androidx.activity.compose.BackHandler { familyPage = null }
+        if (musicPage) androidx.activity.compose.BackHandler { musicPage = false }
         val fp = familyPage
-        if (fp == null) {
+        if (fp == null && !musicPage) {
             androidx.compose.foundation.layout.Box(Modifier.padding(top = 8.dp)) { PillRow(kinds, kind, { kindLabel(it) }) { kind = it } }
         }
         if (fp == null && kind == ModelKind.VIDEO && (video != null || wans.isNotEmpty())) {
@@ -584,55 +593,62 @@ fun ModelsScreen(
         } else {
         // ⭐ The Tools, Upscale and Video cards as item blocks, so their tabs and the search (#6288)
         // show the SAME cards. [match] takes a card's searchable words.
-        val toolItems: androidx.compose.foundation.lazy.LazyListScope.((String) -> Boolean) -> Unit = { match ->
-                    if (segmenter != null && match(segmenter.label)) {
+        val toolCards: () -> List<ModelHit> = { buildList {
+                    if (segmenter != null) add(ModelHit(segmenter.label, "tool select segment mask", segmenter.installed) {
                         item { ToolCard(segmenter, busy, onInstallSegmenter, onCancel) { deletingSegmenter = true } }
-                    }
-                    if (parser != null && match(parser.label)) {
+                    })
+                    if (parser != null) add(ModelHit(parser.label, "tool select mask", parser.installed) {
                         item { ToolCard(parser, busy, onInstallParser, onCancel) { deletingParser = true } }
-                    }
-                    if (pose != null && match(pose.label)) {
+                    })
+                    if (pose != null) add(ModelHit(pose.label, "tool pose", pose.installed) {
                         item {
                             ToolCard(
                                 pose, busy, onInstallPose, onCancel,
                                 detail = stringResource(R.string.pose_about),
                             ) { deletingPose = true }
                         }
-                    }
-                    if (interp != null && match(interp.label + " " + interpWords)) {
+                    })
+                    if (interp != null) add(ModelHit(interp.label, "tool ifrnet smooth motion frames fps interpolation video", interp.installed) {
                         item {
                             ToolCard(
                                 interp, busy, onInstallInterp, onCancel,
                                 detail = stringResource(R.string.interp_about),
                             ) { deletingInterp = true }
                         }
-                    }
-                    if (wholeBody != null && match(wholeBody.label + " " + wholeBodyWords)) {
+                    })
+                    if (wholeBody != null) add(ModelHit(wholeBody.label, "tool dwpose whole body pose hands face skeleton motion transfer dance", wholeBody.installed) {
                         item {
                             ToolCard(
                                 wholeBody, busy, onInstallWholeBody, onCancel,
                                 detail = stringResource(R.string.whole_body_about),
                             ) { deletingWholeBody = true }
                         }
-                    }
-                    if (detailer != null && match(detailerWords.orEmpty())) {
+                    })
+                    if (snapRef != null) add(ModelHit(snapRef.label, "tool snapref anima character reference identity face", snapRef.installed) {
+                        item {
+                            ToolCard(
+                                snapRef, busy, onInstallSnapRef, onCancel,
+                                detail = stringResource(R.string.snapref_about),
+                            ) { deletingSnapRef = true }
+                        }
+                    })
+                    if (detailer != null) add(ModelHit(detailer.label, "tool adetailer face hand fix", detailer.installed) {
                         item {
                             ToolCard(
                                 detailer, busy, onInstallDetailer, onCancel,
                                 detail = stringResource(R.string.detailer_about),
                             ) { deletingDetailer = true }
                         }
-                    }
-                    if (filter != null && match(filter.label + " nsfw content filter safety opennsfw")) {
+                    })
+                    if (filter != null) add(ModelHit(filter.label, "tool nsfw content filter safety opennsfw", filter.installed) {
                         item {
                             ToolCard(
                                 filter, busy, onInstallFilter, onCancel,
                                 detail = stringResource(R.string.filter_about),
                             ) { deletingFilter = true }
                         }
-                    }
-                    for ((type, row) in controlnets) {
-                        if (!match(row.label)) continue
+                    })
+                    for ((type, row) in controlnets) add(ModelHit(row.label, "tool controlnet", row.installed) {
                         item {
                             ToolCard(
                                 row, busy, { onInstallControlNet(type) }, onCancel,
@@ -651,17 +667,16 @@ fun ModelsScreen(
                                 ),
                             ) { deletingControlNet = type }
                         }
-                    }
-                    if (depth != null && match(depth.label)) {
+                    })
+                    if (depth != null) add(ModelHit(depth.label, "tool depth", depth.installed) {
                         item {
                             ToolCard(
                                 depth, busy, onInstallDepth, onCancel,
                                 detail = stringResource(R.string.depth_about),
                             ) { deletingDepth = true }
                         }
-                    }
-                    for ((m, row) in describe) {
-                        if (!match(row.label)) continue
+                    })
+                    for ((m, row) in describe) add(ModelHit(row.label, "tool describe prompt tags", row.installed) {
                         item {
                             ToolCard(
                                 row, busy, { onInstallDescribe(m) }, onCancel,
@@ -670,11 +685,11 @@ fun ModelsScreen(
                                 ),
                             ) { deletingDescribe = m }
                         }
-                    }
-        }
+                    })
+        } }
         // ⭐ LivePortrait is a MODEL with its own tab and a Use, as the upscalers have (the user, 2026-10-21), not a Tools row.
-        val faceItems: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {
-                    if (livePortrait != null) {
+        val faceCards: () -> List<ModelHit> = { buildList {
+                    if (livePortrait != null) add(ModelHit(livePortrait.label, "liveportrait face edit smile expression head portrait animate", livePortrait.installed) {
                         item {
                             AddonCard(
                                 title = livePortrait.label,
@@ -689,12 +704,12 @@ fun ModelsScreen(
                                 onUse = onUseLivePortrait,
                             )
                         }
-                    }
-        }
+                    })
+        } }
         // ⭐ Music is a MODEL with its own tab and a Use, as LivePortrait is (the user, 2026-12-02: "a Music tab for
         // models with the standard card with Use btn, not in tools").
-        val musicItems: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {
-                    if (music != null) {
+        val musicCards: () -> List<ModelHit> = { buildList {
+                    if (music != null) add(ModelHit(music.label, MUSIC_WORDS, music.installed) {
                         item {
                             AddonCard(
                                 title = music.label,
@@ -709,8 +724,8 @@ fun ModelsScreen(
                                 onUse = { onUseMusic(com.abrah.nightmare.music.MusicNode.TURBO) },
                             )
                         }
-                    }
-                    if (musicXl != null) {
+                    })
+                    if (musicXl != null) add(ModelHit(musicXl.label, MUSIC_WORDS, musicXl.installed) {
                         item {
                             AddonCard(
                                 title = musicXl.label,
@@ -726,8 +741,8 @@ fun ModelsScreen(
                                 unsupportedNote = if (!musicXl.installed && !musicXl.supported) stringResource(R.string.cannot_run_it) else null,
                             )
                         }
-                    }
-                    if (musicYue != null) {
+                    })
+                    if (musicYue != null) add(ModelHit(musicYue.label, MUSIC_WORDS, musicYue.installed) {
                         item {
                             AddonCard(
                                 title = musicYue.label,
@@ -743,9 +758,9 @@ fun ModelsScreen(
                                 unsupportedNote = if (!musicYue.installed && !musicYue.supported) stringResource(R.string.cannot_run_it) else null,
                             )
                         }
-                    }
+                    })
                     // ⭐ ACE-Music V1 Flash: its own card, offered only where its NPU route runs (as XL's card).
-                    if (musicFlash != null) {
+                    if (musicFlash != null) add(ModelHit(musicFlash.label, MUSIC_WORDS, musicFlash.installed) {
                         item {
                             AddonCard(
                                 title = musicFlash.label,
@@ -761,8 +776,8 @@ fun ModelsScreen(
                                 unsupportedNote = if (!musicFlash.installed && !musicFlash.supported) stringResource(R.string.cannot_run_it) else null,
                             )
                         }
-                    }
-                    if (musicCover != null) {
+                    })
+                    if (musicCover != null) add(ModelHit(musicCover.label, MUSIC_WORDS, musicCover.installed) {
                         item {
                             AddonCard(
                                 title = musicCover.label,
@@ -778,9 +793,9 @@ fun ModelsScreen(
                                 unsupportedNote = if (!musicCover.installed && !musicCover.supported) stringResource(R.string.cannot_run_it) else null,
                             )
                         }
-                    }
+                    })
                     // ⭐ Imported music GGUFs (P3): each its own card, as an imported checkpoint is; Use opens the Music flow.
-                    for (row in musicImports) {
+                    for (row in musicImports) add(ModelHit(row.name.removeSuffix(".gguf"), MUSIC_WORDS + " imported " + row.kindLabel, true) {
                         item(key = "music_import_" + row.name) {
                             AddonCard(
                                 title = row.name.removeSuffix(".gguf"),
@@ -795,8 +810,8 @@ fun ModelsScreen(
                                 onUse = { onUseMusic(com.abrah.nightmare.music.MusicImports.idOf(row.name)) },
                             )
                         }
-                    }
-        }
+                    })
+        } }
         val upscalerItems: androidx.compose.foundation.lazy.LazyListScope.(List<UpscalerRow>) -> Unit = { shown ->
                     items(shown, key = { "up_" + it.spec.id }) { row ->
                         UpscalerCard(
@@ -806,15 +821,51 @@ fun ModelsScreen(
                         )
                     }
         }
+        val mrjItem: androidx.compose.foundation.lazy.LazyListScope.(com.abrah.nightmare.HarnessViewModel.MrjRow) -> Unit = { row ->
+            item(key = "mrj_" + row.entry.repo + "/" + row.entry.file) {
+                val e = row.entry
+                AddonCard(
+                    title = e.label,
+                    detail = stringResource(R.string.mrj_detail, mrjKindLabel(mrjKindKey(e))),
+                    installed = row.installed,
+                    sizeBytes = e.bytes,
+                    busy = busy,
+                    progress = row.progress,
+                    onCancel = onCancel,
+                    onInstall = { onInstallMrj(e) },
+                    onDelete = { onDeleteMrj(e) },
+                    onUse = if (e.kind == com.abrah.nightmare.MrjCatalog.Kind.UPSCALER) null else ({ onUseMrj(e) }),
+                    // ⭐ Gated only when sure; otherwise a warning and the user's call (the user, 2026-12-09).
+                    unsupportedNote = when (e.fit) {
+                        com.abrah.nightmare.MrjCatalog.Fit.OK -> null
+                        com.abrah.nightmare.MrjCatalog.Fit.UNSURE -> stringResource(R.string.mrj_unsure)
+                        com.abrah.nightmare.MrjCatalog.Fit.NO -> stringResource(R.string.mrj_no_fit)
+                    }.takeUnless { row.installed },
+                )
+            }
+        }
         // ⚠⚠ One list state PER PAGE (`docs/UI.md` §4b): one LazyColumn serves every kind pill and the family
         // page, so a shared state opened Tools scrolled to row 25 of All, with its note off screen.
-        val listState = remember(kind, fp) { androidx.compose.foundation.lazy.LazyListState() }
+        // ⭐ Mr.J's list is read when his tab opens; a search needs it too.
+        if (mrjRows != null && kind == ModelKind.ALL && query.isNotBlank()) androidx.compose.runtime.LaunchedEffect(Unit) { if (mrjRows.isEmpty()) onLoadMrj(false) }
+        val upscalerNames = upscalers.associate { u -> u.spec.id to (u.spec.labelRes?.let { stringResource(it) } ?: u.spec.label) }
+        val listState = remember(kind, fp, musicPage) { androidx.compose.foundation.lazy.LazyListState() }
         LazyColumn(
             Modifier.fillMaxWidth().padding(top = 8.dp),
             state = listState,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             when {
+                musicPage -> {
+                    item {
+                        PageHeader(
+                            kindLabel(ModelKind.MUSIC), stringResource(R.string.mb_models_count, musicCount),
+                            MaterialTheme.colorScheme.tertiary, stringResource(R.string.music_note),
+                        ) { musicPage = false }
+                    }
+                    musicCards().forEach { it.show(this) }
+                    item { androidx.compose.foundation.layout.Spacer(Modifier.padding(bottom = 16.dp)) }
+                }
                 fp == null && kind == ModelKind.TOOLS -> {
                     item {
                         Text(
@@ -823,7 +874,7 @@ fun ModelsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    toolItems { true }
+                    toolCards().forEach { it.show(this) }
                 }
                 fp == null && kind == ModelKind.UPSCALE -> {
                     item {
@@ -843,7 +894,7 @@ fun ModelsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    faceItems()
+                    faceCards().forEach { it.show(this) }
                 }
                 fp == null && kind == ModelKind.MRJ && mrjRows != null -> {
                     item {
@@ -910,27 +961,7 @@ fun ModelsScreen(
                             lastKind = k
                             item(key = "mrjh_$k") { SectionHeader(mrjKindLabel(k)) }
                         }
-                        item(key = "mrj_" + row.entry.repo + "/" + row.entry.file) {
-                            val e = row.entry
-                            AddonCard(
-                                title = e.label,
-                                detail = stringResource(R.string.mrj_detail, mrjKindLabel(k)),
-                                installed = row.installed,
-                                sizeBytes = e.bytes,
-                                busy = busy,
-                                progress = row.progress,
-                                onCancel = onCancel,
-                                onInstall = { onInstallMrj(e) },
-                                onDelete = { onDeleteMrj(e) },
-                                onUse = if (e.kind == com.abrah.nightmare.MrjCatalog.Kind.UPSCALER) null else ({ onUseMrj(e) }),
-                                // ⭐ Gated only when sure; otherwise a warning and the user's call (the user, 2026-12-09).
-                                unsupportedNote = when (e.fit) {
-                                    com.abrah.nightmare.MrjCatalog.Fit.OK -> null
-                                    com.abrah.nightmare.MrjCatalog.Fit.UNSURE -> stringResource(R.string.mrj_unsure)
-                                    com.abrah.nightmare.MrjCatalog.Fit.NO -> stringResource(R.string.mrj_no_fit)
-                                }.takeUnless { row.installed },
-                            )
-                        }
+                        mrjItem(row)
                     }
                 }
                 fp == null && kind == ModelKind.MUSIC -> {
@@ -941,13 +972,13 @@ fun ModelsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    musicItems()
+                    musicCards().forEach { it.show(this) }
                 }
                 else -> {
                     if (fp == null) {
                         item { SearchBox(query, { query = it }) }
                         item {
-                            FamilyMenu(families.map { f -> f to pageCount(f) }) {
+                            FamilyMenu(families.map { f -> f to pageCount(f) }, musicCount, { musicPage = true }) {
                                 familyPage = it
                                 sub = SubKind.ALL
                             }
@@ -984,28 +1015,73 @@ fun ModelsScreen(
                             R.string.models_section_anima_qnn to rows.filter { it.spec.family == Family.ANIMA },
                         ).filter { it.second.isNotEmpty() }
                     } else listOf(null to rows)
-                    // ⭐ The search reaches every tab (#6288): video, upscalers and tools that match,
-                    // as their own tabs draw them. ⚠ Found FIRST, so "No models match" is not said over
-                    // them (the user, 2026-10-16: "WAN" said it above the Wan cards).
-                    val searchAll = fp == null && kind == ModelKind.ALL && query.isNotBlank()
-                    val neoHit = searchAll && video != null && matchesWords("neodragon video text image", query)
-                    val wanHits = if (!searchAll) emptyList()
-                        else wans.filter { matchesQuery(it.spec, query) || matchesWords("video wan motion", query) }
-                    val ups = if (!searchAll) emptyList()
-                        else upscalers.filter { matchesWords(it.spec.label + " upscale upscaler", query) }
-                    val tools = searchAll && (listOfNotNull(segmenter, parser, pose, depth) + controlnets.values + describe.values)
-                        .any { matchesWords(it.label, query) } || (searchAll && detailerWords != null && matchesWords(detailerWords, query)) ||
-                        (searchAll && interp != null && matchesWords(interp.label + " " + interpWords, query)) ||
-                        (searchAll && wholeBody != null && matchesWords(wholeBody.label + " " + wholeBodyWords, query))
-                    val musicHit = searchAll && music != null && matchesWords(music.label + " " + musicWords, query)
-                    val faces = searchAll && livePortraitWords != null && matchesWords(livePortraitWords, query)
-                    val otherHits = neoHit || wanHits.isNotEmpty() || ups.isNotEmpty() || faces || musicHit || tools
+                    // ⭐⭐ A search is ONE list, best match first, whatever kind of card each is ([searchHits]; the user,
+                    // 2026-12-22). In All it reaches every tab (#6288); under another chip, that chip's checkpoints.
+                    if (fp == null && query.isNotBlank()) {
+                        val card: @Composable (ModelRow) -> Unit = { row ->
+                            ModelCardV2(row, busy, onInstall, onCancel, { deleting = it }, onSelect, onRename = { renaming = it }, onTestNpu = onTestNpu, onToggleSpeed = onToggleSpeed, onRunOn = { runOnFor = it }, why = null)
+                        }
+                        fun checkpoint(row: ModelRow) = ModelHit(row.spec.label, typeWords(row.spec), row.installed || row.spec.isCustom) {
+                            item(key = "s_" + row.spec.id) { card(row) }
+                        }
+                        fun wan(row: ModelRow) = ModelHit(row.spec.label, typeWords(row.spec) + " video motion", row.installed) {
+                            videoModelItems(null, busy, {}, onCancel, {}, {}, listOf(row), onInstall, { deleting = it }, onUseWan, showNote = false)
+                        }
+                        val all = kind == ModelKind.ALL
+                        val mine = rows.filter { matchesKind(it.spec, kind) }
+                        val films = if (all) wans else emptyList()
+                        val hits = searchHits(buildList {
+                            mine.filterNot { it.unsupported() }.mapTo(this) { checkpoint(it) }
+                            if (!all) return@buildList
+                            films.filterNot { it.unsupported() }.mapTo(this) { wan(it) }
+                            if (video != null) add(ModelHit("Neodragon", "video text image", video.complete) {
+                                videoModelItems(
+                                    video, busy, onInstallVideo, onCancel, onConfirmDelete = { deletingVideo = true }, onUse = onUseVideo,
+                                    wans = emptyList(), onInstallWan = onInstall, onDeleteWan = { deleting = it }, onUseWan = onUseWan, showNote = false,
+                                )
+                            })
+                            addAll(musicCards())
+                            upscalers.mapTo(this) { u ->
+                                ModelHit(upscalerNames[u.spec.id] ?: u.spec.label, u.spec.label + " upscale upscaler", u.installed) { upscalerItems(listOf(u)) }
+                            }
+                            addAll(faceCards())
+                            addAll(toolCards())
+                            // ⚠ One already here is an import or an upscaler above: listed once. As on his tab, none this chip cannot run.
+                            val have = rows.map { it.spec.id }.toSet() + upscalers.map { it.spec.id }
+                            mrjRows.orEmpty().filter { it.entry.id !in have && (it.installed || it.entry.fit != com.abrah.nightmare.MrjCatalog.Fit.NO) }.mapTo(this) { r ->
+                                val e = r.entry
+                                val up = e.kind == com.abrah.nightmare.MrjCatalog.Kind.UPSCALER
+                                ModelHit(e.label, "mr.j mrj " + e.file + (if (up) " upscale upscaler" else " " + mrjKindKey(e)), r.installed) { mrjItem(r) }
+                            }
+                        }, query)
+                        for (h in hits) h.show(this)
+                        val not = searchHits((mine + films).filter { it.unsupported() }.map { if (it in films) wan(it) else checkpoint(it) }, query)
+                        if (not.isNotEmpty()) {
+                            item {
+                                SectionHeader(
+                                    stringResource(R.string.mb_section_unsupported, not.size),
+                                    collapsed = !showUnsupported,
+                                ) { showUnsupported = !showUnsupported }
+                            }
+                            if (showUnsupported) for (h in not) h.show(this)
+                        }
+                        if (hits.isEmpty() && not.isEmpty()) item {
+                            Text(
+                                stringResource(R.string.mb_no_match),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 16.dp),
+                            )
+                        }
+                        item { androidx.compose.foundation.layout.Spacer(Modifier.padding(bottom = 16.dp)) }
+                        return@LazyColumn
+                    }
                     for ((gi, group) in groups.withIndex()) {
                     val (heading, groupRows) = group
                     val sec = sectionsOf(
                         groupRows,
                         if (fp == null) kind else ModelKind.ALL,
-                        if (fp == null) query else "",
+                        "",
                         fp,
                         if (fp == null) SubKind.ALL else sub,
                     )
@@ -1019,52 +1095,68 @@ fun ModelsScreen(
                             )
                         }
                     }
-                    val card: @Composable (ModelRow) -> Unit = { row ->
-                        ModelCardV2(row, busy, onInstall, onCancel, { deleting = it }, onSelect, onRename = { renaming = it }, onTestNpu = onTestNpu, onToggleSpeed = onToggleSpeed, onRunOn = { runOnFor = it })
+                    val card: @Composable (ModelRow, String?) -> Unit = { row, why ->
+                        ModelCardV2(row, busy, onInstall, onCancel, { deleting = it }, onSelect, onRename = { renaming = it }, onTestNpu = onTestNpu, onToggleSpeed = onToggleSpeed, onRunOn = { runOnFor = it }, why = why)
                     }
                     // ⭐ All lists the video models too, inside the same three sections as the checkpoints (the user,
                     // 2026-10-24: "video models should show in All"): an installed Wan sits with the installed models,
                     // not 46 cards down. Drawn with the Video tab's own cards ([videoModelItems]), after the
                     // checkpoints of each section. ⚠ Neodragon only once installed or passed by the canary: the canary
                     // brings the QNN backend up, so it stays on the Video tab, the place 8 GB is about to be spent.
-                    val allVideo = fp == null && kind == ModelKind.ALL && query.isBlank() && gi == 0
+                    val allVideo = fp == null && kind == ModelKind.ALL && gi == 0
                     val neo = video?.takeIf { allVideo && (it.complete || it.supported == true) }
                     val neoIn = neo?.takeIf { it.complete }
                     val neoOut = neo?.takeIf { !it.complete }
                     val wansIn = if (allVideo) wans.filter { it.installed } else emptyList()
                     val wansOut = if (allVideo) wans.filter { !it.installed && it.build != null } else emptyList()
                     val wansNo = if (allVideo) wans.filter { !it.installed && it.build == null } else emptyList()
-                    fun androidx.compose.foundation.lazy.LazyListScope.videoPart(n: VideoRow?, w: List<ModelRow>) {
+                    fun androidx.compose.foundation.lazy.LazyListScope.videoPart(n: VideoRow?, w: List<ModelRow>, why: (@Composable (ModelRow) -> String)? = null) {
                         if (n != null || w.isNotEmpty()) videoModelItems(
                             n, busy, onInstallVideo, onCancel,
                             onConfirmDelete = { deletingVideo = true }, onUse = onUseVideo,
                             wans = w, onInstallWan = onInstall, onDeleteWan = { deleting = it }, onUseWan = onUseWan,
-                            showNote = false,
+                            showNote = false, why = why,
                         )
                     }
+                    // ⭐ Recommended (the user, 2026-12-22): only All with no search, and out of Available, so nothing is
+                    // listed twice.
+                    val rec = if (allVideo) recommendedRows(recommended, rows + wans) else emptyList()
+                    val recRows = rec.map { it.second }.toSet()
                     // ⭐ A model being downloaded sits in its own section above Installed (the user, 2026-12-09), out of
                     // Available, so the bar is the first thing on the list; it moves to Installed when it lands.
                     val dlRows = sec.available.filter { it.progress != null }
                     val dlWans = wansOut.filter { it.progress != null }
-                    val availRows = sec.available - dlRows.toSet()
-                    val availWans = wansOut - dlWans.toSet()
+                    val availRows = sec.available - dlRows.toSet() - recRows
+                    val availWans = wansOut - dlWans.toSet() - recRows
                     val nIn = sec.installed.size + wansIn.size + (if (neoIn != null) 1 else 0)
                     val nOut = availRows.size + availWans.size + (if (neoOut != null) 1 else 0)
                     val nNo = sec.unsupported.size + wansNo.size
                     if (dlRows.isNotEmpty() || dlWans.isNotEmpty()) {
                         item { SectionHeader(stringResource(R.string.mb_section_downloading)) }
-                        items(dlRows, key = { "d_" + it.spec.id }) { card(it) }
+                        items(dlRows, key = { "d_" + it.spec.id }) { card(it, null) }
                         videoPart(null, dlWans)
                     }
                     if (nIn > 0) {
                         item { SectionHeader(stringResource(R.string.mb_section_installed, nIn)) }
-                        items(sec.installed, key = { "i_" + it.spec.id }) { card(it) }
+                        items(sec.installed, key = { "i_" + it.spec.id }) { card(it, null) }
                         videoPart(neoIn, wansIn)
+                    }
+                    if (rec.isNotEmpty()) {
+                        item { SectionHeader(stringResource(R.string.mb_section_recommended)) }
+                        for ((pick, row) in rec) {
+                            if (row.spec.family == Family.WAN) videoPart(null, listOf(row)) { whyText(pick, it, caps) }
+                            else item(key = "r_" + row.spec.id) { card(row, whyText(pick, row, caps)) }
+                        }
                     }
                     if (nOut > 0) {
                         item { SectionHeader(stringResource(R.string.mb_section_available, nOut)) }
-                        items(availRows, key = { "a_" + it.spec.id }) { card(it) }
+                        items(availRows, key = { "a_" + it.spec.id }) { card(it, null) }
                         videoPart(neoOut, availWans)
+                    }
+                    // ⭐ Music in All (the user, 2026-12-22): its cards as its own tab draws them, installed or not.
+                    if (allVideo && musicCount > 0) {
+                        item { SectionHeader(kindLabel(ModelKind.MUSIC)) }
+                        musicCards().forEach { it.show(this) }
                     }
                     if (nNo > 0) {
                         item {
@@ -1074,11 +1166,11 @@ fun ModelsScreen(
                             ) { showUnsupported = !showUnsupported }
                         }
                         if (showUnsupported) {
-                            items(sec.unsupported, key = { "u_" + it.spec.id }) { card(it) }
+                            items(sec.unsupported, key = { "u_" + it.spec.id }) { card(it, null) }
                             videoPart(null, wansNo)
                         }
                     }
-                    if (sec.isEmpty && groups.size == 1 && !otherHits) {
+                    if (sec.isEmpty && groups.size == 1) {
                         item {
                             Text(
                                 stringResource(R.string.mb_no_match),
@@ -1088,36 +1180,6 @@ fun ModelsScreen(
                             )
                         }
                     }
-                    }
-                    if (searchAll) {
-                        if (neoHit || wanHits.isNotEmpty()) {
-                            item { SectionHeader(kindLabel(ModelKind.VIDEO)) }
-                            videoModelItems(
-                                if (neoHit) video else null, busy, onInstallVideo, onCancel,
-                                onConfirmDelete = { deletingVideo = true }, onUse = onUseVideo,
-                                wans = wanHits,
-                                onInstallWan = onInstall,
-                                onDeleteWan = { deleting = it },
-                                onUseWan = onUseWan,
-                                showNote = false,
-                            )
-                        }
-                        if (ups.isNotEmpty()) {
-                            item { SectionHeader(kindLabel(ModelKind.UPSCALE)) }
-                            upscalerItems(ups)
-                        }
-                        if (faces) {
-                            item { SectionHeader(kindLabel(ModelKind.FACES)) }
-                            faceItems()
-                        }
-                        if (musicHit) {
-                            item { SectionHeader(kindLabel(ModelKind.MUSIC)) }
-                            musicItems()
-                        }
-                        if (tools) {
-                            item { SectionHeader(kindLabel(ModelKind.TOOLS)) }
-                            toolItems { matchesWords(it, query) }
-                        }
                     }
                     item { androidx.compose.foundation.layout.Spacer(Modifier.padding(bottom = 16.dp)) }
                 }
@@ -1295,6 +1357,15 @@ fun ModelsScreen(
             body = stringResource(R.string.models_delete_whole_body_body, mb(wholeBody.onDisk), mb(wholeBody.bytes)),
             onConfirm = onDeleteWholeBody,
             onDismiss = { deletingWholeBody = false },
+        )
+    }
+
+    if (deletingSnapRef && snapRef != null) {
+        ConfirmDelete(
+            title = stringResource(R.string.models_delete_title, snapRef.label),
+            body = stringResource(R.string.models_delete_snapref_body, mb(snapRef.onDisk), mb(snapRef.bytes)),
+            onConfirm = onDeleteSnapRef,
+            onDismiss = { deletingSnapRef = false },
         )
     }
 
@@ -1582,6 +1653,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.videoModelItems(
     onDeleteWan: (ModelSpec) -> Unit,
     onUseWan: (ModelSpec) -> Unit,
     showNote: Boolean = true,
+    /** ⭐ Why a video model is recommended ([AddonCard]'s `why`). */
+    why: (@Composable (ModelRow) -> String)? = null,
 ) {
         if (row != null && showNote) item {
             Text(
@@ -1640,6 +1713,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.videoModelItems(
                 unsupportedNote = if (!wan.installed && wan.build == null) stringResource(R.string.cannot_run_it) else null,
                 queued = wan.queued,
                 queueable = wan.queueable,
+                why = why?.invoke(wan),
             )
         }
 }
@@ -1715,6 +1789,9 @@ private fun mb(bytes: Long): Long = bytes shr 20
 private fun gb(bytes: Long): String = String.format(java.util.Locale.ROOT, "%.1f", bytes / (1024.0 * 1024 * 1024))
 
 
+/** ⭐ What every music card is, for the search. */
+private const val MUSIC_WORDS = "music song audio lyrics sing"
+
 /** ⭐ The Mr.J tab's sorts; [NEWEST] is the default (the user's first pick, 2026-12-09). */
 internal enum class MrjSort(val label: Int) {
     NEWEST(R.string.lora_sort_newest), NAME(R.string.lora_sort_name), KIND(R.string.mrj_sort_kind), SIZE(R.string.mrj_sort_smallest)
@@ -1750,11 +1827,9 @@ internal fun mrjFilter(
     fits: Boolean,
     sort: MrjSort,
 ): List<com.abrah.nightmare.HarnessViewModel.MrjRow> {
-    val words = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
     val kept = rows.filter { r ->
         val e = r.entry
-        val hay = (e.label + " " + e.file + " " + e.repo).lowercase()
-        words.all { it in hay } &&
+        matchesWords(e.label + " " + e.file + " " + e.repo, query) &&
             (kind == null || mrjKindKey(e) == kind) &&
             (installed == null || r.installed == installed) &&
             (!fits || r.installed || e.fit != com.abrah.nightmare.MrjCatalog.Fit.NO)

@@ -74,6 +74,7 @@
     <string name="run_starting">正在启动…</string>
     <string name="run_forming_cd">正在成形的图片</string>
     <string name="run_preparing">准备中</string>
+    <string name="run_decoding">解码中</string>
     <string name="cancel_run">取消</string>
     <string name="stop_run_title">停止本次运行？</string>
     <string name="stop_run_body">已运行 %1$s。已完成的节点会保留结果，再次运行会从那里继续。</string>
@@ -113,7 +114,7 @@
     <string name="mask_tap_working">正在查找物体…</string>
     <string name="mask_tap_hint">点按物体即可选中。再点一次选中更多，再点一次取消选择。</string>
     <string name="tools">工具</string>
-    <string name="tools_note">在手机 CPU 上运行的小助手。接入流程即可使用。</string>
+    <string name="tools_note">小助手和附加组件。流程需要时会提示下载。</string>
     <string name="segmenter_about">在 Inpaint 蒙版中点按物体即可选中。在蒙版编辑器中勾选“Enable tap to select”即可使用。</string>
     <string name="download_source">下载源</string>
     <string name="download_source_note">从哪里下载模型文件。如果 Hugging Face 在你所在的地区很慢或无法访问，请修改此项，它对所有模型、超分模型、分割模型和视频模型都生效。</string>
@@ -634,12 +635,12 @@
     <string name="inspector_not_installed">%1$s · 未安装</string>
     <string name="inspector_cd_choose_tile">为%1$s选择图片</string>
     <string name="inspector_cd_edit_tile">编辑%1$s</string>
-    <string name="inspector_sweep_title">扫描%1$s</string>
+    <string name="inspector_sweep_title">批量%1$s</string>
     <string name="inspector_pick_up_to">最多选择 %1$d 项</string>
     <string name="inspector_from">"起始  %1$s"</string>
     <string name="inspector_to">"结束  %1$s"</string>
     <string name="inspector_step">"步长  %1$s"</string>
-    <string name="inspector_not_sweeping">未扫描，此控件保持当前值</string>
+    <string name="inspector_not_sweeping">未开启批量，此控件保持当前值</string>
     <string name="inspector_sweep_runs">%1$d 次运行 · %2$s</string>
     <string name="inspector_release">释放</string>
     <string name="inspector_arm">启用</string>
@@ -770,9 +771,9 @@
     <string name="save_count_gallery">已将 %1$s 保存到图库</string>
     <string name="save_nothing">没有可保存的内容</string>
     <string name="mask_objects_not_found">此图片中未找到%1$s，请绘制要重绘的区域</string>
-    <string name="batch_nothing_to_sweep_values">没有可扫描的内容，请检查取值</string>
+    <string name="batch_nothing_to_sweep_values">没有可批量处理的内容，请检查取值</string>
     <string name="batch_nothing_to_collect">没有可收集的内容，此图不会生成最终图片</string>
-    <string name="batch_two_endings">存在两个结尾（%1$s），扫描只能有一个</string>
+    <string name="batch_two_endings">存在两个结尾（%1$s），批量只能有一个</string>
     <string name="models_named_not_installed">尚未安装 %1$s</string>
     <string name="models_named_incomplete">%1$s 不完整：缺少 %2$s</string>
     <string name="hint_fixed_family_shape">此系列以固定的 %1$s 渲染并裁剪为所选形状，无需重新加载，但更宽的图片并不代表更大的图片</string>
@@ -784,6 +785,7 @@
     <string name="hint_sampler">采样器；蒸馏模型通常需要作者发布时指定的采样器</string>
     <string name="hint_prompt_cond">要绘制的内容，采样器通过 cond 连线读取</string>
     <string name="hint_what_draw">要绘制的内容</string>
+    <string name="prompt_prefix_title">前缀</string>
     <string name="prompt_prefix_label">%1$s 的固定提示词</string>
     <string name="prompt_prefix_hint">这个模型每次生成时都会加在你的提示词前面。保存在这台手机上，每个模型各自一份。</string>
     <string name="hint_negative">图片中要排除的内容</string>
@@ -815,7 +817,7 @@
     <string name="hint_loras">叠加在此检查点上的适配器</string>
     <string name="hint_controlnet">canny 查找照片边缘；depth 和 openpose 接收现成的深度图或姿势骨架</string>
     <string name="hint_ip_adapter">plus 复制参考图的主体和风格；face 跟随人脸</string>
-    <string name="hint_autosave">将每次运行保留到结果</string>
+    <string name="hint_autosave">将每次运行保留到结果。每张图片一个条目：保留最后的效果及其原图。</string>
     <string name="hint_auto_upscale">保留前先放大结果，上方图片仍作为放大前版本</string>
     <string name="hint_upscale_scale">放大倍数：若图片会超过 4096 px，则使用可容纳的最大尺寸</string>
     <string name="hint_video_prompt">要制作动画的内容</string>
@@ -843,6 +845,8 @@
     <string name="flow_flux_edit_about">适用于配备 8 Gen 3 或更新芯片（8 Gen 3 上为 alpha）的 FLUX.2 Klein、FLUX.3 Klein、Qwen Image 2.1、Fibo 2.0 Edit 或 MiniMax H3 Image。输入照片和提示词：整张图片会根据提示词重新渲染，而不是轻微调整。可将第二张图片连接到 reference 端口，并在提示词中称它们为 image 1 和 image 2。</string>
     <string name="flow_remove_bg_name">移除背景</string>
     <string name="flow_remove_bg_about">把照片的背景变为透明，保存为 PNG。头发和柔和的边缘依然柔和。Bria 的 RMBG 3.0，需要 8 Gen 3 或更新芯片。</string>
+    <string name="flow_snapref_name">一张图定角色</string>
+    <string name="flow_snapref_about">用 Anima 和 SnapRef 把你图片中的角色画进新场景。头发和脸保持一致；服装可能会变，请在提示词中描述。</string>
     <string name="flow_t2v_name">文生视频</string>
     <string name="flow_t2v_about">提示词生成视频。默认使用 Wan 2.2 Turbo（需要几分钟，效果好得多）；将视频节点切换为 Neodragon 约 30 秒生成 2 秒。</string>
     <string name="flow_i2v_name">图生视频</string>
@@ -894,7 +898,7 @@
     <string name="knob_allow_padding">允许填充</string>
     <string name="knob_auto_upscale">自动放大</string>
     <string name="knob_match_colours">匹配颜色</string>
-    <string name="knob_auto_colour">自动调色</string>
+    <string name="knob_auto_colour">色彩校正</string>
     <string name="knob_adjust_colours">调整颜色</string>
     <string name="knob_brightness">亮度</string>
     <string name="knob_contrast">对比度</string>
@@ -902,7 +906,7 @@
     <string name="knob_warmth">色温</string>
     <string name="hint_match_colours">保持输入图片的颜色：图生图、局部重绘以及修复面部或手部的结果都沿用它的颜色，不留色差接缝。没有输入图片且不修复时不起作用。</string>
     <string name="hint_auto_colour">修正发灰或偏色的图片：让暗部够暗、亮部够亮，并去除偏色。暖色场景仍保持温暖。</string>
-    <string name="hint_adjust_colours">显示四个滑块（亮度、对比度、饱和度、色温），在自动调色之后手动微调图片。点“立即应用”即可在上一张图片上看到变化，无需重新生成。</string>
+    <string name="hint_adjust_colours">亮度、对比度、饱和度和色温，在色彩校正之后应用。对屏幕上的图片和之后每张新图片生效。</string>
     <string name="hint_warmth">小于 0 更冷（偏蓝），大于 0 更暖（偏橙）。</string>
     <string name="knob_enlarge">放大 ×2</string>
     <string name="knob_fix_seed">修复种子</string>
@@ -933,16 +937,17 @@
     <string name="hint_fix_faces">生成后：找到每张脸，用同样的提示词和模型近距离重绘，再融合回去（ADetailer）。需要从 模型、工具 下载面部和手部检测器。每张脸多一次生成。</string>
     <string name="hint_fix_hands">生成后：找到每只手并近距离重绘，与修复面部相同。每只手多一次生成。</string>
     <string name="more_options">更多选项</string>
-    <string name="post_every_run">每次运行后</string>
     <string name="post_upscale_title">放大</string>
-    <string name="post_upscale_desc">保存前放大图片。上方的图片保持原样。</string>
-    <string name="post_upscale_now">放大</string>
+    <string name="post_upscale_desc">放大屏幕上的图片，以及之后每次运行的新图片。</string>
     <string name="post_colour_title">色彩校正</string>
-    <string name="post_colour_desc">修正发灰或偏色的图片：暗部更暗、亮部更亮、去除偏色。暖色场景仍保持温暖。</string>
-    <string name="post_colour_now">校正</string>
+    <string name="post_colour_desc">修正发灰或偏色的图片：暗部更暗、亮部更亮、去除偏色。暖色场景仍保持温暖。对屏幕上的图片和之后每张新图片生效。</string>
     <string name="post_adjust_title">调整颜色</string>
-    <string name="post_adjust_desc">亮度、对比度、饱和度和色温，在色彩校正之后应用。</string>
+    <string name="post_adjust_desc">亮度、对比度、饱和度和色温，在色彩校正之后应用。对屏幕上的图片和之后每张新图片生效。</string>
     <string name="post_adjust_now">调整</string>
+    <string name="post_failed">未更改：%1$s</string>
+    <string name="post_no_memory">手机内存不足</string>
+    <string name="cd_look_back">上一个效果</string>
+    <string name="cd_look_forward">下一个效果</string>
     <string name="post_processing">后期处理</string>
     <string name="more_options_on">已开启：%1$s</string>
     <string name="hint_detail_denoise">每张脸或每只手重绘的程度。0.4 保留姿势、修复细节；越高改动越大。</string>
@@ -961,7 +966,7 @@
         <item quantity="other">正在批量处理 %1$d 个种子</item>
     </plurals>
     <string name="log_labeled_status">%1$s · %2$s</string>
-    <string name="log_cd_release_seed_sweep">释放种子扫描</string>
+    <string name="log_cd_release_seed_sweep">释放种子批次</string>
     <string name="log_batching_knob">正在批量处理 %1$d 个%2$s值</string>
     <string name="log_batching_knob_values">正在批量处理 %1$d 个%2$s值：%3$s</string>
     <string name="log_cd_release_knob_batch">释放%1$s批次</string>
@@ -1165,6 +1170,10 @@
     <string name="shell_menu">菜单</string>
     <string name="views_info_cd">三种视图说明</string>
     <string name="current_model">当前模型</string>
+    <string name="cd_zoom_lock">锁定缩放</string>
+    <string name="cd_zoom_unlock">解锁缩放</string>
+    <string name="cd_pan_lock">锁定画布移动</string>
+    <string name="cd_pan_unlock">解锁画布移动</string>
     <string name="views_next_cd">下一个视图</string>
     <string name="views_choose_cd">选择视图</string>
     <string name="views_info_title">同一工作流的三种视图</string>
@@ -1305,6 +1314,7 @@
     <string name="hint_motion_mode">视频如何决定动作：姿势读取全身、手和脸（DWPose），原样直接使用你已有的姿势或深度视频</string>
     <string name="wan_motion_pose">姿势</string>
     <string name="wan_motion_as_is">原样</string>
+    <string name="cd_info_about">关于%1$s</string>
     <string name="inspector_cd_choice_info">%1$s 的各个选项是什么</string>
     <string name="motion_info_title">该用哪种模式</string>
     <string name="motion_info_pose">用于真人视频：跳舞、走路、挥手。从每一帧读取身体、手和脸，你的图片照着做。</string>
@@ -1432,8 +1442,8 @@
     <string name="inspector_sweep_prompts_note">每行一个提示词，最多 %1$d 个。每张图片依次使用下一个；节点上的其他设置不变。</string>
     <string name="inspector_sweep_prompts">%1$d 次运行，每个提示词一次</string>
     <string name="output_auto_upscale_on">此输出已放大每次渲染。取消勾选自动放大后才能选择</string>
-    <string name="inspector_sweep_this">遍历此参数</string>
-    <string name="inspector_sweeping">正在遍历 %1$s</string>
+    <string name="inspector_sweep_this">批量处理此参数</string>
+    <string name="inspector_sweeping">正在批量处理 %1$s</string>
     <string name="agent_clear_chat_title">删除此对话？</string>
     <string name="agent_clear_chat_body">对话及其附带的图片将被删除。设置会保留。</string>
     <string name="agent_profile_delete_title">删除设置 %1$s？</string>
@@ -1463,8 +1473,11 @@
     <string name="accent_teal">青色</string>
     <string name="accent_orange">橙色</string>
     <string name="accent_pink">粉色</string>
-    <string name="compare_handle_cd">与输入图片对比：向左拖动即可显示</string>
+    <string name="compare_handle_cd">对比：向左拖动查看之前的图片</string>
     <string name="compare_handle_state">已显示 %1$d%% 的输入图片</string>
+    <string name="compare_with">对比对象</string>
+    <string name="compare_with_previous">上一步</string>
+    <string name="compare_with_original">原图</string>
     <string name="sampling_fold">采样器、种子和 CFG</string>
     <string name="sampling_seed_value">种子 %1$s</string>
     <string name="sampling_cfg_value">CFG %1$s</string>
@@ -1502,6 +1515,14 @@
     <string name="models_delete_interp_body">释放 %1$d MB。重新获取需要下载 %2$d MB。开启平滑运动的视频节点会再次请求它。</string>
     <string name="whole_body_about">为动作迁移的姿势模式从每一帧读取人物的身体、手和脸（DWPose，Apache 2.0）。</string>
     <string name="models_delete_whole_body_body">释放 %1$d MB。重新获取需要下载 %2$d MB。姿势模式的动作迁移会再次请求它。</string>
+    <string name="snapref_about">让 Anima 凭一张图片画出同一角色，无需 LoRA（SnapRef v3，作者 0ppxnhximxr，CircleStone 非商业许可：不可用于商业用途）。</string>
+    <string name="models_delete_snapref_body">释放 %1$d MB。重新获取需要下载 %2$d MB。给 Anima 提供角色图片时会再次请求它。</string>
+    <string name="snapref_needs_chip">Anima 的角色参考需要 8 Elite 或更新芯片。移除参考图片即可不带参考生成</string>
+    <string name="snapref_characters">角色</string>
+    <string name="snapref_one">一个</string>
+    <string name="snapref_two">两个</string>
+    <string name="snapref_one_hint">两个：再加一张图片，每张一个角色。</string>
+    <string name="snapref_two_hint">每张图片一个角色。在提示词中写明有谁（1girl, 1boy 或 2girls）以及各自的位置，不要写“solo”。服装可能会混淆，请描述清楚。</string>
     <string name="wan_follow_picture">视频采用你的图片的比例；这里设置像素数量（832x480 用于快速尝试，1280x720 让人脸更清晰）。</string>
     <!-- MiniMax H3 (npu/H3Node.kt), video with sound -->
     <string name="video_model_h3">MiniMax H3（带声音）</string>
@@ -1531,9 +1552,9 @@
     <string name="dit_v69_npu">用 NPU 运行 Anima 和 MOSS（HexAnima 内核）</string>
     <string name="dit_v69_npu_hint">在此芯片上，Anima 和 MOSS-Image 通过 HexAnima 的内核在 NPU 上运行：首次下载 40 MB，然后每个模型只转换一次权重(Anima 约 2.5 GB；MOSS-Image 为 12 GB，原始文件会保留)。图像解码也在 NPU 上进行。如果生成失败，应用会关闭此选项，下次运行将使用 GPU 或 CPU。其他 DiT 模型使用 GPU 或 CPU。</string>
     <string name="dit_gpu">用 GPU 运行 DiT 模型</string>
-    <string name="dit_gpu_hint">FLUX.2 Klein 4B 在图形芯片（Adreno）上生成，而不是 NPU。比 8 Gen 2 更旧的手机无论此开关如何都会对 Klein 4B 使用它：在那里它取代 CPU，CPU 每张图最多要 20 分钟。会下载第二个引擎（23 MB）和 Q4_0 模型。比能用的 NPU 慢；生成时屏幕仍可操作。</string>
-    <string name="dit_taesd">GPU 上的快速解码器</string>
-    <string name="dit_taesd_hint">用一个很小的解码器把完成的图片转成像素，1024x1024 约 15 秒，接近完整解码器。关闭则使用模型的完整解码器，在那里需要几分钟。</string>
+    <string name="dit_gpu_hint">FLUX.2 Klein 4B 在图形芯片（Adreno）上生成，而不是 NPU。比 8 Gen 2 更旧的手机无论此开关如何都会对 Klein 4B 使用它：在那里它取代 CPU，CPU 每张图最多要 20 分钟。会下载第二个引擎（23 MB）和 Q4_0 模型。比能用的 NPU 慢；生成时屏幕仍可操作。在 8s Gen 3 和 8s Gen 4 上，FLUX.2 Klein 4B 使用 NPU，除非在该模型的“运行于”里选 GPU。</string>
+    <string name="dit_taesd">快速解码器</string>
+    <string name="dit_taesd_hint">用一个很小的解码器把完成的图片转成像素，1024x1024 约 15 秒，接近完整解码器。用于在 GPU 上运行的模型，以及 8s Gen 3 和 8s Gen 4 上的 Z-Image 和 Anima。关闭则使用模型的完整解码器，在那里需要几分钟。</string>
     <string name="speed_title">速度</string>
     <string name="speed_note">用少许细节换取更短的生成时间。</string>
     <string name="dit_spectrum">预测部分步骤（Anima、MOSS-Image，8 步及以上）</string>
@@ -1640,6 +1661,7 @@
     <string name="notification_free_memory">释放内存</string>
     <string name="notification_exit">退出</string>
     <!-- Music (ACE-Step 1.5) -->
+    <string name="hint_prompt_wan_t2v">也请描述背景和光线，或点按 ✨。</string>
     <string name="hint_prompt_music">歌曲的风格：曲风、乐器、人声、情绪和节奏。歌词写在“音乐”节点里</string>
     <string name="hint_negative_music">“音乐”不使用此项</string>
     <string name="knob_lyrics">歌词</string>
@@ -1717,4 +1739,21 @@
     <string name="fold_collapsed">已折叠</string>
     <string name="music_flash_about">ACE-Music V1 Flash（TimeDomain，ACE Music v1 Flash Community License）用于音乐：较新的模型，自己规划每首歌（速度、调性和结构），能用多种语言演唱。它在 NPU 上运行；需要 8 Elite 或更新的芯片。下载即表示接受它的许可证和可接受使用政策。在“音乐”节点的“模型”中选择。</string>
     <string name="music_flash_credit">由 [ACE Music](%1$s) 制作。使用即表示接受它的[许可证和可接受使用政策](%2$s)。</string>
+    <string name="mb_section_recommended">推荐</string>
+    <string name="rec_why">为什么推荐它？</string>
+    <string name="rec_what_quality">这部手机能画出的最细致、最精良的图片。</string>
+    <string name="rec_what_edit">出图快，还能按你的描述修改照片。</string>
+    <string name="rec_what_anime">专为动漫和插画打造。</string>
+    <string name="rec_what_fastest">最快也最小，适合随手尝试想法。</string>
+    <string name="rec_what_sdxl">清晰细腻的 SDXL 图片，不用久等。</string>
+    <string name="rec_what_video">用文字或图片生成短视频。</string>
+    <string name="rec_chip">已针对本机芯片优化。下载大小：%1$s。</string>
+    <string name="rec_chip_time">已针对本机芯片优化：一张 %2$s 的图片约 %1$d 秒。下载大小：%3$s。</string>
+    <string name="rec_chip_clip">已针对本机芯片优化：一段 5 秒的 %2$s 视频约 %1$d 秒。下载大小：%3$s。</string>
+    <string name="start_model_title">想从哪个模型开始？</string>
+    <string name="start_model_fastest">最快</string>
+    <string name="start_model_quality">最高画质</string>
+    <string name="start_model_size">下载大小：%1$s</string>
+    <string name="start_model_picture">图片尺寸 %1$s</string>
+    <string name="start_model_picture_time">%1$s，约 %2$d 秒</string>
 </resources>

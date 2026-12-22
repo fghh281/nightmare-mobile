@@ -46,7 +46,7 @@
 <string name="batch_runs">%1$d 回の実行</string>
 <string name="batch_one_run">1 回の実行</string>
 <string name="batch_kept">すべての実行は、生成したフローとともに結果に保持されます</string>
-<string name="batch_nothing_to_sweep">このキャンバスには、まだ変化させられるものがありません。サンプルノード、または数値を変えられるノードを追加してください</string>
+<string name="batch_nothing_to_sweep">このキャンバスには、まだバッチ処理できるものがありません。サンプルノード、または数値を変えられるノードを追加してください</string>
 <string name="batch_run_n">実行 %1$d</string>
 <string name="batch_progress">バッチ %1$d / %2$d</string>
 <string name="batch_stop">この実行で停止</string>
@@ -87,6 +87,7 @@
 <string name="run_starting">開始中…</string>
 <string name="run_forming_cd">生成中の画像</string>
 <string name="run_preparing">準備中</string>
+<string name="run_decoding">デコード中</string>
 <string name="cancel_run">キャンセル</string>
 <string name="stop_run_title">この実行を停止しますか？</string>
 <string name="stop_run_body">%1$s の間実行しています。すでに完了したノードの結果は残るため、再実行するとそこから続行できます。</string>
@@ -140,7 +141,7 @@
 <string name="mask_tap_working">オブジェクトを探しています…</string>
 <string name="mask_tap_hint">オブジェクトをタップすると選択できます。もう一度タップすると範囲が広がり、さらにもう一度タップすると解除されます。</string>
 <string name="tools">ツール</string>
-<string name="tools_note">スマホの CPU で動く小さなヘルパーです。フローに組み込んで使います。</string>
+<string name="tools_note">小さなヘルパーと追加機能です。必要になるとフローがダウンロードを案内します。</string>
 <string name="segmenter_about">インペイントのマスク内でオブジェクトをタップして選択します。マスクエディタで “Enable tap to select” をオンにしてください。</string>
 <string name="loras_title">LoRA</string>
 <string name="lora_experimental">このモデルに LoRA を使うと、描画が目に見えて遅くなることがあります。</string>
@@ -648,12 +649,12 @@
 <string name="inspector_not_installed">%1$s · 未インストール</string>
 <string name="inspector_cd_choose_tile">%1$s の画像を選択</string>
 <string name="inspector_cd_edit_tile">%1$s を編集</string>
-<string name="inspector_sweep_title">%1$s をスイープ</string>
+<string name="inspector_sweep_title">%1$s のバッチ</string>
 <string name="inspector_pick_up_to">最大 %1$d 個まで選択</string>
 <string name="inspector_from">\"from  %1$s\"</string>
 <string name="inspector_to">\"to  %1$s\"</string>
 <string name="inspector_step">\"step  %1$s\"</string>
-<string name="inspector_not_sweeping">スイープしていません。このつまみは値を保持します</string>
+<string name="inspector_not_sweeping">バッチはオフです。このつまみは値を保持します</string>
 <string name="inspector_sweep_runs">%1$d 回の実行 · %2$s</string>
 <string name="inspector_release">解除</string>
 <string name="inspector_arm">セット</string>
@@ -784,9 +785,9 @@
 <string name="save_count_gallery">%1$s をギャラリーに保存しました</string>
 <string name="save_nothing">保存するものがありません</string>
 <string name="mask_objects_not_found">この画像に %1$s は見つかりませんでした。描き直す範囲を塗ってください</string>
-<string name="batch_nothing_to_sweep_values">スイープするものがありません。値を確認してください</string>
+<string name="batch_nothing_to_sweep_values">バッチ処理するものがありません。値を確認してください</string>
 <string name="batch_nothing_to_collect">集めるものがありません。このグラフは最終画像を作りません</string>
-<string name="batch_two_endings">終端が2つあります（%1$s）。スイープには1つ必要です</string>
+<string name="batch_two_endings">終端が2つあります（%1$s）。バッチには1つ必要です</string>
 <string name="models_named_not_installed">%1$s はインストールされていません</string>
 <string name="models_named_incomplete">%1$s は不完全です：%2$s がありません</string>
 <string name="hint_fixed_family_shape">このファミリーは固定の %1$s でレンダリングし、形に合わせて切り抜きます。再読み込みは不要ですが、横に広い画像が大きな画像になるわけではありません</string>
@@ -798,6 +799,7 @@
 <string name="hint_sampler">サンプラーです。蒸留モデルでは通常、作者が公開したものが必要です</string>
 <string name="hint_prompt_cond">描く内容です：サンプラーは cond 配線を通じてこれを読みます</string>
 <string name="hint_what_draw">描く内容</string>
+<string name="prompt_prefix_title">プレフィックス</string>
 <string name="prompt_prefix_label">%1$s の固定プロンプト</string>
 <string name="prompt_prefix_hint">このモデルで生成するたびにプロンプトの前に付きます。この端末にモデルごとに保存されます。</string>
 <string name="hint_negative">画像に入れたくないもの</string>
@@ -829,7 +831,7 @@
 <string name="hint_loras">このチェックポイントの上に適用されるアダプター</string>
 <string name="hint_controlnet">canny は写真の輪郭を見つけます。depth と openpose は出来合いの深度マップやポーズスケルトンを使います</string>
 <string name="hint_ip_adapter">plus は参照画像の被写体とスタイルをコピーします。face は顔に追従します</string>
-<string name="hint_autosave">実行のたびに結果へ保持します</string>
+<string name="hint_autosave">実行のたびに結果へ保持します。画像ごとに1件、最後の仕上がりと元の画像を残します。</string>
 <string name="hint_auto_upscale">保持する前に結果を拡大します。上の画像は拡大前のままです</string>
 <string name="hint_upscale_scale">どれだけ大きくするか。4096 px を超える画像は、収まる最大のサイズになります</string>
 <string name="hint_video_prompt">何を動かすか</string>
@@ -857,6 +859,8 @@
 <string name="flow_flux_edit_about">FLUX.2 Klein、FLUX.3 Klein、Qwen Image 2.1、Fibo 2.0 Edit、MiniMax H3 Image を 8 Gen 3 以降で使えます（8 Gen 3 ではアルファ版）。写真とプロンプトを与えると、少しずつ寄せるのではなく、画像全体をそれに沿って再レンダリングします。2枚目の画像を参照ポートに接続し、プロンプトの中で image 1、image 2 と呼んでください。</string>
 <string name="flow_remove_bg_name">背景を削除</string>
 <string name="flow_remove_bg_about">写真の背景を透明にして PNG で保存します。髪や柔らかい輪郭はそのまま柔らかく残ります。Bria の RMBG 3.0、8 Gen 3 以降で使えます。</string>
+<string name="flow_snapref_name">1枚の画像からキャラクター</string>
+<string name="flow_snapref_about">画像のキャラクターを新しいシーンに描きます。Anima と SnapRef を使用します。髪と顔は保たれますが、服装は変わることがあるため、プロンプトに書いてください。</string>
 <string name="flow_t2v_name">テキストから動画</string>
 <string name="flow_t2v_about">プロンプトからクリップを作ります。デフォルトは Wan 2.2 Turbo（数分かかりますが格段に高品質）です。約30秒で2秒のクリップにするなら、動画ノードを Neodragon に切り替えてください。</string>
 <string name="flow_i2v_name">画像から動画</string>
@@ -908,7 +912,7 @@
 <string name="knob_allow_padding">パディングを許可</string>
 <string name="knob_auto_upscale">自動アップスケール</string>
 <string name="knob_match_colours">色を合わせる</string>
-<string name="knob_auto_colour">自動色補正</string>
+<string name="knob_auto_colour">色補正</string>
 <string name="knob_adjust_colours">色を調整</string>
 <string name="knob_brightness">明るさ</string>
 <string name="knob_contrast">コントラスト</string>
@@ -916,7 +920,7 @@
 <string name="knob_warmth">暖かさ</string>
 <string name="hint_match_colours">入力画像の色を保ちます。画像から画像、インペイント、顔や手の修正が、色の付いた継ぎ目なく元の色で戻ります。画像が入力されず、何も修正しない場合は何もしません。</string>
 <string name="hint_auto_colour">くすんだり色かぶりした画像を補正します。最も暗い部分を暗く、最も明るい部分を明るくし、色かぶりを取り除きます。暖かいシーンは暖かいままです。</string>
-<string name="hint_adjust_colours">自動色補正の後に、手動で画像を調整する4つのスライダー（明るさ、コントラスト、彩度、暖かさ）を表示します。「今すぐ適用」は、再レンダリングせずに最後の画像への変化を表示します。</string>
+<string name="hint_adjust_colours">明るさ、コントラスト、彩度、暖かさを、色補正の後に適用します。表示中の画像と、これから作る画像に適用されます。</string>
 <string name="hint_warmth">0 未満で寒色（青く）、0 より上で暖色（オレンジ寄り）になります。</string>
 <string name="knob_enlarge">×2 に拡大</string>
 <string name="knob_fix_seed">修正シード</string>
@@ -947,16 +951,17 @@
 <string name="hint_fix_faces">レンダリング後: 各顔を見つけて、このプロンプトとモデルで近づいて描き直し、なじませて戻します（ADetailer）。モデル → ツール の顔と手の検出器が必要です。顔ごとにレンダリングが増えます。</string>
 <string name="hint_fix_hands">レンダリング後: 各手を見つけて、顔を修正と同じように近づいて描き直します。手ごとにレンダリングが増えます。</string>
 <string name="more_options">その他のオプション</string>
-<string name="post_every_run">実行のたびに</string>
 <string name="post_upscale_title">アップスケール</string>
-<string name="post_upscale_desc">保持する前に画像を拡大します。上の画像はレンダリングされたままです。</string>
-<string name="post_upscale_now">アップスケール</string>
+<string name="post_upscale_desc">表示中の画像と、これから実行して作る画像を拡大します。</string>
 <string name="post_colour_title">色補正</string>
-<string name="post_colour_desc">くすんだり色かぶりした画像を補正します。暗部はより暗く、明部はより明るく、色かぶりを取り除きます。暖かいシーンは暖かいままです。</string>
-<string name="post_colour_now">補正</string>
+<string name="post_colour_desc">くすんだり色かぶりした画像を補正します。暗部はより暗く、明部はより明るく、色かぶりを取り除きます。暖かいシーンは暖かいままです。表示中の画像と、これから作る画像に適用されます。</string>
 <string name="post_adjust_title">色を調整</string>
-<string name="post_adjust_desc">明るさ、コントラスト、彩度、暖かさを、色補正の後に適用します。</string>
+<string name="post_adjust_desc">明るさ、コントラスト、彩度、暖かさを、色補正の後に適用します。表示中の画像と、これから作る画像に適用されます。</string>
 <string name="post_adjust_now">調整</string>
+<string name="post_failed">変更できませんでした：%1$s</string>
+<string name="post_no_memory">メモリが足りません</string>
+<string name="cd_look_back">前の仕上がり</string>
+<string name="cd_look_forward">次の仕上がり</string>
 <string name="post_processing">後処理</string>
 <string name="more_options_on">オン: %1$s</string>
 <string name="hint_detail_denoise">各顔や手をどれだけ描き直すか。0.4 ではポーズを保って細部を直し、高くすると変化が大きくなります。</string>
@@ -975,7 +980,7 @@
         <item quantity="other">%1$d 件のシードをバッチ処理中</item>
     </plurals>
 <string name="log_labeled_status">%1$s · %2$s</string>
-<string name="log_cd_release_seed_sweep">シードスイープを解除</string>
+<string name="log_cd_release_seed_sweep">シードのバッチを解除</string>
 <string name="log_batching_knob">%1$d 件の %2$s をバッチ処理中</string>
 <string name="log_batching_knob_values">%1$d 件の %2$s をバッチ処理中: %3$s</string>
 <string name="log_cd_release_knob_batch">%1$s バッチを解除</string>
@@ -1179,6 +1184,10 @@
 <string name="shell_menu">メニュー</string>
 <string name="views_info_cd">3 つのビューの説明</string>
 <string name="current_model">現在のモデル</string>
+<string name="cd_zoom_lock">拡大率を固定</string>
+<string name="cd_zoom_unlock">拡大率の固定を解除</string>
+<string name="cd_pan_lock">キャンバスの移動を固定</string>
+<string name="cd_pan_unlock">キャンバスの移動の固定を解除</string>
 <string name="views_next_cd">次のビュー</string>
 <string name="views_choose_cd">ビューを選択</string>
 <string name="views_info_title">1 つのフローの 3 つのビュー</string>
@@ -1319,6 +1328,7 @@
 <string name="hint_motion_mode">動画を動きに変える方法：Pose は全身・手・顔を読み取ります（DWPose）。As is は、すでにあるポーズ動画や深度動画を使います</string>
 <string name="wan_motion_pose">Pose</string>
 <string name="wan_motion_as_is">As is</string>
+<string name="cd_info_about">%1$s の説明</string>
 <string name="inspector_cd_choice_info">各 %1$s の役割</string>
 <string name="motion_info_title">どちらのモードを使うか</string>
 <string name="motion_info_pose">人物の実写動画向け：踊る、歩く、手を振るなど。全身・手・顔がすべてのフレームから読み取られ、あなたの画像がそれを再現します。</string>
@@ -1446,8 +1456,8 @@
 <string name="inspector_sweep_prompts_note">1 行に 1 つのプロンプト、最大 %1$d 個。画像ごとに次のプロンプトを使い、ノードのほかの設定はそのままです。</string>
 <string name="inspector_sweep_prompts">%1$d 回の実行、プロンプトごとに 1 回</string>
 <string name="output_auto_upscale_on">この出力はすでにすべての生成結果を拡大します。選択するには自動アップスケールをオフにしてください</string>
-<string name="inspector_sweep_this">このパラメータをスイープ</string>
-<string name="inspector_sweeping">%1$s をスイープ中</string>
+<string name="inspector_sweep_this">この設定をバッチ処理</string>
+<string name="inspector_sweeping">%1$s をバッチ処理中</string>
 <string name="agent_clear_chat_title">このチャットを削除しますか？</string>
 <string name="agent_clear_chat_body">会話と、それに添付された画像が削除されます。セットアップは残ります。</string>
 <string name="agent_profile_delete_title">セットアップ %1$s を削除しますか？</string>
@@ -1477,8 +1487,11 @@
 <string name="accent_teal">ティール</string>
 <string name="accent_orange">オレンジ</string>
 <string name="accent_pink">ピンク</string>
-<string name="compare_handle_cd">入力画像と比較：左へドラッグすると入力画像が表示されます</string>
+<string name="compare_handle_cd">比較：左へドラッグすると前の画像が見えます</string>
 <string name="compare_handle_state">入力画像を %1$d%% 表示中</string>
+<string name="compare_with">比較する相手</string>
+<string name="compare_with_previous">前のステップ</string>
+<string name="compare_with_original">元の画像</string>
 <string name="sampling_fold">スケジューラ、シード、CFG</string>
 <string name="sampling_seed_value">シード %1$s</string>
 <string name="sampling_cfg_value">CFG %1$s</string>
@@ -1516,6 +1529,14 @@
 <string name="models_delete_interp_body">%1$d MB を解放します。再取得には %2$d MB のダウンロードが必要です。スムーズモーションがオンの動画ノードは再度要求します。</string>
 <string name="whole_body_about">Motion transfer の Pose モードのために、全フレームから人物の体・手・顔を読み取ります (DWPose, Apache 2.0)。</string>
 <string name="models_delete_whole_body_body">%1$d MB を解放します。再取得には %2$d MB のダウンロードが必要です。Pose モードの Motion transfer は再度要求します。</string>
+<string name="snapref_about">LoRA なしで、1枚の画像から Anima に同じキャラクターを描かせます (SnapRef v3、作者 0ppxnhximxr、CircleStone 非商用ライセンス: 商用利用不可)。</string>
+<string name="models_delete_snapref_body">%1$d MB を解放します。再取得には %2$d MB のダウンロードが必要です。Anima にキャラクターの画像を渡すと再度要求されます。</string>
+<string name="snapref_needs_chip">Anima のキャラクター参照には 8 Elite 以降が必要です。参照画像を外すと、参照なしで生成できます</string>
+<string name="snapref_characters">キャラクター</string>
+<string name="snapref_one">1人</string>
+<string name="snapref_two">2人</string>
+<string name="snapref_one_hint">2人: 画像をもう1枚追加し、1枚に1人ずつ。</string>
+<string name="snapref_two_hint">1枚の画像に1人ずつ。プロンプトには誰がいるか (1girl, 1boy または 2girls) と立ち位置を書き、「solo」は外してください。服装は混ざることがあるため、書いておいてください。</string>
 <string name="wan_follow_picture">クリップはあなたの画像の形状になります；ここではピクセル数を設定します（手早く試すなら 832x480 相当、顔をシャープにするなら 1280x720 相当）。</string>
 <!-- MiniMax H3 (npu/H3Node.kt), video with sound -->
 <string name="video_model_h3">MiniMax H3（音声付き）</string>
@@ -1552,9 +1573,9 @@ Nightmare は、このモデルを使用する箇所に \"Powered by MiniMax-H3-
 <string name="dit_v69_npu">Anima と MOSS を NPU で実行 (HexAnima カーネル)</string>
 <string name="dit_v69_npu_hint">このチップでは Anima と MOSS-Image を HexAnima のカーネルで NPU 実行します。初回に 40 MB をダウンロードし、モデルごとに一度だけ変換済み重みを作成します(Anima は約 2.5 GB、MOSS-Image は 12 GB で元のファイルも残ります)。画像のデコードも NPU で行います。生成に失敗した場合、アプリはこの設定をオフにし、次回の実行では GPU または CPU を使います。他の DiT モデルは GPU または CPU で実行されます。</string>
 <string name="dit_gpu">DiT モデルで GPU を使用</string>
-<string name="dit_gpu_hint">FLUX.2 Klein 4B を、NPU の代わりにグラフィックスチップ (Adreno) で生成します。8 Gen 2 より古い端末では、この設定にかかわらず Klein 4B に GPU を使います：そこでは CPU の代わりとなり、CPU では1枚に最大20分かかりました。2つ目のエンジン (23 MB) と Q4_0 モデルのダウンロードが必要です。動作する NPU よりは遅いですが、生成中も画面は応答し続けます。</string>
-<string name="dit_taesd">GPU 上の高速デコーダ</string>
-<string name="dit_taesd_hint">完成した画像を、小さなデコーダで 1024x1024 でも約15秒でピクセルに変換します。完全なデコーダに近い品質です。オフの場合はモデルの完全なデコーダを使い、そちらは数分かかります。</string>
+<string name="dit_gpu_hint">FLUX.2 Klein 4B を、NPU の代わりにグラフィックスチップ (Adreno) で生成します。8 Gen 2 より古い端末では、この設定にかかわらず Klein 4B に GPU を使います：そこでは CPU の代わりとなり、CPU では1枚に最大20分かかりました。2つ目のエンジン (23 MB) と Q4_0 モデルのダウンロードが必要です。動作する NPU よりは遅いですが、生成中も画面は応答し続けます。8s Gen 3 と 8s Gen 4 では、FLUX.2 Klein 4B はモデルの「実行先」で GPU を選ばない限り NPU を使います。</string>
+<string name="dit_taesd">高速デコーダ</string>
+<string name="dit_taesd_hint">完成した画像を、小さなデコーダで 1024x1024 でも約15秒でピクセルに変換します。完全なデコーダに近い品質です。GPU で動くモデルと、8s Gen 3 / 8s Gen 4 の Z-Image と Anima が対象です。オフの場合はモデルの完全なデコーダを使い、そちらは数分かかります。</string>
 <string name="speed_title">速度</string>
 <string name="speed_note">少しのディテールと引き換えに、生成を短くします。</string>
 <string name="dit_spectrum">一部のステップを予測 (Anima、MOSS-Image、8 ステップ以上)</string>
@@ -1661,6 +1682,7 @@ Nightmare は、このモデルを使用する箇所に \"Powered by MiniMax-H3-
     <string name="notification_free_memory">メモリを解放</string>
     <string name="notification_exit">終了</string>
     <!-- Music (ACE-Step 1.5) -->
+<string name="hint_prompt_wan_t2v">背景と光も書くか、✨ をタップしてください。</string>
 <string name="hint_prompt_music">曲のスタイル：ジャンル、楽器、声、雰囲気、テンポ。歌詞は「音楽」ノードに書きます</string>
 <string name="hint_negative_music">「音楽」では使われません</string>
     <string name="knob_lyrics">歌詞</string>
@@ -1738,4 +1760,21 @@ Nightmare は、このモデルを使用する箇所に \"Powered by MiniMax-H3-
 <string name="fold_collapsed">折りたたみ済み</string>
     <string name="music_flash_about">音楽用の ACE-Music V1 Flash（TimeDomain、ACE Music v1 Flash Community License）：曲ごとにテンポ、キー、構成を自分で決め、多くの言語で歌う新しいモデル。NPU で動きます。8 Elite 以降が必要です。ダウンロードすると、そのライセンスと利用ポリシーに同意したことになります。「音楽」ノードのモデルで選びます。</string>
     <string name="music_flash_credit">[ACE Music](%1$s) で作成。使うと、その[ライセンスと利用ポリシー](%2$s)に同意したことになります。</string>
+    <string name="mb_section_recommended">おすすめ</string>
+    <string name="rec_why">おすすめの理由</string>
+    <string name="rec_what_quality">このスマートフォンで作れる、最も丁寧で細かい画像。</string>
+    <string name="rec_what_edit">画像を素早く作れて、変えたい点を書けば写真の編集もできます。</string>
+    <string name="rec_what_anime">アニメやイラスト向けのモデルです。</string>
+    <string name="rec_what_fastest">最も速くて最も小さいモデル。アイデアを試すのに向いています。</string>
+    <string name="rec_what_sdxl">くっきりと細かい SDXL の画像を、長く待たずに作れます。</string>
+    <string name="rec_what_video">文章や画像から短い動画を作ります。</string>
+    <string name="rec_chip">このスマートフォンのチップに最適化済み。ダウンロード：%1$s。</string>
+    <string name="rec_chip_time">このスマートフォンのチップに最適化済み。%2$s の画像 1 枚が約 %1$d 秒。ダウンロード：%3$s。</string>
+    <string name="rec_chip_clip">このスマートフォンのチップに最適化済み。%2$s の 5 秒の動画が約 %1$d 秒。ダウンロード：%3$s。</string>
+    <string name="start_model_title">どのモデルから始めますか？</string>
+    <string name="start_model_fastest">最速</string>
+    <string name="start_model_quality">最高画質</string>
+    <string name="start_model_size">ダウンロード：%1$s</string>
+    <string name="start_model_picture">画像サイズ %1$s</string>
+    <string name="start_model_picture_time">%1$s を約 %2$d 秒で</string>
 </resources>

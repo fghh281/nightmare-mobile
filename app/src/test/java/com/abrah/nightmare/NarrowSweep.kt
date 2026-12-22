@@ -79,3 +79,34 @@ class Narrow320ReferenceInspector : com.abrah.nightmare.canvas.ReferenceInspecto
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(qualifiers = "w320dp-h690dp-xxhdpi")
 class Narrow320Models : com.abrah.nightmare.ModelsScreenshotTest()
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(qualifiers = "w360dp-h780dp-xxhdpi")
+class Narrow360OptionRows : com.abrah.nightmare.canvas.OptionRowsTest()
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(qualifiers = "w320dp-h640dp-xxhdpi")
+class Narrow320OptionRows : com.abrah.nightmare.canvas.OptionRowsTest()
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(qualifiers = "w384dp-h832dp-xxhdpi")
+class Narrow384OptionRows : com.abrah.nightmare.canvas.OptionRowsTest()
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(qualifiers = "w360dp-h780dp-xxhdpi")
+class Narrow360LooksRow : com.abrah.nightmare.canvas.LooksRowTest()
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(qualifiers = "w320dp-h640dp-xxhdpi")
+class Narrow320LooksRow : com.abrah.nightmare.canvas.LooksRowTest()
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(qualifiers = "w384dp-h832dp-xxhdpi")
+class Narrow384LooksRow : com.abrah.nightmare.canvas.LooksRowTest()
+

@@ -177,11 +177,15 @@ class SdSampler(
         // ⭐ A mask picture on every inpaint node (GitHub #179): white = repaint, black = keep ([MASK_PORT]).
         if (inpaint) Port(MASK_PORT, "IMAGE") else null,
         // ⚠ Not on Fibo's inpaint: Bria allows a mask only with exactly one picture ([FIBO2_INPAINT], GitHub #179).
-        if ((family.edit && !(inpaint && family == Family.FIBO2)) || family == Family.SD15_SWAP || family == Family.SDXL_SWAP)
+        if ((family.edit && !(inpaint && family == Family.FIBO2)) || family == Family.SD15_SWAP || family == Family.SDXL_SWAP ||
+            // ⭐ …and on Anima the character SnapRef reads ([SnapRef], GitHub #182), and a second one's below.
+            SnapRef.takes(family, inpaint)
+        )
             Port("reference", "IMAGE") else null,
         // ⭐ Images 3 and 4 on a DiT edit (the user's call, 2026-10-21: up to 4 in all): sent after `reference`, whole,
         // bounded by [REF_MAX]. ⚠ Shown one at a time in the graph ([inputsFor]): wiring one reveals the next.
         *(if (family.edit && family.dit && !inpaint) EXTRA_REFS.map { Port(it, "IMAGE") }.toTypedArray() else emptyArray()),
+        if (SnapRef.takes(family, inpaint)) Port(SnapRef.SECOND, "IMAGE") else null,
         // ⭐⭐ SD 1.5 Swap's ControlNet picture — OPTIONAL: unwired, the picture
         // picked on the node is used ([CONTROL_IMAGE]). Swap only, for the same
         // reason `reference` is FLUX.2 only: a port that always errors is worse
@@ -191,8 +195,9 @@ class SdSampler(
     )
     override val outputs = listOf(Port("image", "IMAGE"))
 
-    /** ⭐ Growing reference ports: [EXTRA_REFS] each appear once the reference before it is wired (or it is). */
+    /** ⭐ Growing reference ports: [EXTRA_REFS] and a second character's each appear once the reference before is wired (or it is). */
     override fun inputsFor(node: Node): List<Port> = inputs.filter { port ->
+        if (port.name == SnapRef.SECOND) return@filter SnapRef.wired(family, inpaint, node)
         val i = EXTRA_REFS.indexOf(port.name)
         i < 0 || node.inputs[port.name] != null || node.inputs[if (i == 0) "reference" else EXTRA_REFS[i - 1]] != null
     }
@@ -365,12 +370,15 @@ class SdSampler(
          */
         const val SHIFT = "shift"
 
+        /** ⭐ The knob's end and the engine's: the knob stopped at 12 (Telegram #9517: a higher shift holds together in fewer steps). */
+        const val MAX_SHIFT = 20.0
+
         /** ⚠ Pure: the families whose sampler is a flow and takes [SHIFT]: every DiT picture model. */
         fun takesShift(family: Family): Boolean = family.dit && family != Family.WAN && family != Family.IRIS
 
         /** ⚠ Pure: the node's shift as the engine reads it, or null for the model's own (0, blank, nonsense). */
         fun shiftOf(p: Map<String, String>): String? =
-            p[SHIFT]?.trim()?.toDoubleOrNull()?.takeIf { it > 0.0 && it <= 20.0 }?.let { LoraSpec.number(it) }
+            p[SHIFT]?.trim()?.toDoubleOrNull()?.takeIf { it > 0.0 && it <= MAX_SHIFT }?.let { LoraSpec.number(it) }
 
         /**
          * ⭐⭐ SD 1.5 Swap's ControlNet ([SwapInputs]): the type, its strength and
@@ -546,7 +554,8 @@ class SdSampler(
          * ⭐⭐ Whether a node of [type] with params [p] runs under [PadRule.ZOOM]:
          * every image-to-image sampler except a FLUX.2 edit with *Allow
          * padding* (that one KEEPS its bars, [PadRule.PAD]). The same answer
-         * [padRuleOf] gives, from the params alone, so the run can ask it.
+         * [padRuleOf] gives, from the params alone, so the run can ask it. ⚠ But for an edit without *Allow padding*,
+         * whose editor no longer lets the frame leave the photo: one saved zoomed out before that still renders so.
          */
         fun zoomsOut(type: String, p: Map<String, String>): Boolean {
             val t = ALL.firstOrNull { it.name == type } ?: return false
@@ -563,6 +572,9 @@ class SdSampler(
         fun padFill(type: String, p: Map<String, String>): String =
             if (zoomsOut(type, p)) CropNode.PAD_BLUR else p[CropNode.PAD] ?: CropNode.PAD_BLACK
 
+        /** ⭐ An image edit's node type: the ones with the *Allow padding* switch ([ALLOW_PAD]). */
+        fun isEdit(type: String): Boolean = ALL.firstOrNull { it.name == type }?.let { it.family.edit && !it.inpaint } == true
+
         /** Whether [node] is a FLUX.2 edit that may pad — [padRuleOf] asks. */
         fun allowsPad(node: Node): Boolean {
             val t = ALL.firstOrNull { it.name == node.type } ?: return false
@@ -578,6 +590,15 @@ class SdSampler(
         fun padOptions(family: Family, inpaint: Boolean): List<String> =
             if (inpaint || family.edit) listOf(CropNode.PAD_BLACK, CropNode.PAD_BLUR, CropNode.PAD_GREEN)
             else listOf(CropNode.PAD_BLACK, CropNode.PAD_BLUR)
+
+        /**
+         * The part of a reference its editor chose. ⚠⚠ Target size **0, 0**: the region at its OWN pixels, as an inpaint keeps
+         * the photo's own resolution. A size here would fit the reference to the output canvas, which it must not be.
+         */
+        internal fun referenceRegion(bmp: android.graphics.Bitmap, p: Map<String, String>, port: String): android.graphics.Bitmap {
+            val (x, y, w, h) = SnapRef.cropParams(port).map { p[it]?.toFloatOrNull() }
+            return CropNode.render(bmp, x ?: 0f, y ?: 0f, w ?: 1f, h ?: 1f, 0, 0, CropNode.PAD_BLACK).first
+        }
 
         const val REF_X = "ref_x"
         const val REF_Y = "ref_y"
@@ -815,7 +836,8 @@ class SdSampler(
          * area painted flat grey ([InpaintPixels.greyMasked], what diffusers' `BriaFiboEditPipeline` does with a mask),
          * sent as a plain EDIT like Klein's ([runDitEditCut]: no mask to the engine, strength 1), and [finishInpaint]
          * keeps every pixel outside the mask. ⚠ No `reference` port: Bria allows a mask only with exactly one picture.
-         * `docs/FIBO2.md` §2e.
+         * ⭐ S25, 1.6.450, 512 cut: 4 of 4 pictures put the shed in the mask, whether the prompt described the fill or
+         * said "replace the tree with ..."; about 70 s. `docs/FIBO2.md` §2e.
          */
         val FIBO2_INPAINT = SdSampler("fibo2.inpaint", Family.FIBO2, inpaint = true)
         /**
@@ -853,16 +875,15 @@ class SdSampler(
             SD15, SD15_SWAP, SDXL, SDXL_SWAP, ANIMA, FLUX2, ZIMAGE, QWEN21, KREA2, ANIMA_DIT, IRIS, MOSS, IDEOGRAM, FLUX3, FLUX1, FIBO2, H3IMAGE,
             SD15_INPAINT, SD15_SWAP_INPAINT, SDXL_INPAINT, SDXL_SWAP_INPAINT, ANIMA_INPAINT,
             ZIMAGE_INPAINT, QWEN21_INPAINT, KREA2_INPAINT, ANIMA_DIT_INPAINT, MOSS_INPAINT, FLUX2_INPAINT,
-            FLUX1_INPAINT,
+            FLUX1_INPAINT, FIBO2_INPAINT,
         )
 
         /**
-         * ⚠ Built but NOT registered (GitHub #179): the S25's first leg (2026-12-14, `docs/FIBO2.md` §2e) greyed the
-         * tree and Fibo drew a new tree there, and the asked-for shed on the house outside the mask. It joins [ALL]
-         * (so the pickers, the palette and Use offer it) once the plain and redraw legs show an edit that lands in the
-         * mask. Tests run it through `Executor(types = NODE_TYPES + HELD)`.
+         * ⚠ Built but NOT registered: a node type waits here, out of the pickers, the palette and Use, until its legs on
+         * a phone pass; the `inpaint` harness op and tests still run it. Empty since 1.6.451: Fibo's inpaint
+         * ([FIBO2_INPAINT], GitHub #179) joined [ALL] when the grey leg put the asked-for shed in the mask 4 of 4.
          */
-        val HELD = listOf(FIBO2_INPAINT)
+        val HELD: List<SdSampler> = emptyList()
 
         /**
          * ⭐⭐ The type a graph should use for [family] and [inpaint] — the one
@@ -1199,7 +1220,7 @@ class SdSampler(
             hintRes = R.string.hint_cfg_distilled,
         ),
         // ⭐ GitHub #129: the flow shift, 0 = the model's own ([SHIFT]).
-        if (takesShift(family)) Widget(SHIFT, "float", "0.0", 0.0, 12.0, fine = true, hintRes = R.string.hint_flow_shift) else null,
+        if (takesShift(family)) Widget(SHIFT, "float", "0.0", 0.0, MAX_SHIFT, fine = true, hintRes = R.string.hint_flow_shift) else null,
         // ⭐ The hint goes on WIDTH alone, not on both: it describes the pair,
         // and saying it twice under two adjacent sliders is noise.
         Widget(
@@ -1300,6 +1321,8 @@ class SdSampler(
         val withBudget = (if (capped == null) key else key.copy(memoryBudget = capped))
             .let { k -> if (takesShift(family)) k.copy(flowShift = shiftOf(p)) else k }
             .let { k -> if (H3ImageEdit.isFor(family) && H3ImageEdit.startsFrom(node.copy(params = p))) k.copy(plainStart = true) else k }
+            // ⭐ On the NPU whatever "Runs on" says: the adapter was measured nowhere else.
+            .let { k -> SnapRef.characters(family, inpaint, node).let { n -> if (n > 0) k.copy(snapRef = n, npu = true) else k } }
         return if (editOnNpu(family, pictures, ModelCatalog.byId(key.model), DeviceProbe.caps())) withBudget.copy(npu = true) else withBudget
     }
 
@@ -1632,12 +1655,13 @@ class SdSampler(
         // path rejoins at [runDitMasked] and returns before any op endpoint is
         // touched. `docs/MODELS.md` §9.
         if (family.dit && !inpaint) {
+            if (SnapRef.wired(family, inpaint, node)) checkSnapRef(ctx, node, p)
             return runDit(
                 ctx, node, p, prompt,
                 inputs["image"] as? Value.Image,
                 inputs["reference"] as? Value.Image,
                 w, h,
-                extraRefs = EXTRA_REFS.mapNotNull { inputs[it] as? Value.Image },
+                extraRefs = (listOf(SnapRef.SECOND) + EXTRA_REFS).mapNotNull { inputs[it] as? Value.Image },
             )
         }
         val aspect = nodeAspect(node)
@@ -2505,6 +2529,17 @@ class SdSampler(
         )))
     }
 
+    /** ⭐ A reference on Anima: refused by name on a chip that cannot run it, the download offered where it is missing ([SnapRef]). */
+    private fun checkSnapRef(ctx: NodeCtx, node: Node, p: Map<String, String>) {
+        val app = ctx.android ?: return
+        if (!SnapRef.runsOn(DeviceProbe.caps(), DitRoute.hexAnima(ModelCatalog.byId(p["model"].orEmpty())))) {
+            throw IllegalStateException(ctx.text(R.string.snapref_needs_chip, "A character reference on Anima needs an 8 Elite or newer. Remove the reference picture to render without it"))
+        }
+        if (!SnapRef.isInstalled(app, SnapRef.characters(family, inpaint, node))) {
+            throw NeedsDownload(NeedsDownload.SNAPREF, "node \"${node.id}\": ${SnapRef.LABEL} is not installed (Models, Tools)")
+        }
+    }
+
     private suspend fun runDit(
         ctx: NodeCtx,
         node: Node,
@@ -2514,7 +2549,7 @@ class SdSampler(
         reference: Value.Image?,
         w0: Int,
         h0: Int,
-        /** ⭐ Images 3 and 4 ([EXTRA_REFS]), in order. */
+        /** ⭐ Images 3 and 4 ([EXTRA_REFS]) or a second character ([SnapRef.SECOND]), in order. */
         extraRefs: List<Value.Image> = emptyList(),
     ): Value {
         // ⚠ [ModelCatalog.ditSnap], not a local copy: the size control offers
@@ -2580,16 +2615,7 @@ class SdSampler(
                 ?: throw IllegalStateException(
                     "node \"${node.id}\": reference image ${it.id} is no longer in the store"
                 )
-            // ⚠⚠ Target size **0, 0** — the region at its OWN pixels, the same
-            // way an inpaint keeps the photo's own resolution. Passing `w, h`
-            // here would fit the reference to the output canvas, which is
-            // exactly what a reference must not be.
-            val (region, _) = CropNode.render(
-                bmp,
-                p[REF_X]?.toFloatOrNull() ?: 0f, p[REF_Y]?.toFloatOrNull() ?: 0f,
-                p[REF_W]?.toFloatOrNull() ?: 1f, p[REF_H]?.toFloatOrNull() ?: 1f,
-                0, 0, CropNode.PAD_BLACK,
-            )
+            val region = referenceRegion(bmp, p, "reference")
             // ⭐ …then bounded, if the node asks for it. Default [REF_ORIGINAL]
             // sends the region exactly as it is.
             ImageStore.encodePng(boundReference(region, p[REF_MAX]))
@@ -2630,11 +2656,15 @@ class SdSampler(
                     else "(a reference is encoded at the CANVAS, not at its own size)"
             )
         }
-        val extraPngs = extraRefs.map { r ->
+        val inputs2 = SnapRef.takes(family, inpaint)
+        val extraPngs = extraRefs.mapIndexed { i, r ->
             val bmp = ctx.images.get(r.id)
                 ?: throw IllegalStateException("node \"${node.id}\": reference image ${r.id} is no longer in the store")
-            ImageStore.encodePng(boundReference(bmp, p[REF_MAX]))
+            // ⭐ Anima's second character has a crop of its own ([SnapRef.CROP2]); images 3 and 4 of an edit have none.
+            val part = if (inputs2 && i == 0 && SnapRef.CROP2.any { it in p }) referenceRegion(bmp, p, SnapRef.SECOND) else bmp
+            ImageStore.encodePng(boundReference(part, p[REF_MAX]))
         }
+        if (inputs2) extraPngs.firstOrNull()?.let { RunFacts.engineLine("[ref] second character ${dims(it)}") }
         val references = listOfNotNull(png.takeIf { photoAsRef }, referencePng) + extraPngs
         // ⭐ H3 Image holds the canvas and every picture it reads in one DiT block, so they share the phone's area.
         if (h3Edit) {
@@ -2701,6 +2731,7 @@ class SdSampler(
             is Ops.Result.Err -> throw OpFailure("generate", r.code, r.body)
         }
         val bmp = android.graphics.BitmapFactory.decodeByteArray(out.png, 0, out.png.size)
+            ?.let { if (MossGrid.appliesTo(family)) MossGrid.clean(it) else it }
             ?: throw IllegalStateException("node \"${node.id}\": the engine's picture would not decode")
         if (matte) return matteCut(ctx, node, p, bmp, framed!!, source!!)
         val made = matched(ctx, p, Value.Image(ctx.images.put(bmp), bmp.width, bmp.height), framed)
@@ -3137,18 +3168,23 @@ object MediaOutputNode : NodeType {
      * is cached, so moving a slider re-runs this node alone.
      */
     private fun colour(ctx: NodeCtx, params: Map<String, String>, img: Value.Image): Value.Image {
+        val bmp = ctx.images.get(img.id) ?: return img
+        val done = coloured(bmp, params) ?: return img
+        return Value.Image(ctx.images.put(done), done.width, done.height)
+    }
+
+    /** ⭐ The colour steps on [bmp], or null when none is on. ⚠ One function for a Run and for [PostLooks]. */
+    fun coloured(bmp: android.graphics.Bitmap, params: Map<String, String>): android.graphics.Bitmap? {
         val auto = params[AUTO_COLOR].equals("true", ignoreCase = true)
         val manual = params[ADJUST].equals("true", ignoreCase = true)
-        if (!auto && !manual) return img
-        val bmp = ctx.images.get(img.id) ?: return img
+        if (!auto && !manual) return null
         var px = ColorTools.pixels(bmp)
         if (auto) px = ColorTools.autoColor(px)
         if (manual) {
             fun v(k: String) = params[k]?.toFloatOrNull() ?: 0f
             px = ColorTools.adjust(px, v(BRIGHTNESS), v(CONTRAST), v(SATURATION), v(WARMTH))
         }
-        val done = ColorTools.bitmap(px, bmp.width, bmp.height)
-        return Value.Image(ctx.images.put(done), done.width, done.height)
+        return ColorTools.bitmap(px, bmp.width, bmp.height)
     }
 
     private suspend fun enlarged(ctx: NodeCtx, node: Node, media: Value, params: Map<String, String>): Value {

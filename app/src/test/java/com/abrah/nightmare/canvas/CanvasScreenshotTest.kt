@@ -351,6 +351,60 @@ open class CanvasScreenshotTest {
         }
     }
 
+    /** ⭐ Character from one picture ([snapRefWorkflow]) in the Default view as it opens: the prompt, then the picture. */
+    @Test
+    fun theCharacterFlowInTheNodesView() = shoot("screen-nodes-snapref") {
+        androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
+            CanvasScreen(
+                version = GOLDEN_VERSION, state = opened(snapRefWorkflow()), types = NODE_TYPES, status = emptyMap(),
+                busy = false, image = null, onGesture = {}, onRun = {}, onBack = {},
+                mainView = com.abrah.nightmare.MainView.NODES, nodesVertical = true,
+            )
+        }
+    }
+
+    /** ⭐ …and the whole graph, the picture on `reference`. */
+    @Test
+    fun theCharacterFlowOnTheCanvas() = shoot("screen-snapref") {
+        androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
+            CanvasScreen(
+                version = GOLDEN_VERSION, state = opened(snapRefWorkflow()), types = NODE_TYPES, status = emptyMap(),
+                busy = false, image = null, onGesture = {}, onRun = {}, onBack = {},
+            )
+        }
+    }
+
+    /** ⭐ …with Two chosen on it: the second picture's node, wired to the port that showed up. */
+    @Test
+    fun theCharacterFlowWithTwoOnTheCanvas() = shoot("screen-snapref-two") {
+        androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
+            CanvasScreen(
+                version = GOLDEN_VERSION, state = opened(snapRefWorkflow()).addReference("character", "", NODE_TYPES), types = NODE_TYPES, status = emptyMap(),
+                busy = false, image = null, onGesture = {}, onRun = {}, onBack = {},
+            )
+        }
+    }
+
+    /** ⭐ Both characters' pictures, side by side on the node and as two tiles in the Default view (the user, 2026-12-22). */
+    private fun twoPictures(): Pair<CanvasState, (String) -> androidx.compose.ui.graphics.ImageBitmap?> {
+        val st = opened(snapRefWorkflow()).addReference("character", "", NODE_TYPES)
+        val second = st.workflow.graph.byId.getValue("character").inputs.getValue("reference_2").node
+        val pics = mapOf("a" to stripeSource(200, 320), "b" to stripeSource(320, 240))
+        return st.setParam("image", "uri", "/a.png").setParam(second, "uri", "/b.png")
+            .copy(previews = mapOf("image" to ("a" to 200f / 320f), second to ("b" to 320f / 240f))) to { id -> pics[id] }
+    }
+
+    @Test
+    fun bothCharactersOnTheCanvas() = shoot("screen-snapref-two-pictures") {
+        val (st, images) = twoPictures()
+        androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
+            CanvasScreen(
+                version = GOLDEN_VERSION, state = st, types = NODE_TYPES, status = emptyMap(),
+                busy = false, image = null, imageFor = images, onGesture = {}, onRun = {}, onBack = {},
+            )
+        }
+    }
+
     @Test
     fun theNodesViewTopToBottom() = shoot("screen-nodes-vertical") {
         androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
@@ -618,7 +672,6 @@ open class CanvasScreenshotTest {
                 onSetParam = { _, _, _ -> },
                 onDelete = {},
                 onReset = {},
-                onApplyPostNow = {},
             )
         }
     }
@@ -647,10 +700,10 @@ open class CanvasScreenshotTest {
             NodeInspectorBody(
                 nodeId = "output",
                 node = Node(
-                    "output", "core.output",
-                    params = mapOf(com.abrah.nightmare.MediaOutputNode.UPSCALE to "true"),
+                    // ⭐ The retired Upscale node keeps its pair; an Output has one frame (the user, 2026-12-22).
+                    "output", com.abrah.nightmare.UpscaleNode.name,
                 ),
-                type = NODE_TYPES["core.output"],
+                type = NODE_TYPES[com.abrah.nightmare.UpscaleNode.name],
                 onSetParam = { _, _, _ -> },
                 onDelete = {},
                 onReset = {},
@@ -1282,6 +1335,32 @@ open class CanvasScreenshotTest {
         }
     }
 
+    /** ⭐ GitHub #208: the same frame, saved zoomed out past the photo, under each rule an image input can have. */
+    private fun zoomedOut(name: String, rule: com.abrah.nightmare.PadRule, pad: String?) = shoot(name) {
+        Surface(Modifier.fillMaxSize()) {
+            CropEditor(
+                source = stripes(480, 640), rect = CropRect(-0.167f, 0f, 1.333f, 1f), onChange = {},
+                outW = 704, aspect = 1f, rule = rule, pad = pad,
+            )
+        }
+    }
+
+    /** An image edit: the zoom stops where the photo fills the frame, so no bar is left. */
+    @Test
+    fun anEditStopsAtThePhoto() = zoomedOut("crop-edit-fills", com.abrah.nightmare.PadRule.NEVER, null)
+
+    /** …with *Allow padding* on, the bars are the Pad choice. */
+    @Test
+    fun anEditMayPadWhenAsked() = zoomedOut("crop-edit-allow-padding", com.abrah.nightmare.PadRule.PAD, com.abrah.nightmare.CropNode.PAD_GREEN)
+
+    /** Plain image to image: the bars are context, cut from the output, drawn as a checkerboard. */
+    @Test
+    fun imageToImageZoomsOut() = zoomedOut("crop-i2i-zoomed-out", com.abrah.nightmare.PadRule.ZOOM, null)
+
+    /** Inpaint: the bars are masked, drawn blue. */
+    @Test
+    fun inpaintOutpaints() = zoomedOut("crop-inpaint-outpaint", com.abrah.nightmare.PadRule.OUTPAINT, null)
+
     /**
      * ⚠ …and a TALL frame in portrait, which the old sizing also broke: a 3:4
      * output is 1.33x as tall as it is wide, so deriving the height from the
@@ -1430,6 +1509,68 @@ open class ReferenceInspectorScreenshotTest {
     /** ⚠ The two tabs, and the picture must sit in the same place in both. */
     @Test fun popupCropTab() = shoot("flux-popup-crop", 0)
     @Test fun popupReferenceTab() = shoot("flux-popup-reference", 1)
+
+    /** ⭐ Anima's character picture ([com.abrah.nightmare.SnapRef]): the same Reference tab, without FLUX.2's size and denoise lines. */
+    @Test fun animaReferenceTab() = captureRoboImage(filePath = com.abrah.nightmare.goldenPath(this, "anima-popup-reference")) {
+        NightmareTheme(darkTheme = true) {
+            Surface(Modifier.fillMaxSize()) {
+                NodeInspectorBody(
+                    nodeId = "character",
+                    node = Node(
+                        "character", "animadit.sample",
+                        params = mapOf("model" to "anima_turbo_1_1", "width" to "832", "height" to "1216"),
+                        inputs = sources("reference" to "image", "prompt" to "prompt"),
+                    ),
+                    type = NODE_TYPES["animadit.sample"],
+                    onSetParam = { _, _, _ -> },
+                    onDelete = {},
+                    onReset = {},
+                    refSource = stripeSource(200, 320),
+                    inlinePopupTab = 0,
+                )
+            }
+        }
+    }
+
+    /** ⭐ One character or two on the node itself ([com.abrah.nightmare.SnapRef.characters]): the choice and what Two asks of the prompt. */
+    @Test fun animaOneCharacter() = characters("anima-characters-one", "reference" to "image")
+    @Test fun animaTwoCharacters() = characters("anima-characters-two", "reference" to "image", "reference_2" to "image_2")
+    /** ⚠ …and the second not chosen yet: a + in its place. */
+    @Test fun animaSecondNotChosen() = characters("anima-characters-two-empty", "reference" to "image", "reference_2" to "image_2", second = false)
+
+    /** ⭐ Each has the editor the one reference has, on a tab of its own; the second shows its own crop. */
+    @Test @Config(qualifiers = "+h1750dp") fun animaSecondReferenceTab() = characters("anima-popup-reference-two", "reference" to "image", "reference_2" to "image_2", tab = 1)
+
+    private fun characters(name: String, vararg pictures: Pair<String, String>, second: Boolean = true, tab: Int? = null) =
+        captureRoboImage(filePath = com.abrah.nightmare.goldenPath(this, name)) {
+            NightmareTheme(darkTheme = true) {
+                Surface(Modifier.fillMaxSize()) {
+                    NodeInspectorBody(
+                        nodeId = "character",
+                        node = Node(
+                            "character", "animadit.sample",
+                            params = mapOf(
+                                "model" to "anima_turbo_1_1", "width" to "832", "height" to "1216",
+                                "ref2_x" to "0.25", "ref2_y" to "0.25", "ref2_w" to "0.5", "ref2_h" to "0.5",
+                            ),
+                            inputs = sources("prompt" to "prompt", *pictures),
+                        ),
+                        type = NODE_TYPES["animadit.sample"],
+                        onSetParam = { _, _, _ -> },
+                        onDelete = {},
+                        onReset = {},
+                        refSource = stripeSource(200, 320),
+                        characterSlots = listOf(
+                            ReferenceSlot("reference", "image", stripeSource(200, 320)),
+                            ReferenceSlot("reference_2", "image_2", if (second) stripeSource(320, 240) else null),
+                        ).takeIf { pictures.size == 2 },
+                        inlinePopupTab = tab,
+                        onAddReference = {},
+                        onRemoveReference = {},
+                    )
+                }
+            }
+        }
 
     private fun shoot(name: String, tab: Int?) =
         captureRoboImage(filePath = com.abrah.nightmare.goldenPath(this, name)) {

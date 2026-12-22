@@ -111,7 +111,14 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         // else in the executor touches the platform, and the parameter is
         // nullable so the JVM tests can build one without Android.
         Executor(
-            images = images, types = plugins.types, android = ctx,
+            // ⚠ A live view of [nodeTypes], not `plugins.types`: the held types ([withHeld], Fibo's inpaint, #179) must
+            // reach the executor while a harness A/B runs. Given the plain map it refused `unknown type "fibo2.inpaint"`.
+            images = images, android = ctx,
+            types = object : AbstractMap<String, NodeType>() {
+                override val entries get() = nodeTypes().entries
+                override fun get(key: String) = nodeTypes()[key]
+                override fun containsKey(key: String) = nodeTypes().containsKey(key)
+            },
             // ⭐⭐ The relaunch, mid-graph. The executor decides WHEN a different
             // checkpoint is needed; this is the layer that already knows how to
             // start one and wait for /health.
@@ -350,6 +357,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             "pose_install" -> poseInstall()
             "interp_install" -> interpInstall()
             "wholebody_install" -> wholeBodyInstall()
+            "snapref_install" -> snapRefInstall()
             "detailer_install" -> detailerInstall()
             // ⭐ The content filter, headless (`docs/ALPHA.md` §3): `filter on|off`, `filter_install`, and
             // `filter_score <file>[,<file>...]` (scores and ms per picture, the cost ALPHA asks to measure).
@@ -497,7 +505,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
      * three pictures are written to `files/inpaint/` so they can be pulled and
      * LOOKED at, which is the only check of a seam there is.
      */
-    /** ⚠ Harness only: the built-but-held node types ([SdSampler.HELD], Fibo's inpaint, GitHub #179) join [nodeTypes] while its A/B runs. */
+    /** ⚠ Harness only: the built-but-held node types ([SdSampler.HELD]) join [nodeTypes] while a `fibo:` A/B runs (GitHub #179). */
     @Volatile
     private var withHeld = false
 
@@ -559,7 +567,13 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
                         // never reached anything.
                         in com.abrah.nightmare.IMAGE_SAMPLER_TYPES -> it.copy(
                             type = if (withHeld) SdSampler.FIBO2_INPAINT.name else it.type,
-                            params = (if (withHeld) mapOf("model" to "fibo2_edit_turbo", "denoise" to "1.0") else it.params) + mapOf(
+                            // ⚠ Fibo keeps the recipe's width and height: without them the context key came out null and the
+                            // launch fell back to the SELECTED model ("no model installed", #179, 2026-12-22).
+                            params = (
+                                if (withHeld) it.params.filterKeys { k -> k == "width" || k == "height" } +
+                                    mapOf("model" to "fibo2_edit_turbo", "denoise" to "1.0")
+                                else it.params
+                                ) + mapOf(
                                 MaskNode.OPS to mask.encode(),
                                 PasteNode.STITCH to stitch.toString(),
                                 "seed" to (opt("seed") ?: "4242"),
@@ -1864,7 +1878,8 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             ?: return say("bench: no ${dir.absolutePath}/job.txt", bad = true)
         val tag = job.getOrNull(0)?.trim().orEmpty().ifEmpty { "run" }
         val seed = job.getOrNull(1)?.trim()?.toLongOrNull() ?: 12345L
-        // ⭐ Optional lines before the prompt: `@size=896x1152`, `@steps=6`, `@loras=<name>@1.0,…` ([SdSampler.LORAS]).
+        // ⭐ Optional lines before the prompt: `@size=896x1152`, `@steps=6`, `@loras=<name>@1.0,…` ([SdSampler.LORAS]),
+        // `@reference=<file>` (a character on Anima, [SnapRef]; `<file>+<file>` for two), `@crop2=x,y,w,h` (the part of the second).
         val opts = job.drop(2).takeWhile { it.startsWith("@") }.associate { it.drop(1).substringBefore('=').trim() to it.substringAfter('=').trim() }
         val size = opts["size"]?.let { Res.fromLabel(it) ?: return say("bench: no size in \"$it\"", bad = true) }
         val prompt = job.drop(2).dropWhile { it.startsWith("@") }.joinToString("\n").trim()
@@ -1877,11 +1892,16 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             java.io.File(dir, "$tag.done").writeText(if (error == null) "ok" else "error")
             say("bench $tag: " + (error ?: "${json.optLong("render_ms")} ms render, ${json.optLong("backend_ms")} ms backend"), bad = error != null)
         }
-        val w0 = com.abrah.nightmare.canvas.defaultWorkflow()
+        val refs = opts["reference"]?.split('+').orEmpty()
+        val w0 = if (refs.isEmpty()) com.abrah.nightmare.canvas.defaultWorkflow() else com.abrah.nightmare.canvas.snapRefWorkflow().let { w ->
+            // ⭐ The second character the way the inspector adds it.
+            if (refs.size < 2) w else com.abrah.nightmare.canvas.CanvasState(w).addReference("character", refs[1], types).workflow
+        }
         val g = w0.graph.copy(
                 nodes = w0.graph.nodes.map {
                     when {
                         it.type == "core.prompt" -> it.copy(params = it.params + ("prompt" to prompt))
+                        it.id == "image" -> it.copy(params = it.params + ("uri" to refs.firstOrNull().orEmpty()))
                         it.type in com.abrah.nightmare.IMAGE_SAMPLER_TYPES -> it.copy(
                             params = it.params + mapOf(
                                 "seed" to seed.toString(),
@@ -1893,7 +1913,8 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
                                 "width" to (size ?: spec.bornAt).width.toString(),
                                 "height" to (size ?: spec.bornAt).height.toString(),
                             ) + listOfNotNull(
-                                opts["steps"]?.let { s -> "steps" to s }, opts["loras"]?.let { l -> com.abrah.nightmare.SdSampler.LORAS to l },
+                                opts["steps"]?.let { s -> "steps" to s },
+                                *SnapRef.CROP2.zip(opts["crop2"]?.split(',').orEmpty()).toTypedArray(), opts["loras"]?.let { l -> com.abrah.nightmare.SdSampler.LORAS to l },
                             ),
                         )
                         else -> it
@@ -1908,7 +1929,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             .put("negative", promptNode?.params?.get("negative").orEmpty())
             .put("sampler_node", sampler.type).put("params", org.json.JSONObject(live.filterKeys { it != "lora" }))
             .put("width", live["width"]?.toIntOrNull() ?: 0).put("height", live["height"]?.toIntOrNull() ?: 0)
-        val key = contextKeyModels(g, types).singleOrNull()?.let { m ->
+        val key = if (opts["reference"] != null) launchKeyFor(g, types, BackendProcess.launchedKey) else contextKeyModels(g, types).singleOrNull()?.let { m ->
             contextKeyResolutions(g, types).singleOrNull()?.let { res ->
                 ContextKey(ModelCatalog.backendTypeOf(m), m, res.width, res.height)
             }
@@ -4602,6 +4623,18 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         }
     }
 
+    private suspend fun snapRefInstall() {
+        say("snapref_install: ${SnapRef.LABEL}, ${SnapRef.BYTES} B")
+        try {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                SnapRef.install(ctx, onProgress = { p -> if (p.total <= 0) say("  ${p.phase}") })
+            }
+            say("  ok   ${SnapRef.bytesOnDisk(ctx)} B at ${SnapRef.dir(ctx).absolutePath}, installed=${SnapRef.isInstalled(ctx, 2)}")
+        } catch (e: Throwable) {
+            say("  FAIL ${e.javaClass.simpleName}: ${e.message}", bad = true)
+        }
+    }
+
     private suspend fun segmenterInstall() {
         val seg = com.abrah.nightmare.segment.Segmenter
         say("segmenter_install: ${seg.LABEL}, ${seg.BYTES} B")
@@ -6160,7 +6193,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         when (val r = BackendProcess.start(
             ctx, modelId = modelId, port = Backend.PORT, res = res,
             upscalerOnly = upscalerOnly, memoryBudget = want?.memoryBudget, npu = want?.npu == true,
-            flowShift = want?.flowShift, plainStart = want?.plainStart == true,
+            flowShift = want?.flowShift, plainStart = want?.plainStart == true, snapRef = want?.snapRef ?: 0,
         )) {
             is BackendProcess.Start.Failed -> {
                 say("start failed. ${r.why}", bad = true)

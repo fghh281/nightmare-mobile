@@ -268,9 +268,15 @@ data class ContextKey(
      * leaves `NM_DIT_NATIVE_EDIT` out. With it the backend reads the photo as a reference too, which holds the picture as it was.
      */
     val plainStart: Boolean = false,
+    /**
+     * ⭐ How many characters an Anima render reads, a picture each ([SnapRef.characters]): the engine takes the adapter and its
+     * mode at launch, so only a render with a reference has them, and every other Anima launch is exactly what it was.
+     */
+    val snapRef: Int = 0,
 ) {
     override fun toString() = "$type/$model/${width}x$height" + (memoryBudget?.let { " (budget $it GiB)" } ?: "") +
-        (if (npu) " (NPU)" else "") + (flowShift?.let { " (shift $it)" } ?: "") + (if (plainStart) " (image to image)" else "")
+        (if (npu) " (NPU)" else "") + (flowShift?.let { " (shift $it)" } ?: "") + (if (plainStart) " (image to image)" else "") +
+        (when (snapRef) { 0 -> ""; 1 -> " (SnapRef)"; else -> " (SnapRef, $snapRef characters)" })
 }
 
 /**
@@ -813,6 +819,14 @@ data class Graph(val nodes: List<Node>) {
             // third door, the inspector's picker, that kept it.
             .let { g -> if (g.byId[nodeId]?.params?.get(LoadImageNode.DRAWING).isNullOrEmpty()) g else g.withParam(nodeId, LoadImageNode.DRAWING, "") }
             .forgettingPictureWork { dependsOn(it, nodeId) }
+            .forgettingReferenceCrops(nodeId)
+
+    /** ⭐ …and the part chosen of a REFERENCE goes with its picture, each its own: the other character's crop stays. */
+    private fun forgettingReferenceCrops(nodeId: String): Graph = copy(nodes = nodes.map { n ->
+        val drop = SnapRef.PORTS.filter { port -> n.inputs[port]?.node?.let { it == nodeId || dependsOn(it, nodeId) } == true }
+            .flatMap(SnapRef::cropParams).filter { it in n.params }
+        if (drop.isEmpty()) n else n.copy(params = n.params - drop.toSet())
+    })
 
     /**
      * ⭐⭐ The ONE place a framing and a painting are forgotten — for every node

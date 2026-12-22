@@ -3,7 +3,9 @@ package com.abrah.nightmare
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertHeightIsAtLeast
@@ -28,7 +30,7 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(qualifiers = "w411dp-h891dp-xxhdpi")
 class DialogGoldenTest {
-    @get:org.junit.Rule
+    @get:org.junit.Rule(order = FastIdle.OUTER)
     val fastIdle = FastIdle()
 
     @get:org.junit.Rule
@@ -50,6 +52,13 @@ class DialogGoldenTest {
             }
         }
         rule.waitForIdle()
+    }
+
+    /** ⭐ A post-processing row's settings open from its NAME. ⚠ Tapped at its left: the middle of the row is the (i)'s. */
+    private fun openSettings(title: Int) {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        rule.onNode(hasText(ctx.getString(title)) and hasClickAction())
+            .performTouchInput { click(androidx.compose.ui.geometry.Offset(20f, centerY)) }
     }
 
     @OptIn(com.github.takahirom.roborazzi.ExperimentalRoborazziApi::class)
@@ -109,6 +118,26 @@ class DialogGoldenTest {
         rule.onNode(hasText(last)).performScrollTo().assertIsDisplayed()
     }
 
+    /**
+     * ⭐ The doodle's colour picker (our own since 1.6.449): the hue strip on top, the field under it, the old colour beside
+     * the new one. Opened and confirmed untouched, it gives back the colour it was opened with.
+     */
+    @Test
+    fun theColourPickerGivesBackItsColourUntouched() {
+        val start = android.graphics.Color.rgb(51, 102, 204)
+        var picked: Int? = null
+        show { com.abrah.nightmare.canvas.ColorPickerDialog(start, onPick = { picked = it }, onDismiss = {}) }
+        capture("colour_picker")
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        rule.onNode(hasText(ctx.getString(R.string.draw_use_color)) and hasClickAction()).performClick()
+        rule.waitForIdle()
+        val got = picked ?: error("no colour picked")
+        for (shift in listOf(16, 8, 0)) {
+            val d = Math.abs((got shr shift and 0xFF) - (start shr shift and 0xFF))
+            org.junit.Assert.assertTrue("channel at bit $shift off by $d", d <= 1)
+        }
+    }
+
     /** ⭐ Files and Search online as two contained halves, Done under them. */
     @Test
     fun theLoraPickersFooter() {
@@ -129,7 +158,7 @@ class DialogGoldenTest {
     fun theUpscaleCardOpensItsSettings() {
         show { outputInspector(upscaleButtons = com.abrah.nightmare.ui.UpscaleButtons(testUpscaleButtonRows()) { _, _ -> }) }
         val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
-        rule.onNode(hasText(ctx.getString(R.string.post_upscale_now)) and hasClickAction()).performClick()
+        openSettings(R.string.post_upscale_title)
         rule.waitForIdle()
         capture("dialog-output-upscale")
     }
@@ -143,8 +172,8 @@ class DialogGoldenTest {
         node = Node("out", MediaOutputNode.name, params = mapOf(MediaOutputNode.UPSCALE to "true")),
         type = NODE_TYPES[MediaOutputNode.name],
         onSetParam = { _, k, v -> onSet(k, v) },
+        onSetParams = { _, m -> m.forEach { (k, v) -> onSet(k, v) } },
         onDelete = {},
-        onApplyPostNow = {},
         upscaleButtons = upscaleButtons,
     )
 
@@ -165,7 +194,7 @@ class DialogGoldenTest {
                     upscaleButtons = com.abrah.nightmare.ui.UpscaleButtons(testUpscaleButtonRows()) { slot, id -> Prefs.setUpscalerFor(ctx, slot, id) },
                 )
             }
-            rule.onNode(hasText(ctx.getString(R.string.post_upscale_now)) and hasClickAction()).performClick()
+            openSettings(R.string.post_upscale_title)
             rule.waitForIdle()
             val arrows = rule.onAllNodes(androidx.compose.ui.test.hasContentDescription("choose the model for", substring = true))
             org.junit.Assert.assertEquals(2, arrows.fetchSemanticsNodes().size)
@@ -182,8 +211,10 @@ class DialogGoldenTest {
             // The arrow never touched the node's own choice ...
             org.junit.Assert.assertTrue(written.toString(), written.none { it.first == MediaOutputNode.UPSCALER })
             // ... the main part does.
-            rule.onNode(hasText("Anime 4x") and hasClickAction()).performClick()
-            org.junit.Assert.assertEquals(listOf(MediaOutputNode.UPSCALER to "upscaler_anime"), written)
+            rule.onNode(hasText("Realistic 4x") and hasClickAction()).performClick()
+            org.junit.Assert.assertTrue("lands when the window closes", written.isEmpty())
+            rule.onNode(hasText(ctx.getString(R.string.crop_done)) and hasClickAction()).performClick()
+            org.junit.Assert.assertEquals(listOf(MediaOutputNode.UPSCALER to UpscaleSlot.REALISTIC.id), written)
         } finally {
             Prefs.setUpscalerForTest(UpscaleSlot.REALISTIC, null)
         }
@@ -212,11 +243,10 @@ class DialogGoldenTest {
                 type = NODE_TYPES[MediaOutputNode.name],
                 onSetParam = { _, _, _ -> },
                 onDelete = {},
-                onApplyPostNow = {},
             )
         }
         val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
-        rule.onNode(hasText(ctx.getString(R.string.post_adjust_now)) and hasClickAction()).performClick()
+        openSettings(R.string.post_adjust_title)
         rule.waitForIdle()
         capture("dialog-output-adjust")
     }

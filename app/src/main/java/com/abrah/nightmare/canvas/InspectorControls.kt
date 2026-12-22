@@ -1,5 +1,9 @@
 package com.abrah.nightmare.canvas
 
+import com.abrah.nightmare.ui.HintIconButton
+import com.abrah.nightmare.ui.IconHintBubble
+import com.abrah.nightmare.ui.iconHint
+import com.abrah.nightmare.ui.rememberIconHint
 import com.abrah.nightmare.ui.studio
 import com.abrah.nightmare.ui.StudioTextButton
 import com.abrah.nightmare.ui.StudioButton
@@ -54,7 +58,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -95,6 +98,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.layout.ContentScale
@@ -214,7 +218,7 @@ internal val OUTPUT_POST_CARDS = setOf(com.abrah.nightmare.MediaOutputNode.UPSCA
 
 /**
  * ⭐⭐ Each card's SETTINGS, drawn in its popup and never on the page (the user's call, 2026-10-23: drawn under the cards,
- * the upscaler and the four sliders took the whole sheet). Colour correction has none, so its button applies at once.
+ * the upscaler and the four sliders took the whole sheet). Colour correction has none.
  */
 internal val OUTPUT_POST_SETTINGS = mapOf(
     com.abrah.nightmare.MediaOutputNode.UPSCALE to listOf(com.abrah.nightmare.MediaOutputNode.UPSCALER, com.abrah.nightmare.MediaOutputNode.SCALE),
@@ -324,12 +328,15 @@ private fun OutputUpscalerButtons(
 }
 
 /**
- * ⭐⭐ One post-processing step on the Output node, as the user's mock (2026-10-23): an icon tile, the name and what it
- * is set to, then **After every Run** (the switch, [com.abrah.nightmare.ui.SwitchRow]) beside a button.
+ * ⭐⭐ One post-processing step on the Output node: More options' own row ([com.abrah.nightmare.ui.OptionRow], the user
+ * 2026-12-22: no icon, the description behind the (i)), with what it is set to under the name.
  *
- * ⭐ The button: with [settings], a POPUP holding them and the apply ([com.abrah.nightmare.HarnessViewModel.applyPostNow]:
- * no render, no seed locked); without (Colour correction), it applies at once. ⚠ The settings are never drawn on the
- * page: under the cards they took every line of the sheet (the user, 2026-10-23).
+ * ⭐ With [settings], that line opens a POPUP holding them. ⚠ The settings are never drawn on the page: under the cards
+ * they took every line of the sheet (the user, 2026-10-23).
+ *
+ * ⭐⭐ The switch works on the picture that is there and on each new one ([com.abrah.nightmare.PostLooks]), so there is no
+ * button to apply with. What is chosen in the popup lands when it closes, as ONE change: one visit is one look, however
+ * many sliders moved. The colours show on a small copy of the picture inside it while they move.
  */
 @Composable
 internal fun OutputPostCard(
@@ -337,76 +344,57 @@ internal fun OutputPostCard(
     checked: Boolean,
     enabled: Boolean,
     locked: String?,
-    divider: Boolean,
     onChange: (Boolean) -> Unit,
-    onNow: (() -> Unit)?,
-    busy: Boolean,
     summary: String? = null,
-    settings: (@Composable () -> Unit)? = null,
+    settings: List<Widget> = emptyList(),
+    params: Map<String, String> = emptyMap(),
+    onSettings: (Map<String, String>) -> Unit = {},
+    upscaleButtons: com.abrah.nightmare.ui.UpscaleButtons? = null,
+    /** ⭐ The picture before any post-processing, for the colours' small copy; null when there is none yet. */
+    original: androidx.compose.ui.graphics.ImageBitmap? = null,
 ) {
-    val (icon, title, desc, button) = when (name) {
-        com.abrah.nightmare.MediaOutputNode.UPSCALE -> listOf(com.abrah.nightmare.ui.UpscaleIcon, R.string.post_upscale_title, R.string.post_upscale_desc, R.string.post_upscale_now)
-        com.abrah.nightmare.MediaOutputNode.AUTO_COLOR -> listOf(com.abrah.nightmare.ui.SparkleIcon, R.string.post_colour_title, R.string.post_colour_desc, R.string.post_colour_now)
-        else -> listOf(com.abrah.nightmare.ui.TuneIcon, R.string.post_adjust_title, R.string.post_adjust_desc, R.string.post_adjust_now)
+    val (title, desc) = when (name) {
+        com.abrah.nightmare.MediaOutputNode.UPSCALE -> R.string.post_upscale_title to R.string.post_upscale_desc
+        com.abrah.nightmare.MediaOutputNode.AUTO_COLOR -> R.string.post_colour_title to R.string.post_colour_desc
+        else -> R.string.post_adjust_title to R.string.post_adjust_desc
     }
     var open by remember(name) { mutableStateOf(false) }
-    if (open && settings != null) androidx.compose.material3.AlertDialog(
-        onDismissRequest = { open = false },
-        title = { Text(stringResource(title as Int)) },
-        text = {
-            Column(
-                Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(com.abrah.nightmare.ui.Space.m),
-            ) {
-                Text(stringResource(desc as Int), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                settings()
-            }
-        },
-        // ⚠ The settings are written as they move, so Done keeps them; the apply is the one primary.
-        dismissButton = if (onNow == null) null else {
-            { com.abrah.nightmare.ui.StudioOutlinedButton(onClick = { open = false }) { Text(stringResource(R.string.crop_done)) } }
-        },
-        confirmButton = {
-            if (onNow != null) com.abrah.nightmare.ui.StudioButton(onClick = { open = false; onNow() }, enabled = enabled && !busy) {
-                Text(stringResource(button as Int))
-            } else com.abrah.nightmare.ui.StudioButton(onClick = { open = false }) { Text(stringResource(R.string.crop_done)) }
-        },
-    )
-    if (divider) androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(
-                Modifier.size(44.dp).clip(RoundedCornerShape(com.abrah.nightmare.ui.Radius.control))
-                    .background(MaterialTheme.colorScheme.secondaryContainer),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(icon as androidx.compose.ui.graphics.vector.ImageVector, contentDescription = null, tint = MaterialTheme.studio.accentText)
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(stringResource(title as Int), style = MaterialTheme.typography.titleMedium)
-                // ⭐ What it is set to, in the accent; what it does when there is nothing to report.
-                if (locked == null && summary != null) Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.studio.accentText)
-                else Text(locked ?: stringResource(desc as Int), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        // ⚠ SpaceBetween, the button at the end: the switch row is WEIGHTED (fill = false), so it is measured after the
-        // button and gives way first. Unweighted it took its full width and broke the button's word at 320dp ("Ups cale").
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-            // ⚠ Hugging its label, so the three cards' switches line up whatever their buttons' widths.
-            com.abrah.nightmare.ui.SwitchRow(
-                stringResource(R.string.post_every_run), null, checked, onChange,
-                modifier = Modifier.weight(1f, fill = false).padding(end = 12.dp), enabled = enabled, hug = true,
+    if (open) {
+        var draft by remember { mutableStateOf(emptyMap<String, String>()) }
+        val close = {
+            open = false
+            val moved = draft.filter { (k, v) -> v != (params[k] ?: settings.firstOrNull { it.name == k }?.default.orEmpty()) }
+            // ⭐ Moving a colour is asking for it: its switch goes on with it.
+            if (moved.isNotEmpty()) onSettings(
+                if (name == com.abrah.nightmare.MediaOutputNode.ADJUST && enabled) moved + (name to "true") else moved,
             )
-            // ⚠ Opening the settings is allowed mid-run; only the apply inside waits for it.
-            // ⚠ ONE minimum width for the three buttons, so the switches beside them sit at one x on a narrow phone too.
-            val buttonWidth = Modifier.widthIn(min = 128.dp)
-            if (settings != null) com.abrah.nightmare.ui.StudioOutlinedButton(onClick = { open = true }, modifier = buttonWidth, enabled = enabled) {
-                Text(stringResource(button as Int))
-            } else if (onNow != null) com.abrah.nightmare.ui.StudioOutlinedButton(onClick = onNow, modifier = buttonWidth, enabled = enabled && !busy) {
-                Text(stringResource(button as Int))
-            }
         }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = close,
+            title = { Text(stringResource(title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(com.abrah.nightmare.ui.Space.m)) {
+                    // ⚠ Above the scroll, not in it: on a small phone the last slider is under the fold, and its effect must show.
+                    if (name == com.abrah.nightmare.MediaOutputNode.ADJUST && original != null) ColourPreview(original, params + draft)
+                    Column(
+                        Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(com.abrah.nightmare.ui.Space.m),
+                    ) {
+                        for (w in settings) OutputPostSetting(
+                            w, draft[w.name] ?: params[w.name] ?: w.default.orEmpty(), { draft = draft + (w.name to it) }, upscaleButtons,
+                        )
+                    }
+                }
+            },
+            confirmButton = { com.abrah.nightmare.ui.StudioButton(onClick = close) { Text(stringResource(R.string.crop_done)) } },
+        )
     }
+    com.abrah.nightmare.ui.OptionRow(
+        stringResource(title), stringResource(desc), checked, onChange, enabled = enabled,
+        // ⚠ A row with settings always has a line to open them by: what they are set to, or the word itself.
+        value = locked ?: summary ?: if (settings.isNotEmpty()) stringResource(R.string.post_adjust_now) else null,
+        onOpen = if (settings.isEmpty()) null else {{ open = true }},
+    )
 }
 
 /**
@@ -939,10 +927,10 @@ internal fun Chooser(
 /** ⭐ [Chooser]'s ⓘ: the same small icon button wherever a choice explains itself. */
 @Composable
 private fun ChoiceInfoButton(label: String, onInfo: () -> Unit) {
-    IconButton(onClick = onInfo, modifier = Modifier.size(36.dp)) {
+    HintIconButton(onClick = onInfo, hint = stringResource(R.string.inspector_cd_choice_info, label), modifier = Modifier.size(36.dp)) {
         Icon(
             Icons.Outlined.Info,
-            contentDescription = stringResource(R.string.inspector_cd_choice_info, label),
+            contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
@@ -1033,6 +1021,8 @@ internal fun SliderRow(
     label: String? = null,
     /** Printed after the value: " °C". */
     unit: String = "",
+    /** ⭐ In a fold: the hint sits behind an (i) after the label ([com.abrah.nightmare.ui.InfoBubble]), not under the track. */
+    compact: Boolean = false,
 ) {
     val min = widget.min!!.toFloat()
     val max = widget.max!!.toFloat()
@@ -1072,11 +1062,11 @@ internal fun SliderRow(
         return min + (max - min) * n * n
     }
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(
+        com.abrah.nightmare.ui.NameWithInfo(
             (label ?: widget.name.localizedKnobLabel()) + "   " +
                 (if (isInt) shown.roundToInt().toString()
                 else fixed(shown, decimalsAt(shown))) + unit,
-            style = MaterialTheme.typography.bodyMedium,
+            widget.localizedHint().takeIf { compact }, small = true,
         )
         Slider(
             value = toTrack(shown),
@@ -1102,7 +1092,7 @@ internal fun SliderRow(
             onValueChangeFinished = onCommit ?: {},
             modifier = Modifier.fillMaxWidth(),
         )
-        widget.localizedHint()?.let {
+        if (!compact) widget.localizedHint()?.let {
             Text(it, style = NoteTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
@@ -1403,8 +1393,8 @@ internal fun VideoPicker(current: String, onPicked: (String) -> Unit, onClear: (
         } else {
             Row(verticalAlignment = Alignment.Top) {
                 VideoEnds(current, Modifier.weight(1f))
-                IconButton(onClick = onClear, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.video_in_clear))
+                HintIconButton(onClick = onClear, hint = stringResource(R.string.video_in_clear), modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Filled.Close, contentDescription = null)
                 }
             }
         }
@@ -1439,8 +1429,8 @@ internal fun SongPicker(current: String, onPicked: (String) -> Unit, onClear: ()
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(displayNameOf(current), style = NoteTextStyle, modifier = Modifier.weight(1f))
-                IconButton(onClick = onClear, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.music_cover_clear))
+                HintIconButton(onClick = onClear, hint = stringResource(R.string.music_cover_clear), modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Filled.Close, contentDescription = null)
                 }
             }
         }
@@ -1551,10 +1541,12 @@ internal fun ImagePicker(
             // it. ⚠⚠ The dashes are drawn, not an image: a dashed border is a
             // stroke with a `PathEffect`, and `Modifier.border` cannot dash.
             val outline = MaterialTheme.colorScheme.outlineVariant
+            val choose = rememberIconHint(stringResource(R.string.inspector_cd_choose_image))
             Box(
                 Modifier
                     .fillMaxWidth()
                     .height(emptyHeight)
+                    .then(if (onBlank == null) Modifier.iconHint(choose) else Modifier)
                     .clip(RoundedCornerShape(12.dp))
                     .then(if (onBlank == null) Modifier.clickable(onClick = pick) else Modifier)
                     .drawBehind {
@@ -1570,9 +1562,10 @@ internal fun ImagePicker(
                     },
                 contentAlignment = Alignment.Center,
             ) {
+                IconHintBubble(choose)
                 if (onBlank == null) Icon(
                     Icons.Filled.Add,
-                    contentDescription = stringResource(R.string.inspector_cd_choose_image),
+                    contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(44.dp),
                 ) else Row(Modifier.fillMaxSize()) {
@@ -1766,20 +1759,20 @@ internal fun ImageActions(
         }
         return
     }
-    IconButton(onClick = onPick) {
+    HintIconButton(onClick = onPick, hint = stringResource(R.string.inspector_cd_choose_different)) {
         Icon(
             painterResource(R.drawable.ic_gallery),
-            contentDescription = stringResource(R.string.inspector_cd_choose_different),
+            contentDescription = null,
             tint = tint ?: MaterialTheme.colorScheme.primary,
         )
     }
     // ⭐ The document picker, for a picture the photo picker does not show: the folder ICON the tile row draws, not
     // the word (the user's call, 2026-10-23: the viewer's row is icons).
     (onPick as? ImagePick)?.let {
-        IconButton(onClick = it.files) {
+        HintIconButton(onClick = it.files, hint = stringResource(R.string.pick_files)) {
             Icon(
                 com.abrah.nightmare.ui.FolderIcon,
-                contentDescription = stringResource(R.string.pick_files),
+                contentDescription = null,
                 tint = tint ?: MaterialTheme.colorScheme.primary,
             )
         }
@@ -1787,10 +1780,10 @@ internal fun ImageActions(
     // ⚠ Removes the PICTURE, not the node. Both are destructive and they sit two
     // rows apart in this sheet, which is why this one carries a label saying so
     // rather than being a second bare bin.
-    IconButton(onClick = onClear) {
+    HintIconButton(onClick = onClear, hint = stringResource(R.string.inspector_cd_remove_picture)) {
         Icon(
             Icons.Filled.Delete,
-            contentDescription = stringResource(R.string.inspector_cd_remove_picture),
+            contentDescription = null,
             tint = tint ?: MaterialTheme.colorScheme.error,
         )
     }
@@ -1854,11 +1847,18 @@ internal fun FilesButton(onClick: () -> Unit) {
  * ⚠ `512x512`, the app's spelling everywhere (`docs/UI.md` §8.11).
  */
 @Composable
-internal fun SizePill(width: Int, height: Int, tint: Color? = null) {
+internal fun SizePill(
+    width: Int, height: Int, tint: Color? = null,
+    /** ⭐ Room for a size this many letters long, whatever this one is. */
+    room: Int = 0,
+) {
     // ⭐ [com.abrah.nightmare.ui.MetaPill] — the same height, typeface and corners as the seed beside it.
     // A [tint] means it sits over a picture (the fullscreen viewers).
     com.abrah.nightmare.ui.MetaPill(onPicture = tint != null) {
-        Text("${width}x$height", style = com.abrah.nightmare.ui.metaValueStyle(), modifier = Modifier.padding(end = 8.dp))
+        androidx.compose.foundation.layout.Box(Modifier.padding(end = 8.dp), contentAlignment = Alignment.Center) {
+            if (room > 0) Text("0".repeat(room), Modifier.alpha(0f).clearAndSetSemantics {}, style = com.abrah.nightmare.ui.metaValueStyle())
+            Text("${width}x$height", style = com.abrah.nightmare.ui.metaValueStyle())
+        }
     }
 }
 
@@ -1900,25 +1900,26 @@ internal fun SeedRow(
             seed ?: stringResource(R.string.inspector_seed_random_short),
             style = com.abrah.nightmare.ui.metaValueStyle(),
             color = if (tint != null) tint else MaterialTheme.colorScheme.onSurface,
+            // ⚠ A very long seed gives way, never its buttons: copy still takes all of it.
+            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            modifier = if (compact) Modifier else Modifier.weight(1f, fill = false),
         )
         // ⚠ 36dp targets with 18dp glyphs — inside a 36dp pill a 48dp IconButton made the
         // pill taller than the size pill beside it.
         seed?.let { value ->
-            IconButton(onClick = { clipboard.setText(AnnotatedString(value)) }, modifier = Modifier.size(36.dp)) {
+            HintIconButton(onClick = { clipboard.setText(AnnotatedString(value)) }, hint = stringResource(R.string.inspector_cd_copy_seed), modifier = Modifier.size(36.dp)) {
                 Icon(
                     painterResource(R.drawable.ic_copy),
-                    contentDescription = stringResource(R.string.inspector_cd_copy_seed),
+                    contentDescription = null,
                     tint = iconTint, modifier = Modifier.size(18.dp),
                 )
             }
         }
         onToggleLock?.let {
-            IconButton(onClick = it, modifier = Modifier.size(36.dp)) {
+            HintIconButton(onClick = it, hint = stringResource(if (locked) R.string.inspector_cd_release_seed else R.string.inspector_cd_keep_seed), modifier = Modifier.size(36.dp)) {
                 Icon(
                     if (locked) Icons.Filled.Lock else com.abrah.nightmare.ui.LockOpenIcon,
-                    contentDescription = stringResource(
-                        if (locked) R.string.inspector_cd_release_seed else R.string.inspector_cd_keep_seed,
-                    ),
+                    contentDescription = null,
                     tint = iconTint, modifier = Modifier.size(18.dp),
                 )
             }

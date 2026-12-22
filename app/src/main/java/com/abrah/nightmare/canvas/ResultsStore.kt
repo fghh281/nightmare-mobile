@@ -135,6 +135,7 @@ class ResultsStore(private val dir: File) {
     private companion object {
         /** ⚠ Process-wide, not per instance: two stores may share one directory. See [keep]. */
         val KEEP_LOCK = Any()
+        val SECOND = Regex("""r\d+(_\d+)?\.(orig|undo)\.png""")
 
         /** ⭐ [keepLog]'s limits: about 2.4 MB at most. */
         const val LOG_KEEP = 200
@@ -148,6 +149,95 @@ class ResultsStore(private val dir: File) {
     private fun mp4(id: String) = File(dir, "$id.mp4")
 
     fun imageFile(id: String): File = png(id)
+
+    // ---- an item whose picture changes ---------------------------------------------------------------
+
+    private fun nextPng(id: String) = File(dir, "$id.png.next")
+    private fun nextMeta(id: String) = File(dir, "$id.json.next")
+
+    /** ⚠ For a test only: called between the steps of a change, to die there. */
+    internal var step: (String) -> Unit = {}
+
+    private fun move(from: File, to: File) {
+        java.nio.file.Files.move(
+            from.toPath(), to.toPath(),
+            java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+        )
+    }
+
+    private fun writePng(bitmap: Bitmap, to: File) {
+        val tmp = File(dir, to.name + "." + System.nanoTime() + ".tmp")
+        try {
+            if (!tmp.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }) {
+                throw java.io.IOException("the picture could not be encoded")
+            }
+            move(tmp, to)
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    /**
+     * ⭐⭐ The picture waiting in [nextPng] and [json] become the item, together or not at all. ⚠ Two files cannot be
+     * renamed as one, so the rename of [nextMeta] is the moment it counts: killed before it, [finish] throws the new
+     * picture away; killed after it, [finish] completes the change. Never half of each.
+     */
+    private fun commit(id: String, json: JSONObject) {
+        val tmp = File(dir, "$id.json.next.tmp")
+        tmp.writeText(json.toString())
+        step("written")
+        move(tmp, nextMeta(id))
+        step("committed")
+        finish(id)
+    }
+
+    private fun finish(id: String) {
+        if (nextMeta(id).isFile) {
+            if (nextPng(id).isFile) move(nextPng(id), png(id))
+            step("picture")
+            move(nextMeta(id), meta(id))
+        } else nextPng(id).delete()
+    }
+
+    /** ⭐ What an app that died mid-change left ([commit]). */
+    private fun recover() = synchronized(KEEP_LOCK) {
+        dir.list().orEmpty().filter { it.endsWith(".next") }
+            .map { it.removeSuffix(".next").removeSuffix(".json").removeSuffix(".png") }.distinct()
+            .forEach { id -> runCatching { finish(id) } }
+        // ⭐ 1.6.461 to 1.6.466 kept a second picture beside an item; Results never asks for it now (the user, 2026-12-22).
+        dir.listFiles().orEmpty().filter { SECOND.matches(it.name) }.forEach { it.delete() }
+    }
+
+    /**
+     * ⭐⭐ The last look wins: [bitmap] and the settings in [flow] become item [id]'s. ⚠ Null,
+     * and nothing touched, when the item is not autosave's to change: gone, starred, kept by hand, a clip, or from before
+     * looks existed.
+     */
+    fun replaceLook(
+        id: String, bitmap: Bitmap, imageId: String, flow: Workflow, types: Map<String, NodeType>,
+    ): Result? {
+        fun mine(j: JSONObject) = j.optBoolean("looks") && j.optBoolean("auto") && !j.optBoolean("favourite") && !mp4(id).isFile
+        fun now() = meta(id).takeIf { it.isFile && png(id).isFile }?.let { JSONObject(it.readText()) }?.takeIf(::mine)
+        if (now() == null) return null
+        // ⚠ Encoded before the lock: a 4096 px PNG takes seconds, and a Run's own keep must not wait for it.
+        val fresh = File(dir, "$id.look.tmp")
+        writePng(bitmap, fresh)
+        try {
+            synchronized(KEEP_LOCK) {
+                // ⚠ Asked again: starred while it was being encoded.
+                val j = now() ?: return null
+                move(fresh, nextPng(id))
+                step("look")
+                j.put("imageId", imageId).put("width", bitmap.width).put("height", bitmap.height).put("flow", flow.toJson(types))
+                j.remove("undo")
+                j.remove("original")
+                commit(id, j)
+                return read(id)
+            }
+        } finally {
+            fresh.delete()
+        }
+    }
 
     /** ⚠ `.log.txt`, never `.json`: [all] reads every `*.json` as a result. */
     private fun log(id: String) = File(dir, "$id.log.txt")
@@ -203,6 +293,8 @@ class ResultsStore(private val dir: File) {
         if (!f.isFile) return false
         return try {
             val j = org.json.JSONObject(f.readText()).put("favourite", on)
+                // ⭐ A star is a decision: from here autosave never changes this picture ([replaceLook]), un-starred or not.
+                .apply { if (on) put("auto", false) }
             val tmp = File(dir, "$id.json.tmp")
             tmp.writeText(j.toString())
             if (!tmp.renameTo(f)) { tmp.copyTo(f, overwrite = true); tmp.delete() }
@@ -334,6 +426,8 @@ class ResultsStore(private val dir: File) {
                     .put("times", JSONObject(r.times as Map<*, *>))
                     .put("version", r.version ?: JSONObject.NULL)
                     .put("ranOn", JSONObject(r.ranOn as Map<*, *>))
+                    // ⭐ Autosave's own picture, whose look may still change ([replaceLook]).
+                    .put("looks", r.auto && r.videoPath == null)
                     // ⭐ The graph, as the same JSON a saved workflow uses — so
                     // reopening a result is exactly reopening a workflow, with no
                     // second format to keep in step.
@@ -375,60 +469,65 @@ class ResultsStore(private val dir: File) {
      * ⚠ A result whose metadata will not parse is SKIPPED rather than throwing.
      * One bad file must not empty the tab.
      */
-    fun all(): List<Result> =
-        dir.listFiles().orEmpty()
-            .filter { it.isFile && it.name.endsWith(".json") && !it.name.endsWith(".tmp") }
-            .mapNotNull { f ->
-                val id = f.name.removeSuffix(".json")
-                // ⚠ Both halves or neither: a metadata file whose PNG is gone
-                // would draw an empty card that cannot be opened.
-                if (!png(id).isFile) return@mapNotNull null
-                try {
-                    val j = JSONObject(f.readText())
-                    Result(
-                        id = id,
-                        savedAt = j.optLong("savedAt", f.lastModified()),
-                        imageId = j.optString("imageId").takeIf { it.isNotBlank() && it != "null" },
-                        seed = j.optString("seed").takeIf { it.isNotBlank() && it != "null" },
-                        model = j.optString("model").takeIf { it.isNotBlank() && it != "null" },
-                        prompt = j.optString("prompt").takeIf { it.isNotBlank() && it != "null" },
-                        width = j.optInt("width"),
-                        height = j.optInt("height"),
-                        batchId = j.optString("batchId").takeIf { it.isNotBlank() && it != "null" },
-                        batchLabel = j.optString("batchLabel"),
-                        favourite = j.optBoolean("favourite", false),
-                        auto = j.optBoolean("auto", false),
-                        times = j.optJSONObject("times")?.let { t ->
-                            t.keys().asSequence().associateWith { k -> t.optLong(k) }
-                        }.orEmpty(),
-                        // ⚠ Read off the DISK rather than out of the metadata:
-                        // the file is the fact, and a `hasVideo` flag in the
-                        // JSON could outlive the clip it names.
-                        videoPath = mp4(id).takeIf { it.isFile }?.path,
-                        version = j.optString("version").takeIf { !j.isNull("version") && it.isNotBlank() },
-                        ranOn = j.optJSONObject("ranOn")?.let { t ->
-                            t.keys().asSequence().associateWith { k -> t.optString(k) }.filterValues { it.isNotBlank() }
-                        }.orEmpty(),
-                    )
-                } catch (e: Exception) {
-                    null
-                }
-            }
+    fun all(): List<Result> {
+        recover()
+        return dir.listFiles().orEmpty()
+            .filter { it.isFile && it.name.endsWith(".json") }
+            .mapNotNull { read(it.name.removeSuffix(".json")) }
             .sortedByDescending { it.savedAt }
+    }
+
+    /** ⭐ One item, or null when it is gone or will not read. */
+    fun read(id: String): Result? {
+        val f = meta(id)
+        // ⚠ Both halves or neither: a metadata file whose PNG is gone
+        // would draw an empty card that cannot be opened.
+        if (!png(id).isFile) return null
+        return try {
+            val j = JSONObject(f.readText())
+            Result(
+                id = id,
+                savedAt = j.optLong("savedAt", f.lastModified()),
+                imageId = j.optString("imageId").takeIf { it.isNotBlank() && it != "null" },
+                seed = j.optString("seed").takeIf { it.isNotBlank() && it != "null" },
+                model = j.optString("model").takeIf { it.isNotBlank() && it != "null" },
+                prompt = j.optString("prompt").takeIf { it.isNotBlank() && it != "null" },
+                width = j.optInt("width"),
+                height = j.optInt("height"),
+                batchId = j.optString("batchId").takeIf { it.isNotBlank() && it != "null" },
+                batchLabel = j.optString("batchLabel"),
+                favourite = j.optBoolean("favourite", false),
+                auto = j.optBoolean("auto", false),
+                times = j.optJSONObject("times")?.let { t ->
+                    t.keys().asSequence().associateWith { k -> t.optLong(k) }
+                }.orEmpty(),
+                // ⚠ Read off the DISK rather than out of the metadata:
+                // the file is the fact, and a `hasVideo` flag in the
+                // JSON could outlive the clip it names.
+                videoPath = mp4(id).takeIf { it.isFile }?.path,
+                version = j.optString("version").takeIf { !j.isNull("version") && it.isNotBlank() },
+                ranOn = j.optJSONObject("ranOn")?.let { t ->
+                    t.keys().asSequence().associateWith { k -> t.optString(k) }.filterValues { it.isNotBlank() }
+                }.orEmpty(),
+            )
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** ⚠ Through a stream that is closed here: an item's picture may be replaced under its reader ([replaceLook]). */
+    private fun decode(f: File, o: BitmapFactory.Options): Bitmap? = f.inputStream().use { BitmapFactory.decodeStream(it, null, o) }
 
     /** ⚠ Decoded at [maxEdge] so a list of 1024² PNGs is not a list of 4 MB bitmaps. */
     fun thumbnail(id: String, maxEdge: Int = 384): Bitmap? {
         val f = png(id)
         if (!f.isFile) return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(f.path, bounds)
+        decode(f, bounds)
         val longest = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
         var sample = 1
         while (longest / sample > maxEdge) sample *= 2
-        return BitmapFactory.decodeFile(
-            f.path,
-            BitmapFactory.Options().apply { inSampleSize = sample },
-        )
+        return decode(f, BitmapFactory.Options().apply { inSampleSize = sample })
     }
 
     /**
@@ -466,14 +565,11 @@ class ResultsStore(private val dir: File) {
         val f = png(id)
         if (!f.isFile) return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(f.path, bounds)
+        decode(f, bounds)
         val longest = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
         var sample = 1
         while (longest / sample > maxEdge) sample *= 2
-        return BitmapFactory.decodeFile(
-            f.path,
-            BitmapFactory.Options().apply { inSampleSize = sample },
-        )
+        return decode(f, BitmapFactory.Options().apply { inSampleSize = sample })
     }
 
     /** ⭐ The graph that made [id], ready to put back on the canvas. */
@@ -539,6 +635,7 @@ class ResultsStore(private val dir: File) {
         // on disk with nothing left pointing at it.
         mp4(id).delete()
         log(id).delete()
+        for (f in listOf(nextPng(id), nextMeta(id))) f.delete()
     }
 
     /** Bytes on disk, for a line that tells the user what this is costing. */
