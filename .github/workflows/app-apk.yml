@@ -150,44 +150,39 @@ jobs:
           bash tools/fetch_prebuilt_assets.sh
 
       # ⚠⚠ SKELS MUST MATCH THE ENGINE THE APP DOWNLOADS (DitEngine.kt: "a new engine is a new
-      # URL AND new skels"). tools/fetch_prebuilt_assets.sh pins TAG=v1.6.358 — stale since the
-      # engine moved. The official APK of a version carries the matched skels.
-      # ⚠⚠ 1.6.429 was synced before its release existed -> use the NEWEST OFFICIAL RELEASE whose
-      # DitEngine engine URL equals this tree's: same engine = same build = same skels. Only if no
-      # release matches at all does the step fail (loudly, naming the engine).
+      # URL AND new skels"). The repo's own fetch script pins v1.6.358 — stale. The official APK of
+      # a version carries the matched skels, so:
+      #   1) exact version's release APK, else
+      #   2) the newest official release whose DitEngine engine URL equals this tree's.
+      # ⚠⚠ NO api.github.com: its unauthenticated 60 req/h per IP is shared by the whole runner
+      # pool — run #12 died there with HTTP 403 (rate limit exceeded). Tags come from `git
+      # ls-remote` and sources from raw.githubusercontent.com: neither is that API.
       - name: DiT skels 取自官方 APK（与本版本引擎配套）
         run: |
+          UP=https://github.com/AbrahamPaulJ/nightmare-mobile
           VER=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts | head -1)
-          URL="https://github.com/AbrahamPaulJ/nightmare-mobile/releases/download/v$VER/nightmare-$VER.apk"
+          URL="$UP/releases/download/v$VER/nightmare-$VER.apk"
           if curl -fsL --retry 2 -o /tmp/official.apk "$URL"; then
             echo "skels 来源：同版本官方 APK v$VER"
           else
-            echo "官方 v$VER 的 APK 还没发布 —— 找『引擎相同』的最新官方 release"
-            python3 - > /tmp/skel_src.txt <<'PYEOF'
-          import json, re, urllib.request
-          raw = open("app/src/main/java/com/abrah/nightmare/DitEngine.kt", encoding="utf-8").read()
-          want = re.search(r'releases/download/(dit-engine-[^/"]+)/dit-engine', raw).group(1)
-          def get(u):
-              req = urllib.request.Request(u, headers={"User-Agent": "wenshengtu-ci", "Accept": "application/vnd.github+json"})
-              return urllib.request.urlopen(req, timeout=30).read().decode()
-          rels = json.loads(get("https://api.github.com/repos/AbrahamPaulJ/nightmare-mobile/releases?per_page=30"))
-          for r in rels:
-              tag = r["tag_name"]
-              apk = next((a for a in r["assets"] if a["name"].startswith("nightmare-") and a["name"].endswith(".apk")), None)
-              if not apk or not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
-                  continue
-              try:
-                  dk = get("https://raw.githubusercontent.com/AbrahamPaulJ/nightmare-mobile/%s/app/src/main/java/com/abrah/nightmare/DitEngine.kt" % tag)
-              except Exception:
-                  continue
-              m = re.search(r'releases/download/(dit-engine-[^/"]+)/dit-engine', dk)
-              if m and m.group(1) == want:
-                  print(tag); print(apk["browser_download_url"]); break
-          else:
-              raise SystemExit("没有官方 release 的引擎和本树相同（" + want + "）——等新版本发布再重跑")
-          PYEOF
-            TAG=$(sed -n 1p /tmp/skel_src.txt); URL=$(sed -n 2p /tmp/skel_src.txt)
-            echo "skels 来源：$TAG 的官方 APK（引擎相同 -> skels 相同）: $URL"
+            echo "官方 v$VER 的 APK 还没发布 —— 找『引擎相同』的最新官方 release（git tags + raw，不走 API）"
+            WANT=$(grep -oP 'releases/download/\Kdit-engine-[^/"]+' app/src/main/java/com/abrah/nightmare/DitEngine.kt | head -1)
+            echo "本树引擎: $WANT"
+            TAGS=$(git ls-remote --tags --refs "$UP" 2>/dev/null | sed 's#.*refs/tags/##' \
+                   | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -Vr | head -40)
+            FOUND=""
+            for T in $TAGS; do
+              E=$(curl -fsSL "https://raw.githubusercontent.com/AbrahamPaulJ/nightmare-mobile/$T/app/src/main/java/com/abrah/nightmare/DitEngine.kt" 2>/dev/null \
+                  | grep -oP 'releases/download/\Kdit-engine-[^/"]+' | head -1 || true)
+              echo "  $T -> ${E:-?}"
+              if [ "$E" = "$WANT" ]; then FOUND="$T"; break; fi
+            done
+            if [ -z "$FOUND" ]; then
+              echo "::error::没有哪个官方 release 的引擎和本树相同（$WANT）——等作者发版后再 Run workflow"
+              exit 1
+            fi
+            URL="$UP/releases/download/$FOUND/nightmare-${FOUND#v}.apk"
+            echo "skels 来源：$FOUND 的官方 APK（引擎相同 -> skels 相同）: $URL"
             curl -fL --retry 3 -o /tmp/official.apk "$URL"
           fi
           rm -rf /tmp/off && unzip -oq /tmp/official.apk "assets/ditlibs/*" -d /tmp/off
