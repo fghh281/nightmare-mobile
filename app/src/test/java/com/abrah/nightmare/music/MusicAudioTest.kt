@@ -174,7 +174,8 @@ class MusicAudioTest {
         val r = MusicNode.requestOf(mapOf("lyrics" to "la", "seconds" to "60", "seed" to "7", "bpm" to "12", "key" to "C major"), "pop")
         assertEquals(60, r.seconds)
         assertEquals(7L, r.seed)
-        assertEquals(0, r.bpm) // 12 is no tempo: the model chooses
+        // ⭐ Review knob-parity-8: 12 ran as Auto while the slider said 12; it runs at the slowest tempo taken now.
+        assertEquals(MusicNode.BPM_MIN, r.bpm)
         assertEquals("C major", r.key)
         assertEquals(30, MusicNode.requestOf(emptyMap(), "pop").seconds)
     }
@@ -226,7 +227,8 @@ class MusicAudioTest {
         assertEquals(setOf(MusicNode.BPM, MusicNode.KEY), MusicNode.unusedKnobs("yue2"))
         // ⭐ ACE-Step has no score or cover (P4): YuE2's alone.
         assertEquals(setOf(MusicNode.SCORE, MusicNode.COVER), MusicNode.unusedKnobs("turbo"))
-        assertEquals(setOf(MusicNode.SCORE, MusicNode.COVER), MusicNode.unusedKnobs("xl"))
+        // ⭐ XL takes no LoRA either (the owner, 2026-12-24): [MusicXlLoraTest].
+        assertEquals(setOf(MusicNode.SCORE, MusicNode.COVER, com.abrah.nightmare.SdSampler.LORAS), MusicNode.unusedKnobs("xl"))
         assertEquals("YuE2 3B", MusicNode.modelLabel("yue2"))
         assertEquals("ACE-Step 1.5 XL", MusicNode.modelLabel("xl"))
     }
@@ -276,6 +278,57 @@ class MusicAudioTest {
         assertEquals(12, b.getInt(40))
     }
 
+    /**
+     * ⭐ Review music-7: a Cover song is streamed into its WAV buffer by buffer, never held whole (a long video's sound ran
+     * out of memory and was called an unreadable format). The file is byte for byte the WAV [MusicAudio.wavBytes] makes.
+     */
+    @Test
+    fun `a cover song streamed into its wav, buffer by buffer, is the same wav as one made in memory`() {
+        val f = java.io.File.createTempFile("cover", ".wav")
+        try {
+            fun le(vararg s: Short): ByteArray = ByteBuffer.allocate(s.size * 2).order(ByteOrder.LITTLE_ENDIAN).apply { s.forEach { putShort(it) } }.array()
+            val stereo = shortArrayOf(1, -2, 300, -400, 32767, -32768)
+            MusicAudio.WavSink(f).apply {
+                write(le(*stereo.copyOfRange(0, 2)), 2)
+                write(le(*stereo.copyOfRange(2, 6)), 2)
+                finish(44_100, 2)
+            }
+            assertEquals(MusicAudio.wavBytes(com.abrah.nightmare.npu.AudioMux.Pcm(44_100, 2, stereo)).toList(), f.readBytes().toList())
+            // A video's 5.1 in two buffers: L and R of each frame are kept, as in memory.
+            val six = ShortArray(18) { it.toShort() }
+            MusicAudio.WavSink(f).apply {
+                write(le(*six.copyOfRange(0, 6)), 6)
+                write(le(*six.copyOfRange(6, 18)), 6)
+                finish(48_000, 6)
+            }
+            assertEquals(MusicAudio.wavBytes(com.abrah.nightmare.npu.AudioMux.Pcm(48_000, 6, six)).toList(), f.readBytes().toList())
+            val back = MusicAudio.readWav(f.readBytes())!!
+            assertEquals(listOf<Short>(0, 1, 6, 7, 12, 13), back.samples.toList())
+        } finally {
+            f.delete()
+        }
+    }
+
+    /** ⭐ Android decodes high-resolution sound to 24-bit, 32-bit or float: read as 16-bit it was noise, a float song twice as long. */
+    @Test
+    fun `sound decoded in any encoding becomes the same 16-bit samples`() {
+        fun le(bytes: Int, fill: ByteBuffer.() -> Unit) = ByteBuffer.allocate(bytes).order(ByteOrder.LITTLE_ENDIAN).apply(fill).array()
+        fun read(pcm: ByteArray, encoding: Int): List<Int> {
+            val b = ByteBuffer.wrap(MusicAudio.to16Bit(pcm, encoding)).order(ByteOrder.LITTLE_ENDIAN)
+            return List(b.remaining() / 2) { b.getShort().toInt() }
+        }
+        val f = android.media.AudioFormat.ENCODING_PCM_FLOAT
+        assertEquals(listOf(0, 16383, -16383, 32767, -32767), read(le(20) { listOf(0f, 0.5f, -0.5f, 1.5f, -1f).forEach { putFloat(it) } }, f))
+        // 24-bit: 0x123456, then -0x123456 (0xEDCBAA); the low byte goes.
+        val packed = byteArrayOf(0x56, 0x34, 0x12, 0xAA.toByte(), 0xCB.toByte(), 0xED.toByte())
+        assertEquals(listOf(0x1234, 0xEDCB.toShort().toInt()), read(packed, android.media.AudioFormat.ENCODING_PCM_24BIT_PACKED))
+        assertEquals(listOf(0x1234, -2), read(le(8) { putInt(0x12345678); putInt(-0x18000) }, android.media.AudioFormat.ENCODING_PCM_32BIT))
+        assertEquals(listOf(0, -32768, 32512), read(byteArrayOf(-128, 0, -1), android.media.AudioFormat.ENCODING_PCM_8BIT))
+        val same = byteArrayOf(1, 2, 3, 4)
+        assertTrue(same === MusicAudio.to16Bit(same, android.media.AudioFormat.ENCODING_PCM_16BIT))
+        assertTrue(runCatching { MusicAudio.to16Bit(same, android.media.AudioFormat.ENCODING_AC3) }.isFailure)
+    }
+
     @Test
     fun `only a RIFF WAVE song goes to the transcriber as it is, an mp3 or m4a is decoded first`() {
         assertTrue(MusicAudio.isWav(wav(48_000, 2, shortArrayOf(1, 2)).copyOf(12)))
@@ -284,6 +337,67 @@ class MusicAudioTest {
         assertFalse(MusicAudio.isWav("OggS".toByteArray()))
         assertFalse(MusicAudio.isWav("RIFF".toByteArray()))
         assertFalse(MusicAudio.isWav(ByteArray(0)))
+    }
+
+    /** ⭐ A Cancel while a long video's sound is decoded ends it at the next buffer, not at the end of the film. */
+    @Test
+    fun `a cancelled cover song stops being decoded`() {
+        val f = java.io.File.createTempFile("cover", ".wav")
+        try {
+            var stop = false
+            MusicAudio.WavSink(f) { stop }.use { sink ->
+                sink.write(ByteArray(8), 2)
+                stop = true
+                val e = runCatching { sink.write(ByteArray(8), 2) }.exceptionOrNull()
+                assertTrue("$e", e is java.util.concurrent.CancellationException)
+                assertEquals("nothing more is written", 8L, sink.dataBytes)
+            }
+        } finally {
+            f.delete()
+        }
+    }
+
+    /** ⭐ A phone that filled up while a song was decoded said the song's format cannot be read. */
+    @Test
+    fun `a full phone is not told as a song that cannot be read`() {
+        val f = java.io.File.createTempFile("cover", ".wav")
+        try {
+            val full = java.io.IOException("write failed: ENOSPC (No space left on device)")
+            val e = runCatching { MusicAudio.intoWav(f, { false }) { onPcm -> onPcm(ByteArray(8), 2); throw full } }.exceptionOrNull()
+            assertTrue("$e", e === full)
+            assertFalse("the half-written song stays", f.exists())
+            // What Android cannot decode is still no song, and a decoded one is kept.
+            assertEquals(null, MusicAudio.intoWav(f, { false }) { throw IllegalStateException("codec") })
+            assertEquals(2.0, MusicAudio.intoWav(f, { false }) { onPcm -> onPcm(ByteArray(32), 2); 4 to 2 }!!.seconds, 1e-9)
+            assertEquals(44L + 32, f.length())
+        } finally {
+            f.delete()
+        }
+    }
+
+    /** ⭐ The engine refuses an 8-bit, 32-bit integer or ADPCM WAV, which Android decodes as it does an MP3. */
+    @Test
+    fun `a wav the transcriber cannot read is decoded first`() {
+        fun head(format: Int, bits: Int, sub: Int? = null, before: Int = 0): ByteArray {
+            val fmt = if (sub == null) 16 else 40
+            val b = ByteBuffer.allocate(12 + (if (before > 0) 8 + before else 0) + 8 + fmt + 8).order(ByteOrder.LITTLE_ENDIAN)
+            b.put("RIFF".toByteArray()).putInt(1000).put("WAVE".toByteArray())
+            if (before > 0) b.put("bext".toByteArray()).putInt(before).put(ByteArray(before))
+            b.put("fmt ".toByteArray()).putInt(fmt).putShort(format.toShort()).putShort(2).putInt(48_000)
+                .putInt(48_000 * 2 * bits / 8).putShort((2 * bits / 8).toShort()).putShort(bits.toShort())
+            if (sub != null) b.putShort(22).putShort(bits.toShort()).putInt(3).putShort(sub.toShort()).put(ByteArray(14))
+            b.put("data".toByteArray()).putInt(100)
+            return b.array()
+        }
+        for (ok in listOf(head(1, 16), head(1, 24), head(3, 32), head(0xfffe, 24, sub = 1), head(1, 16, before = 602))) {
+            assertTrue(MusicAudio.engineReadsWav(ok))
+        }
+        for (no in listOf(head(1, 8), head(1, 32), head(3, 64), head(2, 4), head(0xfffe, 32, sub = 1), head(1, 32, before = 602))) {
+            assertFalse(MusicAudio.engineReadsWav(no))
+        }
+        // Not seen in what was read: the engine looks for itself. And an MP3 is no WAV at all.
+        assertTrue(MusicAudio.engineReadsWav(head(1, 32, before = 602).copyOf(100)))
+        assertFalse(MusicAudio.engineReadsWav("ID3 and much more of an mp3 file".toByteArray()))
     }
 
     @Test

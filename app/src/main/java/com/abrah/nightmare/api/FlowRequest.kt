@@ -229,16 +229,10 @@ private fun checked(t: NodeType, id: String, k: String, v: String): String {
 }
 
 /** The params of [n] that name a file or a `content://` document on the phone. */
-private fun fileParams(n: com.abrah.nightmare.Node): List<String> = when (n.type) {
-    LoadImageNode.name -> listOf("uri", LoadImageNode.DRAWING)
-    com.abrah.nightmare.npu.LoadVideoNode.name -> listOf("uri")
-    com.abrah.nightmare.music.MusicNode.name -> listOf(com.abrah.nightmare.music.MusicNode.COVER)
-    else -> emptyList()
-} + listOf(
-    com.abrah.nightmare.AddObjects.PARAM, com.abrah.nightmare.AddObjects.ORIGINAL,
+private fun fileParams(n: com.abrah.nightmare.Node): List<String> =
     // ⚠ CHECK-B: a sampler's own pictures load a path too, and came back as edges, a subject or a repaint map.
-    "control_image", "ip_image", "mask_image",
-)
+    com.abrah.nightmare.canvas.sourceParams(n).toList() +
+        (if (n.type == LoadImageNode.name) listOf(LoadImageNode.DRAWING) else emptyList())
 
 /**
  * ⭐⭐ Audit A07-1: a request cannot point a node at a file on the phone. `uri`, `drawing`, a music `cover` and the
@@ -247,16 +241,23 @@ private fun fileParams(n: com.abrah.nightmare.Node): List<String> = when (n.type
  * for a `graph` body), or a file of this request ([own]: an upload, a result). Throws a 400 otherwise.
  */
 fun refuseForeignFiles(graph: Graph, stored: Graph?, own: (String) -> Boolean) {
+    val (id, k) = foreignFile(graph, stored, own) ?: return
+    throw ApiError(
+        400,
+        "node \"$id\": \"$k\" cannot name a file on the phone. Send pictures in `images` and clips in `videos`, " +
+            "or a result's url in `input_images`",
+    )
+}
+
+/** ⭐ The node and param [refuseForeignFiles] refuses, or null: the chat's tools say it in their own words. */
+internal fun foreignFile(graph: Graph, stored: Graph?, own: (String) -> Boolean): Pair<String, String>? {
     for (n in graph.nodes) for (k in fileParams(n)) {
         val v = n.params[k].orEmpty()
         if (v.isBlank()) continue
         // ⚠ By id alone: a `model` of another family retypes the sampler, whose mask and pictures are still the stored flow's.
         if (stored?.byId?.get(n.id)?.params?.get(k) == v) continue
         if (own(v)) continue
-        throw ApiError(
-            400,
-            "node \"${n.id}\": \"$k\" cannot name a file on the phone. Send pictures in `images` and clips in `videos`, " +
-                "or a result's url in `input_images`",
-        )
+        return n.id to k
     }
+    return null
 }

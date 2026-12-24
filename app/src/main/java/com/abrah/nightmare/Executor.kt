@@ -60,6 +60,8 @@ class NeedsDownload(val tool: String, message: String) : Exception(message) {
         const val INTERP = "ifrnet"
         /** ⭐ Motion transfer's whole-body pose, DWPose ([com.abrah.nightmare.pose.WholeBodyPose]). */
         const val WHOLE_BODY = "dwpose"
+        /** ⭐ The same download for the openpose ControlNet, which also needs its people finder ([com.abrah.nightmare.pose.WholeBodyPose.readsPictures]). */
+        const val WHOLE_BODY_PICTURE = "dwpose-picture"
         /** ⭐ Anima's character reference ([com.abrah.nightmare.SnapRef]). */
         const val SNAPREF = "snapref"
         /** ⭐ The content filter's OpenNSFW2 ([com.abrah.nightmare.ContentFilter]), when the filter is on. */
@@ -70,6 +72,8 @@ class NeedsDownload(val tool: String, message: String) : Exception(message) {
         const val MUSIC_XL = "acestep_xl"
         /** ⭐ Music's YuE2 3B ([com.abrah.nightmare.music.MusicModel.YUE_FILES]). */
         const val MUSIC_YUE = "yue2"
+        /** ⭐ YuE2's VAE alone ([com.abrah.nightmare.music.MusicModel.YUE_VAE_FILES]): all an imported YuE2 needs. */
+        const val MUSIC_YUE_VAE = "yue2-vae"
         /** ⭐ YuE2 covers' transcriber and its audio encoder ([com.abrah.nightmare.music.MusicModel.COVER_FILES]). */
         const val MUSIC_COVER = "yue2-cover"
         /** ⭐ Music's ACE-Music V1 Flash ([com.abrah.nightmare.music.MusicModel.FLASH_FILES]), its own folder. */
@@ -847,6 +851,12 @@ class Executor(
      */
     private val loadedKey: () -> ContextKey? = { null },
     /**
+     * ⭐ Why the last [switchKey] that failed did, in words for a person, or null. Review graph-runner-3: with the
+     * loaded key kept before a Run, the first model's launch can be the executor's switch, and its refusal (not
+     * enough memory, a missing file) said only "could not load ContextKey(...)". Null in every JVM test.
+     */
+    private val switchRefusal: () -> String? = { null },
+    /**
      * ⭐ Why a value a node made may not be shown, or null ([ContentFilter.screen], `docs/ALPHA.md` §3). Called on
      * every port of every node that RAN and of every cache hit, before the value is cached or reaches [onValue].
      * Null (the default, and every JVM test) screens nothing.
@@ -1035,31 +1045,6 @@ class Executor(
         var loaded: ContextKey? = null
         try {
             for (node in scheduled) {
-                // ⭐⭐ The relaunch. ⚠ Before the node runs and after everything the
-                // previous key needed is done — which is what [scheduleByKey]
-                // guarantees, and why the switch can be this simple.
-                val want = try {
-                    nodeTypes.getValue(node.id).contextKey(node)
-                } catch (e: IllegalArgumentException) {
-                    null
-                }
-                if (want != null && want != loaded) {
-                    // ⚠⚠ A failed switch stops the graph. Carrying on would run the
-                    // rest against whatever is still loaded and produce plausible
-                    // pictures from the wrong checkpoint — the silent failure this
-                    // whole key mechanism exists to prevent.
-                    if (loaded != null || switchKey != null) {
-                        val ok = switchKey?.invoke(want) ?: false
-                        if (!ok) {
-                            return GraphRun(
-                                runs, values.mapValues { (id, byPort) -> byPort.getValue(outName(id)) },
-                                sinceMs(), "could not load $want",
-                                prunedHandles = pruned, waiting = waiting, missing = missingTool,
-                            )
-                        }
-                    }
-                    loaded = want
-                }
                 val type = nodeTypes.getValue(node.id)
                 onStart(node.id, node.type)
 
@@ -1132,6 +1117,35 @@ class Executor(
                     val r = NodeRun(node.id, node.type, Outcome.CACHED, 0, shown.describe())
                     runs += r; onNode(r); onValue(node.id, shown)
                     continue
+                }
+
+                // ⭐⭐ The relaunch. ⚠ Before the node runs and after everything the
+                // previous key needed is done, which is what [scheduleByKey]
+                // guarantees, and why the switch can be this simple.
+                // ⚠⚠ Only HERE, after the BLOCKED check and a cache miss (review graph-runner-3): before
+                // them, a cached or blocked node paid a whole relaunch (the 14B, in Text to video 14B),
+                // and a failed one replaced the upstream's real error with "could not load".
+                val want = try {
+                    type.contextKey(node)
+                } catch (e: IllegalArgumentException) {
+                    null
+                }
+                if (want != null && want != loaded) {
+                    // ⚠⚠ A failed switch stops the graph. Carrying on would run the
+                    // rest against whatever is still loaded and produce plausible
+                    // pictures from the wrong checkpoint: the silent failure this
+                    // whole key mechanism exists to prevent.
+                    if (loaded != null || switchKey != null) {
+                        val ok = switchKey?.invoke(want) ?: false
+                        if (!ok) {
+                            return GraphRun(
+                                runs, values.mapValues { (id, byPort) -> byPort.getValue(outName(id)) },
+                                sinceMs(), stopped ?: switchRefusal() ?: "could not load $want",
+                                prunedHandles = pruned, waiting = waiting, missing = missingTool,
+                            )
+                        }
+                    }
+                    loaded = want
                 }
 
                 val n0 = wallNanos()

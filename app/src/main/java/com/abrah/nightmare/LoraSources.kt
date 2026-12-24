@@ -76,7 +76,15 @@ object LoraSources {
             experimental = true,
         ),
         QWEN("Qwen 2.1", listOf("Qwen 2.1"), listOf("Qwen/Qwen-Image-2.1"), experimental = true),
-        KREA("Krea 2", listOf("Krea 2"), listOf("krea/Krea-2-Turbo"), experimental = true);
+        KREA("Krea 2", listOf("Krea 2"), listOf("krea/Krea-2-Turbo"), experimental = true),
+
+        /** ⭐ Measured 2026-12-24: CivitAI lists 20+ LoRAs as `MOSS Image` and has a `MOSS Image Turbo` base (none yet); Hugging Face 121 on SFT, 132 on Base. */
+        MOSS(
+            "MOSS",
+            listOf("MOSS Image", "MOSS Image Turbo"),
+            listOf("OpenMOSS-Team/MOSS-Image-SFT", "OpenMOSS-Team/MOSS-Image-Base"),
+            experimental = true,
+        );
 
         companion object {
             /** The target a model's LoRAs come from, or null when it cannot take one. */
@@ -88,6 +96,7 @@ object LoraSources {
                 Family.ZIMAGE -> ZIMAGE
                 Family.QWEN21 -> QWEN
                 Family.KREA2 -> KREA
+                Family.MOSS -> MOSS
                 else -> null
             }
 
@@ -149,6 +158,8 @@ object LoraSources {
         class BadKey : Failure("the CivitAI API key was refused")
         class EarlyAccess(val until: String?) : Failure("early access${until?.let { " until $it" } ?: ""}")
         class Http(val code: Int) : Failure("HTTP $code")
+        /** ⭐ A gated Hugging Face repo: its files need a token the app does not ask for. */
+        class Gated : Failure("this Hugging Face repo is gated")
     }
 
     /**
@@ -252,9 +263,10 @@ object LoraSources {
      * CivitAI 2026-12-17 (`src/test/resources/lora/civitai_checkpoints.json`): one version lists fp8, int8 ConvRot, BF16,
      * NVFP4 and Q4_0 / Q6_K / Q8_0 GGUFs side by side, typed "Model" or "Diffusion Model", each with its own `downloadUrl`;
      * the primary is often a format this app refuses, so it is never picked alone.
-     * Kept, by `docs/IMPORTS.md`: a legacy GGUF (Q8_0, Q4_0 and kin), fp8, int8 (converted to Q8_0 on import), then
-     * 16-bit (converted or copied, twice the size). Left out: packed 4-bit (NVFP4, INT4, refused at import), K-quants
-     * (unmeasured on the NPU), a VAE or text encoder file, a pickle.
+     * Kept, by `docs/IMPORTS.md`: a legacy GGUF (Q8_0, Q4_0 and kin), fp8, int8 (converted to Q8_0 on import), INT4
+     * ConvRot (converted to Q4_0 on import since 1.6.481, [Int8Gguf]), then 16-bit (converted or copied, twice the size).
+     * Left out: other packed 4-bit (NVFP4, other INT4, refused at import), K-quants (unmeasured on the NPU), a VAE or
+     * text encoder file, a pickle.
      */
     internal fun checkpointVersions(v: JSONObject, host: String): List<Version> {
         val files = v.optJSONArray("files") ?: return emptyList()
@@ -295,19 +307,24 @@ object LoraSources {
     internal fun checkpointRank(f: JSONObject): Int? {
         val name = f.optString("name").lowercase()
         val fp = f.optJSONObject("metadata")?.optString("fp")?.lowercase().orEmpty()
-        if (listOf("nvfp4", "mxfp4", "nf4", "fp4", "int4", "w4a4", "w4a8").any { it in name || it == fp }) return null
+        val fourBit = listOf("nvfp4", "mxfp4", "nf4", "fp4", "int4", "w4a4", "w4a8").filter { it in name || it == fp }
+        // ⭐ INT4 ConvRot (`convrot_w4a4`) imports as Q4_0; the import still reads the header and refuses any other 4-bit file.
+        val int4Convrot = fourBit.isNotEmpty() && fourBit.all { it == "int4" || it == "w4a4" } &&
+            "convrot" in name && name.endsWith(".safetensors")
+        if (fourBit.isNotEmpty() && !int4Convrot) return null
         return when {
             name.endsWith(".gguf") -> when (ggufQuant(f)) {
                 "Q8_0" -> 0
                 "Q4_0" -> 1
                 "Q5_0", "Q5_1", "Q4_1" -> 2
-                "BF16", "F16" -> 6
+                "BF16", "F16" -> 7
                 else -> null
             }
             !name.endsWith(".safetensors") -> null
+            int4Convrot -> 5
             fp == "fp8" || "fp8" in name -> 3
             fp == "int8" || "int8" in name -> 4
-            else -> 5
+            else -> 6
         }
     }
 
@@ -416,8 +433,15 @@ object LoraSources {
         parseCivitaiModel(JSONObject(get("${civitaiHost(mature)}/api/v1/models/$id", key)), target, mature, kind)
 
     /** A Hugging Face repo as a hit, for a pasted link. */
-    fun hfRepo(repo: String, target: Target): Hit {
-        val j = JSONObject(get(Prefs.apply("${Prefs.HF_ORIGIN}api/models/$repo?blobs=true"), null))
+    fun hfRepo(repo: String, target: Target): Hit =
+        parseHfRepo(repo, JSONObject(get(Prefs.apply("${Prefs.HF_ORIGIN}api/models/$repo?blobs=true"), null)), target)
+
+    /**
+     * ⭐ A Hugging Face repo's listing ([j]) as a hit. ⚠ Review round 2, network-clients-8: a gated repo is refused here, as
+     * search leaves it out ([parseHfItems]): its files listed with Download on, each download failed with HTTP 401.
+     */
+    internal fun parseHfRepo(repo: String, j: JSONObject, target: Target): Hit {
+        if (j.opt("gated").let { it != null && it != false && it != "false" }) throw Failure.Gated()
         return Hit(
             source = Source.HUGGINGFACE,
             id = repo,
@@ -519,8 +543,19 @@ object LoraSources {
             readTimeout = 30_000
             setRequestProperty("User-Agent", "NightmareMobile")
             setRequestProperty("Accept", "application/json")
-            if (!key.isNullOrBlank() && url.contains("civitai.")) setRequestProperty("Authorization", "Bearer ${key.trim()}")
+            if (!key.isNullOrBlank() && url.contains("civitai.")) setRequestProperty("Authorization", bearer(key))
         }
+
+    /**
+     * ⭐ The header the CivitAI [key] goes in. ⚠⚠ One with a character a header cannot carry is a [Failure.BadKey] here: the
+     * connection's own error quotes the key, and that error went into the error report and, from the chat's tools, to the
+     * chat's provider.
+     */
+    internal fun bearer(key: String): String {
+        val k = key.trim()
+        if (!com.abrah.nightmare.agent.LlmClient.keyReads(k)) throw Failure.BadKey()
+        return "Bearer $k"
+    }
 
     private fun get(url: String, key: String?): String {
         val conn = open(url, key)

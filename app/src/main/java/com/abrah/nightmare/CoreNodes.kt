@@ -1,6 +1,7 @@
 package com.abrah.nightmare
 
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 // The built-in node objects (decode, load image, output, crop, mask, paste, upscale) and their picture helpers.
@@ -93,7 +94,7 @@ object LoadImageNode : NodeType {
     override val category = "source"
     override val cacheable = false
     override val widgets = listOf(
-        // A content:// URI from the picker, or an absolute path.
+        // The picked picture's own copy, or its content:// address ([PickedFiles]).
         Widget("uri", "string", ""),
         // ⭐ A doodle over it: a transparent PNG (`files/drawings/`), stretched to the picture.
         Widget(DRAWING, "string", ""),
@@ -463,6 +464,9 @@ object MaskNode {
         params[SdSampler.PICK_TARGETS]?.split(',')?.filter { it.isNotBlank() }
             ?: listOf("clothes")
 
+    /** ⭐ Will auto mask pick anything on a new photo: the switch is on AND a chip is. */
+    fun masksItself(node: Node): Boolean = MaskTaps.hasPicks(stateOf(node))
+
     fun stateOf(node: Node): MaskState = MaskState.decode(opsOf(node.type, node.params)).copy(
         growFrac = node.params["grow"]?.toFloatOrNull() ?: GROW_DEFAULT,
         featherFrac = node.params["feather"]?.toFloatOrNull() ?: 0f,
@@ -691,6 +695,16 @@ object UpscaleNode : NodeType {
                     (spec?.label ?: id) +
                     "\" is not installed. Open Models and download it"
             )
+        // ⭐ An ESRGAN with no engine at all fetches it here ([UpscalerCatalog.ensureEngine]); the failure is a sentence.
+        val job = currentCoroutineContext()[kotlinx.coroutines.Job]
+        try {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                UpscalerCatalog.ensureEngine(android, spec) { job?.isActive == false }
+            }
+        } catch (e: java.io.IOException) {
+            currentCoroutineContext().ensureActive()
+            throw IllegalStateException("node \"$nodeId\": ${e.message}")
+        }
         // ⚠ RAW RGB, not a PNG: /upscale takes 3*w*h uncompressed bytes.
         val rgb = rgbBytes(src)
         ctx.say(RunFacts.add(RunFacts.Part(

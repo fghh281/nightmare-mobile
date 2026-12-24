@@ -284,6 +284,15 @@ object WanVideoNode : NodeType {
     internal fun wholeSeconds(seconds: String?): Int? =
         seconds?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { kotlin.math.ceil(it).toInt().coerceAtLeast(0) }
 
+    /** ⭐ One frame, a still picture (Seconds 0): nothing to smooth, no part to follow (review knob-parity-2). */
+    internal fun isStill(node: Node): Boolean = framesOf(node, effectiveParams(node)) <= 1
+
+    /** ⭐ Smooth motion is on and has frames to work on: what the Run asks IFRNet for. */
+    internal fun smooths(node: Node): Boolean = node.params[SMOOTH] == "true" && !isStill(node)
+
+    /** ⭐ The 8 Gen 1's own kernels take no LoRA ([runClip]'s `gen1`): its LoRA row is not drawn (review knob-parity-4). */
+    internal fun lorasUnread(node: Node): Boolean = node.type == name && onGen1()
+
     /** ⚠ Before every request on the 8 Gen 1's route ([com.abrah.nightmare.HexAnima.wanWork]). */
     private fun readyRoute(ctx: NodeCtx, spec: com.abrah.nightmare.ModelSpec) {
         if (spec == ModelCatalog.WAN22 && onGen1()) ctx.android?.let { com.abrah.nightmare.HexAnima.wanWork(it) }
@@ -603,7 +612,7 @@ object WanVideoNode : NodeType {
      */
     val TURBO_V73 = TURBO.copy(maxArea = 832 * 480)
 
-    /** ⚠ Pure: Turbo's limits on a phone. The 8s chips are v73 too and keep the full size ([com.abrah.nightmare.ModelSpec.int8VideoOn]). */
+    /** ⚠ Pure: Turbo's limits on a phone. The chips on the INT8 route are v73 too and keep the full size ([com.abrah.nightmare.ModelSpec.int8VideoOn]). */
     fun turboOn(caps: com.abrah.nightmare.DeviceProbe.Caps): WanProfile =
         if (caps.known && com.abrah.nightmare.ModelCatalog.WAN22.v73ExperimentalOn(caps)) TURBO_V73 else TURBO
 
@@ -837,7 +846,8 @@ object WanVideoNode : NodeType {
         // ⭐⭐ Smooth motion ([SMOOTH]). ⚠ A clip CONTINUING a film takes the film's rate, whatever its switch says:
         // [FilmJoin] times both pieces at one fps, so a 32 fps part on a 16 fps film played the film at double speed.
         val prevFilm = source?.film?.let { File(it) }?.takeIf { it.isFile && motion == null }
-        val asked = p[SMOOTH] == "true"
+        // ⚠ Never on a one-frame still: it asked for IFRNet's download and then had nothing to smooth.
+        val asked = p[SMOOTH] == "true" && frames > 1
         var smooth = prevFilm?.let { (FilmJoin.fpsOf(it) ?: fps) > fps } ?: asked
         if (prevFilm != null && smooth != asked) {
             ctx.say(if (smooth) "  smooth motion on: the film this clip continues is smoothed"
@@ -1128,6 +1138,15 @@ object WanVideoNode : NodeType {
             throw e
         }
         ctx.say("${clip.frames} frames in ${"%.1f".format(clip.serverMs / 1000.0)} s. Encoding")
+        // ⭐ GitHub #219: a clip whose frames all came out as one colour, seen in the engine's own frames before the encode
+        // ([FlatClip], the engine's `dit/250` rule). Said to the person once and in the report (once, beside the engine's own FLAT
+        // line: [com.abrah.nightmare.RunFacts.snapshot]). The clip is kept and shown as any clip is, but never served again from the
+        // cache for the same settings ([NodeCtx.dontCache]): a route fixed since must render it anew. ⚠ On this IO thread ([runClip]).
+        FlatClip.check(raw)?.let { seen ->
+            com.abrah.nightmare.RunFacts.flatClip(seen.report)
+            ctx.dontCache()
+            ctx.warn(ctx.text(R.string.run_clip_flat, "This clip came out as one colour (RGB %1\$s)", seen.colour))
+        }
         val job = coroutineContext[kotlinx.coroutines.Job]
         // ⚠ A failure to smooth is not a failure of the clip: it stays at its own rate, said on the node.
         fun unsmoothed(e: Throwable) {

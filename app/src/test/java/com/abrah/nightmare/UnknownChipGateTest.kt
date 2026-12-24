@@ -95,7 +95,11 @@ class UnknownChipGateTest {
                 assertTrue("$id on ${c.soc} says experimental", moss.v73ExperimentalOn(c))
                 assertNotNull("${c.soc} has a name", DeviceProbe.V73_FP16_SOCS[c.soc])
             }
-            for (c in listOf(gen3s, gen4s, gen2.copy(arch = 75, soc = "SM8650"))) assertFalse("$id on ${c.soc}", moss.v73ExperimentalOn(c))
+            // ⭐ The 7 Gen 4 (2026-12-24): offered on the 8-bit unit, with that mode's note, as the 8s chips.
+            val gen4of7 = gen2.copy(soc = "SM7750", vtcmMb = 4, measured = true)
+            assertNotNull("$id on a 7 Gen 4", moss.buildFor(gen4of7))
+            assertTrue("$id on a 7 Gen 4", moss.i8HmxOn(gen4of7))
+            for (c in listOf(gen3s, gen4s, gen4of7, gen2.copy(arch = 75, soc = "SM8650"))) assertFalse("$id on ${c.soc}", moss.v73ExperimentalOn(c))
             assertNull("$id: the DiT floor stays v73", moss.builds.firstOrNull { it.runsOn(gen2.copy(arch = 69, soc = "SM8450")) })
             assertNotNull("$id on the 8 Gen 3", moss.buildFor(gen2.copy(arch = 75, soc = "SM8650")))
         }
@@ -185,7 +189,7 @@ class UnknownChipGateTest {
      * the `_min` builds, and failed every launch with `QnnDsp No Snapdragon SOC detected`. A chip KNOWN not to be a
      * Snapdragon now gets no NPU build and no NPU-only flow; a Snapdragon, or a chip that says nothing, is unaffected.
      * ⚠ Text to image and Image to image stay open (Saved #7881-7883): an imported SDXL MNN or SD 1.5 CPU model renders
-     * them on the GPU or CPU on any chip. Dimming every flow was too wide.
+     * them on the GPU or CPU on any chip. Dimming every flow was too wide. ⭐ Upscale runs on the GPU there, so it is open too.
      */
     @Test
     fun aChipKnownNotToBeSnapdragonRunsOnlyWhatNeedsNoNpu() {
@@ -204,7 +208,7 @@ class UnknownChipGateTest {
         assertTrue("a known non-Snapdragon is not an unknown chip to be offered everything", mtk.known)
         assertFalse(mtk.supportsArch(DeviceProbe.FLOOR_ARCH))
         assertEquals(
-            setOf("txt2img", "img2img"),
+            setOf("txt2img", "img2img", "upscale"),
             com.abrah.nightmare.canvas.RECIPES.filter { it.runsOnDevice(mtk) }.map { it.id }.toSet(),
         )
         assertEquals(emptyList<String>(), ModelCatalog.builtIn.filter { it.buildFor(mtk) != null }.map { it.id })

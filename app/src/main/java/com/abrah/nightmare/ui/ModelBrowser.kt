@@ -231,9 +231,18 @@ const val GEN1_LABEL = "8 Gen 1"
 internal fun flowChipLabel(r: com.abrah.nightmare.canvas.Recipe, caps: com.abrah.nightmare.DeviceProbe.Caps): String =
     if (r.gen1RunsOn(caps)) GEN1_LABEL else if (r.floorOn(caps) != r.minArch) S_CHIPS_LABEL else archLabel(r.minArch)
 
-/** ⭐ A model's: the LOWEST floor of any build ([StatusLine]). */
-internal fun modelChipLabel(spec: ModelSpec, caps: com.abrah.nightmare.DeviceProbe.Caps): String =
-    if (spec.builds.any { it.noFp16RunsOn(caps) }) S_CHIPS_LABEL
+/**
+ * ⭐ A model's: the LOWEST floor of any build ([StatusLine]). ⭐ ...or [GEN1_LABEL] where only its 8 Gen 1 route runs it
+ * ([com.abrah.nightmare.HexAnima.wants]), as [flowChipLabel] says: MOSS-Image SFT read "8 Gen 2+" on the 8 Gen 1 that ran it.
+ * ⭐ Null where this phone runs it off the NPU: the GPU or CPU pill beside it says how, and the badge would name a chip
+ * above the phone's own (the user, 2026-12-24).
+ */
+internal fun modelChipLabel(spec: ModelSpec, caps: com.abrah.nightmare.DeviceProbe.Caps): String? =
+    if (spec.hexOnly) GEN1_LABEL
+    else if (spec.buildFor(caps) != null && !routeOf(spec, caps).startsWith("NPU")) null
+    else if (spec.builds.none { caps.supportsArch(it.minArch) } && com.abrah.nightmare.HexAnima.wants(spec, caps)) GEN1_LABEL
+    // ⚠ "8s Gen 3+" only when no build opens v73 to every chip: SD 1.5 Swap has one, and its 8s build is not for the 8s Gen 3.
+    else if (spec.builds.any { it.noFp16RunsOn(caps) } && spec.builds.none { it.minArch <= ModelCatalog.DIT_V73_MIN_ARCH }) S_CHIPS_LABEL
     else archLabel(spec.builds.minOfOrNull { it.minArch } ?: spec.minHtpArch)
 
 /** ⭐ Which group a family sits in on the Family menu. */
@@ -312,7 +321,9 @@ internal fun kindLabel(k: ModelKind): String = stringResource(
 /** ⭐ A pill: filled violet when on, a quiet outline when off — the concept's chips. */
 @Composable
 internal fun Pill(label: String, selected: Boolean, onClick: () -> Unit) {
+    // ⭐ The selectable Surface, so TalkBack says which pill is on, not only the fill (review accessibility-and-small-screens-3).
     Surface(
+        selected = selected,
         onClick = onClick,
         shape = RoundedCornerShape(50),
         color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
@@ -667,7 +678,7 @@ internal fun recommendedRows(
 /** ⭐ A model that runs on the 8 Gen 2 and 7+ Gen 3 but has not been on a real one ([com.abrah.nightmare.ModelSpec.v73ExperimentalOn]). */
 @Composable
 private fun v73Note(caps: com.abrah.nightmare.DeviceProbe.Caps): String =
-    stringResource(R.string.moss_experimental, com.abrah.nightmare.DeviceProbe.V73_FP16_SOCS[caps.soc] ?: caps.soc)
+    stringResource(R.string.moss_experimental, com.abrah.nightmare.DeviceProbe.chipName(caps.soc))
 
 /**
  * ⭐ Wan 2.2 on the 8 Gen 1 ([com.abrah.nightmare.HexAnima]): what it makes there and the copy it adds.
@@ -678,13 +689,15 @@ private fun v73Note(caps: com.abrah.nightmare.DeviceProbe.Caps): String =
 internal fun int8VideoNote(spec: ModelSpec): String? {
     val caps = com.abrah.nightmare.DeviceProbe.caps()
     if (com.abrah.nightmare.HexAnima.wantsWan(spec) && com.abrah.nightmare.HexAnima.wants(spec, caps)) return stringResource(
-        R.string.wan_gen1_note, com.abrah.nightmare.DeviceProbe.DIT_NO_HMX_SOCS[caps.soc] ?: caps.soc,
+        R.string.wan_gen1_note, com.abrah.nightmare.DeviceProbe.chipName(caps.soc),
         com.abrah.nightmare.npu.WanVideoNode.turboHere(caps).maxSeconds.toString(),
     )
+    // ⭐ GitHub #219: no 8-bit route for this model, and this phone's fp16 failed its self-test ([com.abrah.nightmare.ModelSpec.videoFp16Blocked]).
+    if (spec.videoFp16Blocked(caps)) return stringResource(R.string.video_fp16_blocked, spec.label)
     if (!spec.int8VideoOn(caps)) return if (spec.v73ExperimentalOn(caps)) v73Note(caps) else null
     return stringResource(
         if (spec.int8VideoBlocked(caps)) R.string.wan_int8_blocked else R.string.wan_int8_experimental,
-        com.abrah.nightmare.DeviceProbe.DIT_NO_HMX_SOCS[caps.soc] ?: caps.soc,
+        com.abrah.nightmare.DeviceProbe.chipName(caps.soc),
     )
 }
 
@@ -711,7 +724,7 @@ private fun StatusLine(row: ModelRow, modifier: Modifier) {
     }
     Column(modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (!spec.isCustom) {
+            if (!spec.isCustom && chip != null) {
                 Text(chip, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.width(8.dp))
             }
@@ -725,9 +738,11 @@ private fun StatusLine(row: ModelRow, modifier: Modifier) {
         }
         // ⚠ The facts the old card said in words, kept where they matter.
         val note = when {
+            spec.id == com.abrah.nightmare.HexAnima.MOSS_Q8_ID -> stringResource(R.string.moss_q8_note)
             spec.int8VideoOn(com.abrah.nightmare.DeviceProbe.caps()) -> int8VideoNote(spec)
             spec.v73ExperimentalOn(com.abrah.nightmare.DeviceProbe.caps()) -> v73Note(com.abrah.nightmare.DeviceProbe.caps())
-            row.noHmx -> stringResource(
+            // ⚠ Not before the NPU has been measured: a 7 Gen 4 reads as the v68 floor until then, and the line for phones below v73 is not true of it.
+            row.noHmx && com.abrah.nightmare.DeviceProbe.caps().known -> stringResource(
                 // ⭐ The 8 Gen 1: HVX only by design (`dit/034`), with no ⋮ Test the NPU to offer.
                 if (com.abrah.nightmare.DeviceProbe.caps().arch < com.abrah.nightmare.ModelCatalog.DIT_V73_MIN_ARCH) {
                     R.string.dit_hvx_only
@@ -737,16 +752,18 @@ private fun StatusLine(row: ModelRow, modifier: Modifier) {
                 } else {
                     R.string.dit_no_hmx
                 },
-                com.abrah.nightmare.DeviceProbe.caps().soc.let { com.abrah.nightmare.DeviceProbe.DIT_NO_HMX_SOCS[it] ?: it },
+                com.abrah.nightmare.DeviceProbe.chipName(com.abrah.nightmare.DeviceProbe.caps().soc),
             )
             // ⭐ A DiT model on v85: its engine is not built for that NPU yet ([com.abrah.nightmare.ModelSpec.noEngineFor]).
             spec.noEngineFor(com.abrah.nightmare.DeviceProbe.caps()) -> stringResource(
                 R.string.dit_no_engine_arch, com.abrah.nightmare.DeviceProbe.caps().arch,
             )
+            // ⭐ ...and Iris where nobody has run it: what it lacks, not "every test there gave noise" ([com.abrah.nightmare.ModelSpec.fp16Refused]).
+            spec.fp16Refused(com.abrah.nightmare.DeviceProbe.caps()) -> stringResource(R.string.video_fp16_blocked, spec.label)
             // ⭐ Installed or not ([com.abrah.nightmare.ModelSpec.chipBlocked]): Iris on an 8s Gen 3/4.
             spec.chipBlocked(com.abrah.nightmare.DeviceProbe.caps()) -> stringResource(
                 R.string.dit_chip_blocked,
-                com.abrah.nightmare.DeviceProbe.caps().soc.let { com.abrah.nightmare.DeviceProbe.DIT_NO_HMX_SOCS[it] ?: it },
+                com.abrah.nightmare.DeviceProbe.chipName(com.abrah.nightmare.DeviceProbe.caps().soc),
             )
             row.ramTight -> stringResource(R.string.ram_tight).trim().removePrefix("·").trim()
             spec.isCustom && row.missing.isNotEmpty() -> stringResource(R.string.incomplete_missing, row.missing.joinToString())

@@ -1,6 +1,7 @@
 package com.abrah.nightmare
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -59,6 +60,20 @@ class ControlNetLabelTest {
         }
     }
 
+    /**
+     * ⭐ 2026-12-24: the 7s Gen 3, 7+ Gen 3 and 7 Gen 4 have no fp16 either. They were handed the 8 Gen 2's 370 MB file, which cannot
+     * load there. ⚠ Their memory decides the rest: none below 8 MB (the 7 Gen 4s seen read 4), and before the NPU is measured.
+     */
+    @Test
+    fun theSevenSeriesChipsWithoutFp16AreNeverHandedAnFp16Build() {
+        for (soc in listOf("SM7635", "SM7675", "SM7750")) for (type in SwapInputs.TYPES.filter { it != SwapInputs.NONE }) {
+            for (vtcm in listOf(2, 4)) assertNull("$type on $soc, $vtcm MB", ControlNetCatalog.buildFor(type, DeviceProbe.Caps(73, vtcm, true, soc)))
+            assertNull("$type on $soc, not measured", ControlNetCatalog.buildFor(type, DeviceProbe.Caps(68, 2, false, soc)))
+            assertEquals("$type on $soc, 8 MB measured", ControlNetCatalog.entry(type)!!.noFp16, ControlNetCatalog.buildFor(type, caps(73, soc)))
+            assertNull("sdxl $type on $soc", ControlNetCatalog.buildFor(ControlNetCatalog.idFor(Family.SDXL_SWAP, type), caps(73, soc)))
+        }
+    }
+
     @Test
     fun theOtherChipsKeepTheCommonBuild() {
         // The same arch and VTCM on an 8 Gen 2, and the neighbours, still get their builds.
@@ -68,5 +83,23 @@ class ControlNetLabelTest {
         // An UNKNOWN chip is still offered the common build: it finds out by trying (DeviceProbe.Caps.known).
         val unknown = DeviceProbe.Caps(arch = 68, vtcmMb = 2, measured = false, soc = "")
         assertEquals("canny/controlnet_8gen2.bin", ControlNetCatalog.buildFor(SwapInputs.CANNY, unknown)?.path)
+    }
+
+    /**
+     * ⭐ A chip known not to be a Snapdragon (MediaTek, Exynos, Tensor) loads no QNN context and opens no Swap flow,
+     * so Models, Tools offers it no ControlNet and no IP-Adapter: each was a download of hundreds of MB nothing could use.
+     */
+    @Test
+    fun aPhoneWithNoSnapdragonIsOfferedNoControlNetOrIpAdapter() {
+        for (soc in listOf("MT6989", "s5e9945", "Tensor G4")) {
+            val c = DeviceProbe.Caps(arch = DeviceProbe.FLOOR_ARCH, vtcmMb = 2, measured = false, soc = soc, qualcomm = false)
+            assertTrue(soc, c.known && c.staged)
+            for (e in ControlNetCatalog.ENTRIES) assertNull("$soc ${e.id}", ControlNetCatalog.buildFor(e.id, c))
+            assertFalse(soc, IpAdapter.offeredOn(c))
+            // ...but one fetched before this gate keeps its row, so its Delete can free the space.
+            assertTrue("$soc installed", IpAdapter.offeredOn(c, installed = true))
+        }
+        // A Snapdragon keeps both.
+        assertTrue(IpAdapter.offeredOn(caps(79, "SM8750")))
     }
 }

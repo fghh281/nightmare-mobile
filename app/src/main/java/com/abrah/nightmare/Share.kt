@@ -84,10 +84,10 @@ object Share {
      * covers, and a kept one lives in app-private `files/results/`, which no
      * provider path covers either.
      */
-    fun video(context: Context, file: File, name: String) {
+    fun video(context: Context, file: File, name: String, text: String? = null) {
         val f = File(staging(context), sanitise(name) + ".mp4")
         file.copyTo(f, overwrite = true)
-        send(context, uriFor(context, f), "video/mp4", "Share clip")
+        send(context, uriFor(context, f), "video/mp4", "Share clip", text)
     }
 
     /**
@@ -170,7 +170,11 @@ object Share {
         )
     }
 
-    /** ⚠ A file name, not a caption: a `/` in a prompt would escape the dir. */
-    private fun sanitise(name: String): String =
-        name.replace(Regex("[^A-Za-z0-9 _-]"), "").trim().take(48).ifBlank { "nightmare" }
+    /**
+     * ⚠ A file name, not a caption: a `/` in a prompt would escape the dir.
+     * ⭐ Letters and digits of any script, as a flow's name may hold ([com.abrah.nightmare.canvas.WorkflowStore.validName]):
+     * 猫の絵 went out as nightmare.json, and the receiver's import named the flow "nightmare".
+     */
+    internal fun sanitise(name: String): String =
+        name.replace(Regex("[^\\p{L}\\p{N} _-]"), "").trim().take(40).ifBlank { "nightmare" }
 }

@@ -56,6 +56,13 @@ class WorkflowRestoreTest {
 
     private fun seed() = store().save("current", mine(), NODE_TYPES)
 
+    /** ⚠ A `checkBackend()` left under way still counts as a backend user and a wake lock holder for later classes. */
+    @org.junit.After
+    fun noRunLeftOver() {
+        BackendIdle.resetForTest()
+        RunWakeLock.resetForTest()
+    }
+
     /**
      * ⚠⚠ Run the queued coroutines, and keep running them.
      *
@@ -301,7 +308,7 @@ class WorkflowRestoreTest {
             vm.modelRows.isNotEmpty(),
         )
         // ⭐ The adult models only with Show mature content on (off here), [ModelSpec.mature].
-        assertEquals(ModelCatalog.all.filterNot { it.mature }.map { it.id }, vm.modelRows.map { it.spec.id })
+        assertEquals(ModelCatalog.all.filterNot { it.mature || it.hiddenHere(DeviceProbe.caps(), here = false) }.map { it.id }, vm.modelRows.map { it.spec.id })
     }
 
     /**

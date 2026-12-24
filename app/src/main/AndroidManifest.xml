@@ -23,6 +23,11 @@
          loopback, the internet and a VPN (Tailscale) need nothing. -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 
+    <!-- ⭐ local-api-2: the local API refuses a connection that arrives over mobile data, and Settings and its
+         notification leave mobile-data addresses out (api/ApiNetwork.kt). Knowing which network a connection came
+         in on needs this (a normal permission, granted at install). Every VPN keeps working. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
     <!-- For OpService, the headless op runner. "Foreground" here means process
          priority, not the screen: it is what keeps a 30 s render alive while the
          app has no window, and Android 12+ refuses a plain background service
@@ -184,6 +189,15 @@
             android:targetActivity=".MainActivity"
             android:exported="true"
             android:permission="android.permission.DUMP" />
+
+        <!-- The notification's Exit (BackendKeepAliveService). Not exported: MainActivity
+             honours the exit extra ONLY through this alias, so no other app can close
+             Nightmare through the exported launcher above. The app's own PendingIntent
+             still starts it. -->
+        <activity-alias
+            android:name=".ExitEntry"
+            android:targetActivity=".MainActivity"
+            android:exported="false" />
 
         <!-- The headless front end: same ops, no window.
              Started by `am startservice` with the same "op" string extra the

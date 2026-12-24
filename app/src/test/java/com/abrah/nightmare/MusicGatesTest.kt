@@ -47,6 +47,31 @@ class MusicGatesTest {
         assertNull(MusicNode.downloadFor(MusicNode.TURBO, ace = true, xl = false, yue = false, xlRuns = true))
     }
 
+    /**
+     * ⭐ Review music-4: an imported YuE2 is the backbone itself and reads only the shipped VAE, yet it asked for all of
+     * YuE2 3B (4.3 GB, 3.8 GB of it never read), also after YuE2 3B was deleted to free room.
+     */
+    @Test
+    fun anImportedYue2AsksOnlyForTheVae() {
+        val before = com.abrah.nightmare.music.MusicImports.kinds
+        try {
+            com.abrah.nightmare.music.MusicImports.kinds = mapOf("fine.gguf" to com.abrah.nightmare.music.MusicImports.Kind.YUE)
+            val imported = com.abrah.nightmare.music.MusicImports.idOf("fine.gguf")
+            assertEquals(NeedsDownload.MUSIC_YUE_VAE, MusicNode.downloadFor(imported, ace = true, xl = true, yue = false, xlRuns = true, yueVae = false))
+            assertNull("the VAE is here, YuE2 3B is not", MusicNode.downloadFor(imported, ace = true, xl = true, yue = false, xlRuns = true, yueVae = true))
+            assertNull("not where YuE2 cannot run", MusicNode.downloadFor(imported, ace = true, xl = true, yue = false, xlRuns = true, yueRuns = false, yueVae = false))
+            assertEquals("the shipped YuE2 still needs both files", NeedsDownload.MUSIC_YUE,
+                MusicNode.downloadFor(MusicNode.YUE, ace = true, xl = true, yue = false, xlRuns = true, yueVae = true))
+        } finally {
+            com.abrah.nightmare.music.MusicImports.kinds = before
+        }
+        assertEquals(NeedsDownload.MUSIC_YUE_VAE, MusicNode.yueDownload(shipped = false, yue = false, yueVae = false))
+        assertNull(MusicNode.yueDownload(shipped = true, yue = true, yueVae = true))
+        assertEquals("the VAE file alone, 530 MB", listOf(MusicModel.YUE_VAE), MusicModel.YUE_VAE_FILES.files.map { it.first })
+        assertEquals(530_497_344L, MusicModel.YUE_VAE_FILES.bytes)
+        assertEquals("the same folder and commit, so YuE2 3B's download keeps it", MusicModel.YUE_FILES.base, MusicModel.YUE_VAE_FILES.base)
+    }
+
     @Test
     fun xlRunsFromV73UpNowThatItsWeightsAreMappedInTurns() {
         assertTrue("v75, GitHub #185", MusicModel.xlRuns(75, known = true))
@@ -61,27 +86,28 @@ class MusicGatesTest {
     }
 
     /**
-     * ⭐⭐ Songs on a chip whose fp16 HMX returns zeros (8s Gen 3, 8s Gen 4) or whose self-test failed are made on the CPU, by the
-     * picture engine's own test; every other chip keeps its route, its key and so its kept songs.
+     * ⭐⭐ Songs on a chip whose fp16 read wrong on a real phone (8s Gen 3, 8s Gen 4, 7 Gen 4) or whose self-test failed are made on the CPU
+     * ([DeviceProbe.Caps.musicNpuWrong]). Every other chip keeps its route, its key and so its kept songs: the 7+ Gen 3 and 7s Gen 3 too,
+     * which only Qualcomm's compiler calls without fp16.
      */
     @Test
     fun aBrokenNpuNeverMakesASong() {
         fun caps(soc: String, arch: Int, measured: Boolean = true) =
             DeviceProbe.Caps(arch = arch, vtcmMb = 8, measured = measured, soc = soc)
-        for ((soc, name) in listOf("SM8635" to "8s Gen 3", "SM8735" to "8s Gen 4")) {
+        for ((soc, name) in listOf("SM8635" to "8s Gen 3", "SM8735" to "8s Gen 4", "SM7750" to "7 Gen 4")) {
             assertEquals(name, "CPU", MusicNode.chipDevice(caps(soc, 73)))
             assertEquals("$name, from the table alone", "CPU", MusicNode.chipDevice(caps(soc, 73, measured = false)))
-            assertFalse("YuE2 and covers are not offered on the $name", caps(soc, 73).let { MusicModel.yueRuns(it.arch, it.ditNoHmx) })
-            assertFalse("XL stays blocked on the $name", caps(soc, 73).let { MusicModel.xlRuns(it.arch, it.known, it.ditNoHmx) })
+            assertFalse("YuE2 and covers are not offered on the $name", caps(soc, 73).let { MusicModel.yueRuns(it.arch, it.musicNpuWrong) })
+            assertFalse("XL stays blocked on the $name", caps(soc, 73).let { MusicModel.xlRuns(it.arch, it.known, it.musicNpuWrong) })
             assertNotEquals("the noise kept from before is not played again", "", MusicNode.routeKey(caps(soc, 73)))
             assertEquals("not every core for minutes", MusicNode.CPU_THREADS, MusicNode.threadsMost("CPU", caps(soc, 73)))
         }
-        for ((soc, arch) in listOf("SM8550" to 73, "SM8650" to 75, "SM8750" to 79, "SM8850" to 81)) {
+        for ((soc, arch) in listOf("SM8550" to 73, "SM7675" to 73, "SM7635" to 73, "SM8650" to 75, "SM8750" to 79, "SM8850" to 81)) {
             assertEquals(soc, "HTP0", MusicNode.chipDevice(caps(soc, arch)))
             assertEquals("$soc keeps its kept songs", "", MusicNode.routeKey(caps(soc, arch)))
             assertEquals("$soc keeps its threads", 8, MusicNode.threadsMost("HTP0", caps(soc, arch)))
             // ⚠ The same chip with a failed self-test: the CPU, and neither XL nor Flash (its DiT on the CPU rebooted the S25).
-            assertTrue("$soc keeps YuE2", caps(soc, arch).let { MusicModel.yueRuns(it.arch, it.ditNoHmx) })
+            assertTrue("$soc keeps YuE2", caps(soc, arch).let { MusicModel.yueRuns(it.arch, it.musicNpuWrong) })
             assertEquals("$soc, self-test failed", "CPU", MusicNode.deviceFor(arch, noFp16Hmx = true))
             assertFalse(MusicModel.xlRuns(arch, known = true, noFp16Hmx = true))
             assertFalse(MusicModel.flashRuns(arch, known = true, noFp16Hmx = true))
@@ -92,11 +118,34 @@ class MusicGatesTest {
         assertTrue(v69.ditNoHmx)
         assertEquals("CPU", MusicNode.chipDevice(v69))
         assertEquals("", MusicNode.routeKey(v69))
-        assertTrue(MusicModel.xlRuns(v69.arch, v69.known, v69.ditNoHmx))
-        assertTrue("YuE2 below v73 stays as it was", MusicModel.yueRuns(v69.arch, v69.ditNoHmx))
+        assertTrue(MusicModel.xlRuns(v69.arch, v69.known, v69.musicNpuWrong))
+        assertTrue("YuE2 below v73 stays as it was", MusicModel.yueRuns(v69.arch, v69.musicNpuWrong))
         assertNull("no 4.3 GB prompt where it does not run", MusicNode.downloadFor(MusicNode.YUE, ace = true, xl = false, yue = false, xlRuns = false, yueRuns = false))
         assertFalse("no em dash", '\u2014' in MusicNode.YUE_NOT_HERE || '\u2014' in MusicNode.ON_CPU)
         assertEquals("unreadable caps", "CPU", MusicNode.chipDevice(null))
+    }
+
+    /**
+     * ⭐ Review chip-gates-3 and memory-plans-5: XL is checked wherever it runs on the CPU (an 8 Elite Gen 6, an unknown chip),
+     * and where it is not checked the picture model is unloaded below XL's own cost plus the 2 GB floor, not 4 GiB.
+     */
+    @Test
+    fun xlOnTheCpuIsCheckedAndASongUnloadsThePictureModelAtItsOwnCost() {
+        val gen6 = DeviceProbe.Caps(arch = 85, vtcmMb = 8, measured = true, soc = "SM8975")
+        assertEquals("no v85 music skel: the CPU", "CPU", MusicNode.chipDevice(gen6))
+        assertTrue("8 Elite Gen 6", MusicModel.xlChecksRam(gen6.arch, MusicNode.chipDevice(gen6)))
+        val unknown = DeviceProbe.Caps(arch = 68, vtcmMb = 2, measured = false, soc = "SM9999")
+        assertFalse(unknown.known)
+        assertTrue("an unknown chip runs XL on the CPU", MusicModel.xlChecksRam(unknown.arch, MusicNode.chipDevice(unknown)))
+        val s25 = DeviceProbe.Caps(arch = 79, vtcmMb = 8, measured = true, soc = "SM8750")
+        assertFalse("the S25 runs XL on its NPU as before", MusicModel.xlChecksRam(s25.arch, MusicNode.chipDevice(s25)))
+        assertTrue("an 8 Gen 1", MusicModel.xlChecksRam(69, "CPU"))
+        // XL takes 4.2 to 4.4 GB on v79: with 5 GB free the picture model must go, so the threshold is above 6 GB.
+        assertEquals(6_600_000_000L, MusicModel.unloadBelow(MusicModel.XL_RAM))
+        assertTrue(MusicModel.unloadBelow(MusicModel.XL_RAM) > 5_000_000_000L)
+        // Flash reaches 3.8 GB: the old 5 GiB (5.37 GB) left it 1.6 GB.
+        assertEquals(5_800_000_000L, MusicModel.unloadBelow(MusicModel.FLASH_RAM))
+        assertTrue(MusicModel.unloadBelow(MusicModel.FLASH_RAM) > (5L shl 30))
     }
 
     /** ⭐ TG-047: a model that would leave under 2 GB free is refused in one line, before Android closes the app for it. */

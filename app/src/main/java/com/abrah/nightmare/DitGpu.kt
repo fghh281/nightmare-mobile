@@ -42,9 +42,12 @@ object DitGpu {
     /**
      * ⭐ TG-028: on by default where the HMX self-test failed (v73+) too, not only on the two chips [Prefs.ditGpuDefault]
      * names; turned off by hand in Settings, it stays off ([Prefs.ditGpuSetByHand]).
+     * ⚠ ...or where it is known to fail ([DeviceProbe.Caps.ditFp16Wrong]): a 7 Gen 4 took this default once its first launch had
+     * failed, and one that starts on INT8 skips the fp16 test, so the verdict never comes. The same phone, the same default, as
+     * before. ⚠ Not a finding about that chip's GPU (not measured), so [Prefs.GPU_FIRST_SOCS] stays the 8s chips'.
      */
     internal fun noHmxDefault(caps: DeviceProbe.Caps): Boolean =
-        !Prefs.ditGpuSetByHand && DeviceProbe.hmxBad && caps.arch >= ModelCatalog.DIT_V73_MIN_ARCH
+        !Prefs.ditGpuSetByHand && (DeviceProbe.hmxBad || caps.ditFp16Wrong) && caps.arch >= ModelCatalog.DIT_V73_MIN_ARCH
 
     /**
      * ⭐ Whether [spec] renders on the GPU: [wanted] and a model measured there on this chip ([ModelSpec.gpuOn]).
@@ -61,6 +64,7 @@ object DitGpu {
     @Volatile
     var failed: Boolean = false
         private set
+    internal fun failedForTest(f: Boolean) { failed = f }
 
     private const val PREFS = "device_probe"
     private const val FAILED_KEY = "gpu_route_failed"
@@ -77,6 +81,7 @@ object DitGpu {
     fun learnFailed(context: Context, tail: List<String>): Boolean {
         if (failed || !openClFailed(tail)) return false
         failed = true
+        RenderSettings.changed() // ⚠ The DiT moves to the CPU: the next Run renders again.
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(FAILED_KEY, true).apply()
         android.util.Log.w("DitGpu", "the GPU's OpenCL would not start: DiT models run on the CPU from now on")
         return true

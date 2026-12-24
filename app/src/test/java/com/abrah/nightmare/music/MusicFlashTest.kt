@@ -45,7 +45,7 @@ class MusicFlashTest {
         }
         assertTrue("Flash is a Model choice", MusicNode.FLASH in MusicNode.widgets.first { it.name == MusicNode.MODEL }.options.orEmpty())
         assertEquals(MusicModel.FLASH_LABEL, MusicNode.modelLabel(MusicNode.FLASH))
-        assertEquals("XL shows what ACE-Step shows", MusicNode.unusedKnobs(MusicNode.TURBO), MusicNode.unusedKnobs(MusicNode.XL))
+        assertEquals("XL shows what ACE-Step shows but the LoRA row", MusicNode.unusedKnobs(MusicNode.TURBO) + SdSampler.LORAS, MusicNode.unusedKnobs(MusicNode.XL))
         assertFalse("ACE-Step still has its LoRA row", SdSampler.LORAS in MusicNode.unusedKnobs(MusicNode.TURBO))
     }
 
@@ -123,6 +123,19 @@ class MusicFlashTest {
         assertEquals(MusicAudio.Stage.Decoding(1), MusicAudio.stageOf("[ace_music.placement] decoder (128 frames): 76 nodes, 75 on HTP0"))
         assertNull("the DiT's placement line is no stage", MusicAudio.stageOf("[ace_music.placement] dit (250 frames, 430 tokens): 1787 nodes"))
         assertEquals("ACE-Step's own lines still read", MusicAudio.Stage.Composing(2, 8), MusicAudio.stageOf("[DiT] Step 2/8"))
+    }
+
+    @Test
+    fun aFlashSongIsFinishedOnceItsAudioOutLineIsOut() {
+        // TG-017: the line a Flash run prints once its WAV is renamed into place (flash-ci 010 flushes it at once), so an
+        // exit 139 while closing keeps the song, as ACE-Step's "All done" does.
+        assertTrue(MusicNode.finishedLine(MusicEngine.FLASH, "audio_out=/data/user/0/x/cache/music/flash_k.wav"))
+        assertFalse("a stage line is no finish", MusicNode.finishedLine(MusicEngine.FLASH, "[ace_music.progress] dit 15/15"))
+        assertFalse("its stdout before the write", MusicNode.finishedLine(MusicEngine.FLASH, "mode=offline"))
+        assertFalse("only Flash prints audio_out=", MusicNode.finishedLine(MusicEngine.MAIN, "audio_out=song.wav"))
+        assertTrue("ACE-Step's own", MusicNode.finishedLine(MusicEngine.MAIN, "[Ace-Synth] All done"))
+        assertTrue("the planner's", MusicNode.finishedLine(MusicEngine.LM, "[Ace-LM] Total 17300ms | N=1 seed=42"))
+        assertTrue("YuE2's", MusicNode.finishedLine(MusicEngine.YUE, "[Synth] Done: 30.0 s of audio, seeds 1 and 2 -> song.wav"))
     }
 
     @Test

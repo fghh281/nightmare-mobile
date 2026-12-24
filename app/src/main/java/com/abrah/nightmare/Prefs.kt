@@ -102,6 +102,12 @@ object Prefs {
         chipTemps = p.getBoolean(KEY_CHIP_TEMPS, false)
         ditGpu = p.getBoolean(KEY_DIT_GPU, ditGpuDefault())
         ditGpuSetByHand = p.contains(KEY_DIT_GPU)
+        if (p.contains(OLD_KEY_V69_TRIAL)) {
+            // ⭐ The two meanings of a stored false, told apart: the route's files are downloaded only while its switch is on, so
+            // with them here the false came after, from this route's own switch or failure, and stays.
+            val routes = !p.getBoolean(OLD_KEY_V69_TRIAL, true) && !p.contains(KEY_V69_NPU) && HexAnima.dir(context).isDirectory
+            p.edit().remove(OLD_KEY_V69_TRIAL).apply { if (routes) putBoolean(KEY_V69_NPU, false) }.apply()
+        }
         v69Npu = p.getBoolean(KEY_V69_NPU, true)
         ditTaesd = p.getBoolean(KEY_DIT_TAESD, true)
         ditSpectrum = p.getBoolean(KEY_DIT_SPECTRUM, false)
@@ -517,7 +523,10 @@ object Prefs {
      */
     fun ditGpuDefault(soc: String = DeviceProbe.soc()): Boolean = soc.uppercase().substringBefore(' ') in GPU_FIRST_SOCS
 
-    /** The 8s Gen 4 and 8s Gen 3 ([DeviceProbe.DIT_NO_HMX_SOCS], less the v69 chips, which take the GPU anyway). */
+    /**
+     * The 8s Gen 4 and 8s Gen 3, whose GPU testers compared. ⚠ Not every chip without fp16 ([DeviceProbe.NO_FP16_SOCS]): nobody has
+     * timed the 7-series ones' GPUs. They keep the rule any phone with a broken fp16 unit has ([DitGpu.noHmxDefault]).
+     */
     internal val GPU_FIRST_SOCS = setOf("SM8735", "SM8635")
 
     /** ⚠ [KEY_DIT_GPU] held in memory: [DitGpu.wanted] is read with no Context. Loaded by [load], set by [setLowRam]. */
@@ -534,10 +543,15 @@ object Prefs {
 
     /**
      * ⭐ GitHub #104: an 8 Gen 1's NPU for Anima through HexAnima's kernels ([HexAnima]), on by default; a failure on
-     * the route turns it off and the next Run takes the GPU or CPU. ⚠ Until 1.6.370 this key was the ggml-hexagon trial
-     * (every one hung on a real v69), which now lives only in Diagnose. Shown only on such a chip.
+     * the route turns it off and the next Run takes the GPU or CPU. Shown only on such a chip. ⚠ A key of its own: until
+     * 1.6.370 [OLD_KEY_V69_TRIAL] was the ggml-hexagon trial (off by default, and the app wrote false when it hung),
+     * and that stored false must not turn this route off after an upgrade. ⚠ 1.6.371 to 1.6.483 kept THIS switch under that key
+     * too: [load] tells the two apart.
      */
-    const val KEY_V69_NPU = "dit_v69_npu"
+    const val KEY_V69_NPU = "dit_v69_hexanima"
+
+    /** ⚠ The old trial's key, read and removed once at [load]. */
+    internal const val OLD_KEY_V69_TRIAL = "dit_v69_npu"
 
     /** ⚠ [KEY_V69_NPU] held in memory, as [ditGpu]. */
     @Volatile var v69Npu: Boolean = true
@@ -695,6 +709,17 @@ object Prefs {
     }
 
     fun setLowRam(context: Context, key: String, on: Boolean) {
+        // ⚠ These change a DiT picture or its route at launch and are in no node's cache key: a change makes the
+        // next Run render again ([RenderSettings]), or a locked seed served the old picture as "cached".
+        val was = when (key) {
+            KEY_DIT_INT8_HMX -> ditInt8Hmx
+            KEY_DIT_SPECTRUM -> ditSpectrum
+            KEY_DIT_TAESD -> ditTaesd
+            KEY_DIT_GPU -> ditGpu
+            KEY_V69_NPU -> v69Npu
+            else -> on
+        }
+        if (was != on) RenderSettings.changed()
         if (key == KEY_WAN_STREAM) wanStream = on
         if (key == KEY_HEAT_PAUSE) heatPause = on
         if (key == KEY_RUN_SOUND) runSound = on

@@ -117,6 +117,8 @@ fun LoraBrowserContent(
      */
     kind: LoraSources.Kind = LoraSources.Kind.LORA,
     onDownloadCheckpoint: (label: String, version: Version, target: Target) -> Unit = { _, _, _ -> },
+    /** ⭐ Checkpoints downloaded whose import failed after it ([com.abrah.nightmare.CheckpointInstall.keptKeys]): Repair imports them. */
+    kept: Set<String> = emptySet(),
     /** ⭐ Checkpoints: the key link opens Settings on its CivitAI key ([SettingsFocus.CIVITAI_KEY]). */
     onOpenKeySettings: () -> Unit = {},
     search: suspend (Source, Target, String, Sort, String?) -> Page = { src, t, q, s, c ->
@@ -211,7 +213,7 @@ fun LoraBrowserContent(
         BackHandler { selected = null }
         LoraDetail(
             shown, target, shownInstalled, fetch, fetchError, busy, civitaiKey, onSaveKey, download, onCancel,
-            details = details, onBack = { selected = null }, sizeCap = sizeCap,
+            details = details, onBack = { selected = null }, sizeCap = sizeCap, kept = if (checkpoints) kept else emptySet(),
         )
         return@Column
     }
@@ -314,8 +316,11 @@ fun LoraBrowserContent(
         }
         // ⭐ The app's one failure look (`docs/UI.md` §8.5); reportable only when
         // it is a fault, not a site saying no (region, key, early access).
+        // ⚠ Review round 2, network-clients-7: a key refused (or needed) gets its field here, where the notice says
+        // "below", unless the header's key card already shows one.
+        val keyCardShown = !checkpoints && source == Source.CIVITAI && civitaiKey.isBlank()
         error?.let { e ->
-            item { ErrorNotice(failureText(e), Modifier.fillMaxWidth(), reportable = e !is LoraSources.Failure) }
+            item { ListFailure(e, civitaiKey.takeUnless { keyCardShown }, onSaveKey) }
         }
         if (!loading && error == null && hits.isEmpty()) {
             item { Status(stringResource(R.string.lb_no_results)) }
@@ -328,7 +333,7 @@ fun LoraBrowserContent(
             // ⭐ Audit A13-5: said here, where the person is. As the list's first item it was off screen, and stayed there
             // over the results of the next try that worked.
             moreError?.let { e ->
-                item { ErrorNotice(failureText(e), Modifier.fillMaxWidth(), reportable = e !is LoraSources.Failure) }
+                item { ListFailure(e, civitaiKey.takeUnless { keyCardShown }, onSaveKey) }
             }
             item {
                 StudioTextButton(
@@ -372,16 +377,38 @@ private fun sortLabel(s: Sort): String = stringResource(
     },
 )
 
+/** ⭐ A failed search or Load more; a CivitAI key refused or needed gets the key field under it, when [key] is not null. */
+@Composable
+private fun ListFailure(e: Throwable, key: String?, onSaveKey: (String) -> Unit) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        ErrorNotice(failureText(e), Modifier.fillMaxWidth(), reportable = e !is LoraSources.Failure)
+        if (key != null && (e is LoraSources.Failure.NeedsKey || e is LoraSources.Failure.BadKey)) CivitaiKeyField(key, onSaveKey)
+    }
+}
+
 /** ⭐ The sentence a person can act on, for every failure [LoraSources] names. */
 @Composable
 private fun failureText(e: Throwable): String = when (e) {
     is LoraSources.Failure.RegionBlocked -> stringResource(R.string.lb_err_region)
     is LoraSources.Failure.NeedsKey -> stringResource(R.string.lb_err_key)
     is LoraSources.Failure.BadKey -> stringResource(R.string.lb_err_bad_key)
+    is LoraSources.Failure.Gated -> stringResource(R.string.lb_err_gated)
     is LoraSources.Failure.EarlyAccess ->
         e.until?.let { stringResource(R.string.lb_early_access_until, it.substringBefore('T')) }
             ?: stringResource(R.string.lb_early_access)
-    else -> stringResource(R.string.lb_err_network, e.message ?: e.javaClass.simpleName)
+    // ⚠ Review round 2, network-clients-1: only a connection that never answered is "Could not reach the site". A full
+    // phone, a damaged download, a refused import or an HTTP code came from a site that WAS reached: their own sentence.
+    else -> if (neverAnswered(e)) stringResource(R.string.lb_err_network, e.message ?: e.javaClass.simpleName)
+    else e.message ?: e.javaClass.simpleName
+}
+
+/**
+ * ⭐ Pure: whether [e] (or what it wraps) is a connection that never got an answer or dropped: no address, refused, no
+ * route, reset or aborted when Wi-Fi drops (all [java.net.SocketException]), timed out, TLS.
+ */
+internal fun neverAnswered(e: Throwable): Boolean = generateSequence(e) { it.cause }.take(6).any {
+    it is java.net.UnknownHostException || it is java.net.SocketException || it is java.net.SocketTimeoutException ||
+        it is javax.net.ssl.SSLException
 }
 
 /** Searching, or nothing found — grey prose (`docs/UI.md` §8.5). A failure is an [ErrorNotice]. */
@@ -408,6 +435,7 @@ private fun Target.family(): Family = when (this) {
     Target.ZIMAGE -> Family.ZIMAGE
     Target.QWEN -> Family.QWEN21
     Target.KREA -> Family.KREA2
+    Target.MOSS -> Family.MOSS
 }
 
 /** "12.3k", "1.2M" — a download count at a glance. */
@@ -477,6 +505,7 @@ private fun ColumnScope.LoraDetail(
     details: suspend (Hit, Target) -> Hit,
     onBack: () -> Unit,
     sizeCap: Long = LoraSources.MAX_LORA_BYTES,
+    kept: Set<String> = emptySet(),
 ) {
     val uri = LocalUriHandler.current
     val full by produceState<Result<Hit>?>(initialValue = if (hit.versions.isNotEmpty()) Result.success(hit) else null, hit) {
@@ -521,7 +550,7 @@ private fun ColumnScope.LoraDetail(
             // ⭐ Audit A13-7: none of its files is one the app reads; the page was empty and said nothing.
             result.getOrThrow().versions.isEmpty() -> item { Status(stringResource(R.string.lb_none_importable)) }
             else -> items(result.getOrThrow().versions, key = { it.id }) { v ->
-                VersionCard(hit, v, installed, fetch, fetchError, busy, civitaiKey, onSaveKey, onDownload, onCancel, sizeCap)
+                VersionCard(hit, v, installed, fetch, fetchError, busy, civitaiKey, onSaveKey, onDownload, onCancel, sizeCap, kept)
             }
         }
     }
@@ -541,13 +570,17 @@ private fun VersionCard(
     onDownload: (String, Version) -> Unit,
     onCancel: () -> Unit,
     sizeCap: Long = LoraSources.MAX_LORA_BYTES,
+    kept: Set<String> = emptySet(),
 ) {
     val file = v.file
     val here = com.abrah.nightmare.LoraInstall.isHere(file, installed)
     val progress = fetch?.takeIf { it.first == v.id }?.second
     val tooLarge = file != null && file.bytes > sizeCap
     val size = file?.let { "${it.bytes shr 20} MB" }
+    val waiting = com.abrah.nightmare.CheckpointInstall.keyOf(v) in kept
     val status = when {
+        // ⚠ Not while it is at work: a repair under way is not "Incomplete" ([AddonCard]).
+        waiting && progress == null -> listOfNotNull(stringResource(R.string.mb_status_incomplete), size)
         here -> listOfNotNull(stringResource(R.string.mb_status_installed), size)
         file == null -> listOf(stringResource(R.string.lb_no_file))
         v.earlyAccess -> listOf(stringResource(R.string.lb_early_access))
@@ -572,7 +605,7 @@ private fun VersionCard(
                 else -> StudioButton(
                     onClick = { onDownload(hit.name, v) },
                     enabled = !busy && file != null && !tooLarge && !v.earlyAccess,
-                ) { Text(stringResource(R.string.download)) }
+                ) { Text(stringResource(if (waiting) R.string.repair else R.string.download)) }
             }
         }
         val err = fetchError?.takeIf { it.first == v.id }?.second

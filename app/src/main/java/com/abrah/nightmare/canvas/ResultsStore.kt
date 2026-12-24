@@ -103,8 +103,65 @@ data class Result(
     val ranOn: Map<String, String> = emptyMap(),
     /** ⭐ Each sampler's fixed prompt as it rendered ([com.abrah.nightmare.PromptPrefix.of]); [prompt] stays what was typed. */
     val fixedPrompts: Map<String, String> = emptyMap(),
+    /**
+     * ⭐ The kept clip's length and frame count, read once from its file ([ClipLength]): Info's "Length" row and the
+     * viewer's pill (the owner, 2026-12-24: "for video its shows output res but not output duration"). ⚠ Null for a
+     * picture, and for a clip kept before this field until [ResultsStore.withClipLengths] fills it.
+     */
+    val clipMs: Long? = null,
+    val clipFrames: Int? = null,
+    /**
+     * ⭐ The picture this item's looks were made from, to the times of the Run that made that picture. ⚠ Written at the first look
+     * ([ResultsStore.replaceLook]), because [times] then follow the look shown: every later look is counted from these.
+     */
+    val lookBase: Pair<String, Map<String, Long>>? = null,
+    /** ⭐ The clip is a song under its waveform cover: its flow makes music and no video ([ResultsStore.read]). */
+    val isSong: Boolean = false,
 ) {
+    /** ⭐ What the picture [original] took: this item's own when it shows it, else what its looks are counted from. Null: not known here. */
+    fun timesOf(original: String): Map<String, Long>? =
+        if (imageId == original) times else lookBase?.takeIf { it.first == original }?.second
+
     val label: String get() = prompt?.take(60)?.ifBlank { null } ?: "no prompt"
+
+    val clipLength: ClipLength? get() = clipMs?.let { ClipLength(it, clipFrames) }
+}
+
+/** ⭐ A clip's length: its duration and, when the file says, its frame count ([fps] from the two). */
+data class ClipLength(val ms: Long, val frames: Int? = null) {
+    val fps: Int? get() = frames?.takeIf { it > 1 && ms > 0 }?.let { Math.round(it * 1000.0 / ms).toInt() }
+
+    /** ⚠ One frame, or under a tenth of a second (Wan's Seconds 0): a still picture, with no length worth a row or a pill. */
+    val still: Boolean get() = frames == 1 || ms < 100
+
+    companion object {
+        /** ⚠ Opens the file: never on the main thread. Null when it is not there or names no duration. */
+        fun of(f: File): ClipLength? = if (!f.isFile) null else runCatching {
+            val r = android.media.MediaMetadataRetriever()
+            try {
+                r.setDataSource(f.absolutePath)
+                val ms = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                val n = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toIntOrNull()
+                ms?.takeIf { it > 0 }?.let { ClipLength(it, n?.takeIf { k -> k > 0 }) }
+            } finally {
+                runCatching { r.release() }
+            }
+        }.getOrNull()
+
+        /** ⚠ What a store reads a clip with: a test puts its own here (no media reader runs off a phone). */
+        @Volatile internal var reader: (File) -> ClipLength? = { of(it) }
+    }
+}
+
+/**
+ * ⭐ How Info and the viewer write a clip's [c] length: "5.1 s, 81 frames at 16 fps", or "30.0 s" for a song
+ * ([framesToo] false) and a clip whose frames are not known.
+ */
+internal fun clipLengthText(ctx: android.content.Context, c: ClipLength, framesToo: Boolean = true): String {
+    val secs = String.format(java.util.Locale.getDefault(), "%.1f", c.ms / 1000.0)
+    val fps = c.fps
+    return if (framesToo && c.frames != null && fps != null) ctx.getString(com.abrah.nightmare.R.string.info_length_frames, secs, c.frames, fps)
+        else ctx.getString(com.abrah.nightmare.R.string.info_length_seconds, secs)
 }
 
 /**
@@ -132,7 +189,11 @@ data class ResultGroup(val batchId: String?, val items: List<Result>) {
  * apps and deleting the app takes it. That is the right default for something
  * the user did not explicitly export; the gallery button is the export.
  */
-class ResultsStore(private val dir: File) {
+class ResultsStore(
+    private val dir: File,
+    /** ⭐ How a kept clip's length is read ([ClipLength.reader]). */
+    private val clipLength: (File) -> ClipLength? = { ClipLength.reader(it) },
+) {
 
     private companion object {
         /** ⚠ Process-wide, not per instance: two stores may share one directory. See [keep]. */
@@ -224,12 +285,14 @@ class ResultsStore(private val dir: File) {
     @Volatile private var secondCleaned = false
 
     /**
-     * ⭐⭐ The last look wins: [bitmap] and the settings in [flow] become item [id]'s. ⚠ Null,
-     * and nothing touched, when the item is not autosave's to change: gone, starred, kept by hand, a clip, or from before
-     * looks existed.
+     * ⭐⭐ The last look wins: [bitmap] and the settings in [flow] become item [id]'s, and [times] makes its times (an
+     * upscale after the Run says what it took) from those of [originalId], the picture the look was made from. ⚠⚠ From the ITEM's stored
+     * times, never the last Run's of the session: a picture opened from Results was not made by it, and its old times were lost for good. ⚠ Null, and nothing touched, when the item is not autosave's to change:
+     * gone, starred, kept by hand, a clip, or from before looks existed.
      */
     fun replaceLook(
         id: String, bitmap: Bitmap, imageId: String, flow: Workflow, types: Map<String, NodeType>,
+        originalId: String? = null, times: ((Map<String, Long>) -> Map<String, Long>)? = null,
     ): Result? {
         fun mine(j: JSONObject) = j.optBoolean("looks") && j.optBoolean("auto") && !j.optBoolean("favourite") && !mp4(id).isFile
         fun now() = meta(id).takeIf { it.isFile && png(id).isFile }?.let { JSONObject(it.readText()) }?.takeIf(::mine)
@@ -244,6 +307,12 @@ class ResultsStore(private val dir: File) {
                 move(fresh, nextPng(id))
                 step("look")
                 j.put("imageId", imageId).put("width", bitmap.width).put("height", bitmap.height).put("flow", flow.toJson(types))
+                if (times != null) {
+                    val held = j.optJSONObject("lookBase")?.takeIf { originalId != null && it.optString("imageId") == originalId }
+                    val run = longs((held ?: j).optJSONObject("times"))
+                    if (held == null) j.put("lookBase", lookBaseJson(originalId.orEmpty(), run))
+                    j.put("times", JSONObject(times(run) as Map<*, *>))
+                }
                 j.remove("undo")
                 j.remove("original")
                 commit(id, j)
@@ -253,6 +322,11 @@ class ResultsStore(private val dir: File) {
             fresh.delete()
         }
     }
+
+    private fun longs(t: JSONObject?): Map<String, Long> = t?.let { it.keys().asSequence().associateWith { k -> it.optLong(k) } }.orEmpty()
+
+    private fun lookBaseJson(imageId: String, times: Map<String, Long>) =
+        JSONObject().put("imageId", imageId).put("times", JSONObject(times as Map<*, *>))
 
     /** ⚠ `.log.txt`, never `.json`: [all] reads every `*.json` as a result. */
     private fun log(id: String) = File(dir, "$id.log.txt")
@@ -365,6 +439,8 @@ class ResultsStore(private val dir: File) {
         ranOn: Map<String, String> = emptyMap(),
         /** ⭐ See [Result.fixedPrompts]. */
         fixedPrompts: Map<String, String> = emptyMap(),
+        /** ⭐ See [Result.lookBase]: for a look kept as a new item. */
+        lookBase: Pair<String, Map<String, Long>>? = null,
     ): Result {
         synchronized(KEEP_LOCK) {
             dir.mkdirs()
@@ -416,16 +492,20 @@ class ResultsStore(private val dir: File) {
                 if (video != null && video.isFile) {
                     runCatching { video.copyTo(mp4(id), overwrite = true) }
                 }
+                // ⭐ Read once, here (already off the main thread): Info is drawn on it and must not open the file.
+                val length = mp4(id).takeIf { it.isFile }?.let { runCatching { clipLength(it) }.getOrNull() }
                 val r = Result(
                     id, savedAt ?: System.currentTimeMillis(), imageId, seed, model, prompt,
                     bitmap.width, bitmap.height, batchId, batchLabel,
                     videoPath = mp4(id).takeIf { it.isFile }?.path,
                     favourite = favourite,
                     auto = auto,
-                    times = times,
+                    times = times, lookBase = lookBase,
                     version = version,
                     ranOn = ranOn,
                     fixedPrompts = fixedPrompts,
+                    clipMs = length?.ms,
+                    clipFrames = length?.frames,
                 )
                 val json = JSONObject()
                     .put("savedAt", r.savedAt)
@@ -442,9 +522,11 @@ class ResultsStore(private val dir: File) {
                     .put("favourite", r.favourite)
                     .put("auto", r.auto)
                     .put("times", JSONObject(r.times as Map<*, *>))
+                    .put("lookBase", r.lookBase?.let { lookBaseJson(it.first, it.second) })
                     .put("version", r.version ?: JSONObject.NULL)
                     .put("ranOn", JSONObject(r.ranOn as Map<*, *>))
                     .put("fixedPrompts", JSONObject(r.fixedPrompts as Map<*, *>))
+                    .apply { length?.let { putLength(this, it) } }
                     // ⭐ Autosave's own picture, whose look may still change ([replaceLook]).
                     .put("looks", r.auto && r.videoPath == null)
                     // ⭐ The graph, as the same JSON a saved workflow uses — so
@@ -496,6 +578,14 @@ class ResultsStore(private val dir: File) {
             .sortedByDescending { it.savedAt }
     }
 
+    /**
+     * ⚠ Told from the stored flow's text, not parsed: every item is read each time the list is. ⚠ A flow that makes a
+     * video too is not called a song: which of the two this clip is, its text does not say.
+     */
+    private fun songFlow(flow: String): Boolean =
+        "\"${com.abrah.nightmare.music.MusicNode.name}\"" in flow &&
+            com.abrah.nightmare.VIDEO_SAMPLER_TYPES.none { it != com.abrah.nightmare.music.MusicNode.name && "\"$it\"" in flow }
+
     /** ⭐ One item, or null when it is gone or will not read. */
     fun read(id: String): Result? {
         val f = meta(id)
@@ -517,6 +607,7 @@ class ResultsStore(private val dir: File) {
                 batchLabel = j.optString("batchLabel"),
                 favourite = j.optBoolean("favourite", false),
                 auto = j.optBoolean("auto", false),
+                lookBase = j.optJSONObject("lookBase")?.let { it.optString("imageId") to longs(it.optJSONObject("times")) },
                 times = j.optJSONObject("times")?.let { t ->
                     t.keys().asSequence().associateWith { k -> t.optLong(k) }
                 }.orEmpty(),
@@ -531,10 +622,41 @@ class ResultsStore(private val dir: File) {
                 fixedPrompts = j.optJSONObject("fixedPrompts")?.let { t ->
                     t.keys().asSequence().associateWith { k -> t.optString(k) }.filterValues { it.isNotBlank() }
                 }.orEmpty(),
+                clipMs = j.optLong("clipMs", 0L).takeIf { it > 0 },
+                clipFrames = j.optInt("clipFrames", 0).takeIf { it > 0 },
+                isSong = mp4(id).isFile && songFlow(j.optString("flow")),
             )
         } catch (e: Exception) {
             null
         }
+    }
+
+    private fun putLength(j: JSONObject, c: ClipLength) {
+        j.put("clipMs", c.ms)
+        c.frames?.let { j.put("clipFrames", it) }
+    }
+
+    /** ⚠ Clips already asked once this session ([withClipLengths]): a file that names no length is not opened again. */
+    private val lengthAsked = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * ⭐ [list] with the length of every clip kept before [Result.clipMs] existed, read from its file once and written into
+     * its item. ⚠ Opens files: off the main thread, as [all] is.
+     */
+    fun withClipLengths(list: List<Result>): List<Result> = list.map { r ->
+        if (r.videoPath == null || r.clipMs != null || !lengthAsked.add(r.id)) return@map r
+        val c = mp4(r.id).takeIf { it.isFile }?.let { runCatching { clipLength(it) }.getOrNull() } ?: return@map r
+        runCatching {
+            synchronized(KEEP_LOCK) {
+                val f = meta(r.id)
+                val j = JSONObject(f.readText())
+                putLength(j, c)
+                val tmp = File(dir, "${r.id}.json.tmp")
+                tmp.writeText(j.toString())
+                move(tmp, f)
+            }
+        }
+        r.copy(clipMs = c.ms, clipFrames = c.frames)
     }
 
     /** ⚠ Through a stream that is closed here: an item's picture may be replaced under its reader ([replaceLook]). */

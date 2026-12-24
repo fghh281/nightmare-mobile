@@ -110,6 +110,11 @@ class MainActivity : ComponentActivity() {
             level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
         ) {
             BackendIdle.pressure()
+            // ⭐ The Results pictures too: caches of files on disk, decoded again on demand. ⚠ Real pressure
+            // only, not UI_HIDDEN: a trip to the share sheet must not blank the viewer for a decode on return.
+            runCatching { harnessViewModel().trimPictureCaches() }
+            // ⭐ The executor's pictures past their budget, when nothing is running (the canvas keeps its own).
+            runCatching { harnessViewModel().trimImagesForMemory() }
         }
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
             level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
@@ -142,12 +147,13 @@ class MainActivity : ComponentActivity() {
         if (!isChangingConfigurations) BackendIdle.hidden()
         // ⭐ The autosave, flushed here: the view model outlives the activity ([AppViewModels]), so its onCleared no
         // longer runs when the app is closed.
-        if (!isChangingConfigurations) runCatching {
-            androidx.lifecycle.ViewModelProvider(
-                AppViewModels, androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.getInstance(application),
-            )[HarnessViewModel::class.java].flushAutosave()
-        }
+        if (!isChangingConfigurations) runCatching { harnessViewModel().flushAutosave() }
     }
+
+    /** ⚠ The process-wide view model ([AppViewModels]), the one the screen draws. */
+    private fun harnessViewModel(): HarnessViewModel = androidx.lifecycle.ViewModelProvider(
+        AppViewModels, androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.getInstance(application),
+    )[HarnessViewModel::class.java]
 
     /**
      * ⭐ Closed, not stepped away from — backed out of, or swiped from recents
@@ -283,8 +289,7 @@ class MainActivity : ComponentActivity() {
 
     private fun takeExit(intent: Intent?) {
         intent ?: return
-        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
-        if (!intent.getBooleanExtra(EXTRA_EXIT, false)) return
+        if (!isExitRequest(intent)) return
         intent.removeExtra(EXTRA_EXIT)
         exitRequest.intValue++
     }
@@ -380,6 +385,23 @@ class MainActivity : ComponentActivity() {
 
         /** The notification's Exit ([BackendKeepAliveService]). */
         const val EXTRA_EXIT = "exit"
+
+        /**
+         * ⭐ The alias the notification's Exit names; the manifest keeps it unexported. ⚠ The manifest's `.ExitEntry`
+         * is read against the namespace, not the applicationId, so this is spelled out rather than built from
+         * `packageName`.
+         */
+        const val EXIT_ENTRY = "com.abrah.nightmare.ExitEntry"
+
+        /**
+         * ⭐ An exit is honoured ONLY through [EXIT_ENTRY], as an op only through `.HarnessEntry`: this activity is the
+         * exported launcher, so any app in front could send the extra and close an idle Nightmare, dropping its model.
+         * ⚠ Not from history: a relaunch from recents hands back the same intent.
+         */
+        internal fun isExitRequest(intent: Intent): Boolean =
+            intent.component?.className == EXIT_ENTRY &&
+                intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0 &&
+                intent.getBooleanExtra(EXTRA_EXIT, false)
     }
 }
 
@@ -602,6 +624,7 @@ fun HarnessScreen(
                     // ⭐ TG-049: from the Models import, CivitAI's checkpoints, downloaded and imported.
                     kind = vm.loraBrowserKind,
                     onDownloadCheckpoint = vm::downloadCheckpoint,
+                    kept = vm.checkpointsKept,
                     onOpenKeySettings = { vm.openSettingsAt(com.abrah.nightmare.ui.SettingsFocus.CIVITAI_KEY) },
                 )
             }
@@ -669,6 +692,7 @@ fun HarnessScreen(
             poseRow = vm.poseRow,
             onInstallPose = vm::installPose,
             onDeletePose = vm::deletePose,
+            wholeBody = com.abrah.nightmare.canvas.ToolHandle(vm.wholeBodyRow, vm::installWholeBody, vm::deleteWholeBody),
             depthRow = vm.depthRow,
             onInstallDepth = vm::installDepth,
             onDeleteDepth = vm::deleteDepth,
@@ -720,6 +744,8 @@ fun HarnessScreen(
             onResults = { vm.setResultsVisible(true) },
             // ⚠ The FLOW view, also while a library sheet is up: the canvas stays itself behind it.
             mainView = vm.canvasView,
+            // A library destination is up (canvasView then differs from mainView), Settings, or the LoRA browser.
+            covered = !vm.mainView.isCanvas || !vm.showCanvas || vm.loraBrowser != null,
             onView = vm::openDestination,
             nodesVertical = vm.nodesVertical,
             hideChat = vm.hideChat,
@@ -764,6 +790,7 @@ fun HarnessScreen(
             onAutoSubject = vm::autoSubject,
             onTranslate = vm::translatePrompt,
             onEnhance = if (com.abrah.nightmare.vlm.VisionDescriber.offered) vm::enhancePrompt else null,
+            onGetPromptModel = vm::offerPromptModel,
             onDescribe = vm::describePicture,
             onCancelRun = vm::requestCancelRun,
             onSetResolution = vm::setNodeResolution,
@@ -997,6 +1024,7 @@ fun HarnessScreen(
                         onUseMusic = vm::askUseMusic,
                         mrjRows = vm.mrjRows,
                         mrjStatus = vm.mrjStatus,
+                        mrjStale = vm.mrjStale,
                         onLoadMrj = vm::loadMrj,
                         onInstallMrj = { askToNotify(); vm.installMrj(it) },
                         onDeleteMrj = vm::deleteMrj,

@@ -211,6 +211,12 @@ object IpAdapter {
 
     fun rowKey(adapter: String) = ROW_PREFIX + adapter
 
+    /**
+     * ⭐ Whether this phone gets its rows: only Swap reads it, and a chip known not to be a Snapdragon runs no Swap.
+     * ⚠ ...or the adapter is [installed] already (fetched before this gate): its row stays, so Delete can free its GB.
+     */
+    fun offeredOn(caps: DeviceProbe.Caps = DeviceProbe.caps(), installed: Boolean = false): Boolean = caps.qualcomm || installed
+
     // ---- the open models --------------------------------------------------
 
     private var env: OrtEnvironment? = null
@@ -244,8 +250,8 @@ object IpAdapter {
 
     fun trim() = idle.releaseNow()
 
-    @Synchronized
-    fun close() = releaseModels()
+    /** ⚠ Never under a read in progress ([IdleRelease]): a Delete while another app's render read its reference picture closed the model it was reading with. */
+    fun close() = idle.releaseNow()
 
     /**
      * ⭐ CLIPImageProcessor, the part that matters: shortest edge to 224, centre

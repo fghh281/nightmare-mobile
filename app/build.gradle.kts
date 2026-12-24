@@ -1,4 +1,6 @@
-﻿import java.util.Properties
+﻿import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -55,8 +57,8 @@ android {
         // a minor bump per push, which is what the rule exists to stop. The
         // minor moves only when a release is called a release. âš  versionCode
         // stays a plain incrementing integer; Android requires that.
-        versionCode = 791
-        versionName = "1.6.484"
+        versionCode = 792
+        versionName = "1.6.485"
         // ⭐ Which build the logs name ([com.abrah.nightmare.ErrorReport.storeName]). ⚠ The other build flavour sets its own over this one.
         buildConfigField("boolean", "PLAY", "false")
         ndk { abiFilters += "arm64-v8a" }
@@ -260,15 +262,29 @@ val checkStagedLibs = tasks.register("checkStagedLibs") {
     val ditlibs = file("src/main/assets/ditlibs")
     val jni = file("src/main/jniLibs/arm64-v8a")
     val ours = android.signingConfigs.findByName("release") != null
+    val corePin = file("backend-core.txt")
+    val root = rootDir
+    // A backend built here for a test: -PlocalBackend. A release ignores it.
+    val localBackend = project.hasProperty("localBackend") && gradle.startParameter.taskNames.none { it.contains("Release", true) || it.contains("bundle", true) }
     doLast {
+        // Only our own builds: a clone builds its own backend, or none (docs/BUILDING.md).
+        val tree = runCatching {
+            val p = ProcessBuilder("git", "rev-parse", "HEAD:backend").directory(root).redirectErrorStream(true).start()
+            p.inputStream.bufferedReader().readText().trim().takeIf { p.waitFor() == 0 && it.length == 40 }
+        }.getOrNull()
+        val core = if (!ours || localBackend) emptyList()
+            else nightmare.StagedLibs.coreProblems(corePin.readText(), tree, File(jni, "libstable_diffusion_core.so"))
         val dit = nightmare.StagedLibs.ditProblems(File(kt, "DitEngine.kt").readText(), ditlibs, ours)
         val music = nightmare.StagedLibs.musicProblems(File(kt, "music/MusicEngine.kt").readText(), jni, ours)
         val msg = buildString {
             if (dit.isNotEmpty()) append("\n$ditlibs does not match DitEngine.SKELS:\n  ${dit.joinToString("\n  ")}\n")
                 .append("Fix: pwsh tools/stage_backend.ps1 (it copies them from LocalDream/dit-engine-<pin>/assets/ditlibs), or bash tools/fetch_prebuilt_assets.sh\n")
-                .append("A NEW engine pin? Update DitEngine.SKELS in the same commit, and upload the six files as ditlibs.zip beside the engine.\n")
+                .append("A NEW engine pin? Update DitEngine.SKELS in the same commit, and upload the six files beside the engine, under the name in DitEngine.SKELS_ZIP.\n")
             if (music.isNotEmpty()) append("\n$jni does not match MusicEngine.FILES / FLASH_FILES:\n  ${music.joinToString("\n  ")}\n")
                 .append("Fix: python tools/stage_music_engine.py. A new music engine? Update FILES / FLASH_FILES in the same commit.\n")
+            if (core.isNotEmpty()) append("\nThe C++ backend is not the pinned one:\n  ${core.joinToString("\n  ")}\n")
+                .append("Fix: pwsh tools/stage_backend.ps1 -FromCI (it stages the CI build of this backend/ and writes app/backend-core.txt; commit that file).\n")
+                .append("Testing a backend built here? Add -PlocalBackend.\n")
         }
         if (msg.isNotEmpty()) throw GradleException(msg)
     }
@@ -295,6 +311,12 @@ tasks.withType<Test>().configureEach {
     // through its own loader, and each is verified) 102 s to 93 s.
     jvmArgs("-XX:TieredStopAtLevel=1", "-Xverify:none")
     if (project.hasProperty("testOrder")) testLogging { events("started") }
+    // ⭐ What the tests open by path instead of from the class path. Undeclared, a change to only these (a re-recorded
+    // golden, a string, an engine patch) left the task "unchanged": Gradle restored the old verdict from its build cache.
+    for ((name, dir) in mapOf(
+        "goldens" to "src/test/screenshots", "testSources" to "src/test/java", "mainSources" to "src/main/java",
+        "resources" to "src/main/res", "enginePatches" to "../backend-patches/dit",
+    )) inputs.dir(dir).withPropertyName("read.$name").withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
 // ⭐⭐ `ResultsFullscreenTest` runs in its OWN JVM, after the main unit tests. It
@@ -311,7 +333,8 @@ afterEvaluate {
     // classes and the other two idle for the last 100 s of a 323 s run. `tools/test_lanes.py` writes `src/test/lanes.txt`
     // from a run's own per-class times (balanced workers, Robolectric classes spread evenly so no 30-class JVM holds more
     // than its share); this copies the compiled classes into one directory per rank, in that order, for Gradle to scan.
-    // A class missing from the list still runs (last). Refresh the list after adding or slowing many classes.
+    // A class missing from the list still runs (last). Refresh the list after adding or slowing many classes:
+    // `python tools/test_lanes.py --check` fails when more than 10 are missing.
     val lanes = file("src/test/lanes.txt")
     if (lanes.exists()) {
         val order = lanes.readLines().filter { it.isNotBlank() && !it.startsWith("#") }
@@ -331,6 +354,25 @@ afterEvaluate {
             testClassesDirs = files((0..order.size).map { laneRoot.get().dir("%04d".format(it)).asFile }).builtBy(laned)
         }
     }
+    // ⭐ A full run's per-class times outlive the next filtered run (2026-12-24): a `--tests` rerun replaces the XML
+    // folder with its few classes, and the full run's times, which `tools/test_lanes.py` needs, were lost. Each run of
+    // 200+ classes, passed or not, is copied to build/test-times/<when>/; the newest 3 are kept. A finalizer, so the
+    // test task itself stays as it was (cacheable), and it does nothing when the tests were up to date.
+    val keepTimes = tasks.register("keepTestTimes") {
+        val xmlDir = base.get().reports.junitXml.outputLocation
+        val keptTimes = layout.buildDirectory.dir("test-times")
+        doLast {
+            val xmls = xmlDir.get().asFile.listFiles().orEmpty().filter { it.name.startsWith("TEST-") && it.name.endsWith(".xml") }
+            if (xmls.size >= 200) {
+                val root = keptTimes.get().asFile
+                val into = File(root, SimpleDateFormat("yyyyMMdd-HHmmss").format(Date()))
+                into.mkdirs()
+                xmls.forEach { it.copyTo(File(into, it.name), overwrite = true) }
+                root.listFiles().orEmpty().filter { it.isDirectory }.sortedByDescending { it.name }.drop(3).forEach { it.deleteRecursively() }
+            }
+        }
+    }
+    base.configure { finalizedBy(keepTimes) }
     val isolated = tasks.register<Test>("testResultsFullscreen") {
         val b = base.get()
         testClassesDirs = b.testClassesDirs

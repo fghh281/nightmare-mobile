@@ -25,12 +25,13 @@ which phones can run it; inside a family, models differ in style.
 | **Krea 2** | Turbo | 9.5 GB | 512–2048 | Text to image only. On a 12 GB phone it renders in parts: about 3.5 to 4 min at 1024 | 12 GB RAM, and 8 Gen 3+ |
 | **MOSS-Image** | SFT, Base and Turbo, 8 steps | about 10 GB (Base 4.4 GB, Turbo 3.3 GB more beside SFT) | 512–2048 | Text to image only. Careful and detailed, with an 8-step speed-up applied every time: about a minute at 1024 on an 8 Elite. Fewer than 8 steps leaves blocks in dark areas (the run warns): for 4, use the 4-step model | 8 Gen 2+ (slower and experimental below the 8 Gen 3); SFT also on the 8 Gen 1 / 8+ Gen 1 through HexAnima's kernels (12 GB more storage, being tested) |
 | **MOSS-Image** | SFT, 4 steps | about 10 GB (1.2 GB more beside SFT at 8 steps) | 512–2048 | Text to image only. The same model with a 4-step speed-up: about 30 s at 1024 on an 8 Elite | 8 Gen 2+ (slower and experimental below the 8 Gen 3) |
+| **MOSS-Image** | SFT Q8_0, 8 steps | 5.7 GB more beside SFT, and 12.2 GB for the copy its first Run makes | 512–2048 | Text to image only. The same model with its picture part stored in 8-bit, for cleaner detail; the standard SFT stays the default | 8 Gen 1 and 8+ Gen 1 only (not tried on a real one yet) |
 | **Ideogram 4** | 8 steps | about 11.6 GB | 512–2048, starts at 768 | Text to image only. The best at readable text in a picture (signs, posters, labels), with an 8-step speed-up applied every time; about 5.5 min at 768. Non-commercial use only | 12 GB RAM, and 8 Elite+ |
 | **FLUX.3** | Image Klein, 16 steps | about 6.2 GB (3.9 GB with Krea 2 installed: it shares Krea 2's text encoder) | 512–2048 | Text to image and Image edit. Black Forest Labs' newest model: sharp detail, good prompt following, readable text; about 45 s at 512 and 2 min at 1024. FLUX Kommunity License, non-commercial use only | 8 Gen 3+ |
 | **FLUX.1** | dev, 20 steps | about 10.8 GB | 512–2048 | Text to image and inpaint. Black Forest Labs' FLUX.1 dev: about 4 min at 512 and 6 min at 1024 on an 8 Elite. **FLUX.1 Fill dev** (6.8 GB more, it shares dev's text encoders and VAE) is BFL's inpainting model: it sees the hole it fills, Inpaint only. Non-commercial use only | 8 Elite+, 12 GB |
 | **Fibo 2.0** | Edit Turbo, 4 steps | about 8.4 GB (6 GB with Krea 2 installed: it shares Krea 2's text encoder) | 512–2048 | Wire a picture into the Image edit flow and say what to change: Bria's 8B editor keeps the rest of the picture and writes text on signs. With no picture, text to image too (about a minute at 896x1600 on an 8 Elite), and Inpaint. Non-commercial | 8 Gen 3+, 12 GB |
 | **MiniMax H3 Image** | 6 steps | about 15 GB (13 GB with Krea 2 installed: it shares Krea 2's text encoder) | 512 to 4096, up to 9.4 megapixels | Text to image, Image to image and Image edit (edits from about 1536x1536). MiniMax's picture model, made from its H3 video model: about 1 min 45 s at 1024 on an 8 Elite, good at text on signs. Under the MiniMax-H3-Image Community License, which does not cover the EU, the UK, South Korea or the US | 8 Gen 3+, 12 GB |
-| **Iris** | 3B Turbo | 5.8 GB (8.4 GB download, converted on the phone) | only its trained sizes, about 1 MP: 1024x1024, 896x1200, 896x1344, 752x1344 and the turned versions | Text to image only. Draws pixels directly, with no VAE; about 2.5 min at 1024 | 8 Gen 2+, not the 8s Gen 3 or 8s Gen 4 |
+| **Iris** | 3B Turbo | 5.8 GB (8.4 GB download, converted on the phone) | only its trained sizes, about 1 MP: 1024x1024, 896x1200, 896x1344, 752x1344 and the turned versions | Text to image only. Draws pixels directly, with no VAE; about 2.5 min at 1024 | 8 Gen 2+, not the 8s Gen 3, 8s Gen 4 or 7 Gen 4 |
 
 Qwen Image 2.1 and its Turbo each keep their own copy of the text encoder and decoder (6.6 GB),
 so installing both takes about 21.6 GB.
@@ -38,7 +39,7 @@ so installing both takes about 21.6 GB.
 Anima and Anima DiT share one page in **Family ▾ → Anima**: the DiT ones first, then the ones
 converted for the NPU.
 
-The first model you download also fetches the NPU runtime for your phone's chip (about 28 MB, once);
+The first model you download also fetches the NPU runtime for your phone's chip (about 36 to 38 MB, once);
 it stays through app updates. On an **8 Elite Gen 6** the DiT models run with a Gen 6 build of the
 engine's NPU code.
 

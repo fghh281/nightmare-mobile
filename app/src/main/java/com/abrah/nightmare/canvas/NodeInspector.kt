@@ -10,6 +10,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.async
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.border
@@ -370,6 +371,8 @@ fun NodeInspector(
     onTranslate: ((node: String, param: String, done: (String) -> Unit) -> Unit)? = null,
     /** ⭐⭐ The prompt enhancer (`docs/FLORENCE.md` §7): Qwen3-VL rewrites the prompt; done(null) when it could not. */
     onEnhance: ((node: String, param: String, seed: Int, done: (String?) -> Unit) -> Unit)? = null,
+    /** ⭐ TG-009: the shipped prompt model's download popup, from the Enhance and Describe dialogs' link. */
+    onGetPromptModel: (() -> Unit)? = null,
     /**
      * ⭐⭐ Describe a picture into words for the prompt (`docs/FLORENCE.md`) —
      * `HarnessViewModel.describePicture`: a canvas image id or a photo URI and a
@@ -384,6 +387,7 @@ fun NodeInspector(
     poseRow: com.abrah.nightmare.ui.ToolRow? = null,
     onInstallPose: (() -> Unit)? = null,
     onDeletePose: (() -> Unit)? = null,
+    wholeBody: ToolHandle? = null,
     depthRow: com.abrah.nightmare.ui.ToolRow? = null,
     onInstallDepth: (() -> Unit)? = null,
     onDeleteDepth: (() -> Unit)? = null,
@@ -491,6 +495,7 @@ fun NodeInspector(
             runFrame = runFrame,
             runFrameAspect = runFrameAspect,
             onRename = onRename,
+            takenNames = state.workflow.graph.byId.keys,
             onTapMask = onTapMask,
             scrolls = scrolls,
             // ⭐ The Nodes view keeps a node's page to its settings: Reset / Delete live in Graph
@@ -638,6 +643,8 @@ fun NodeInspector(
             controlSource = state.pictureInto(
                 nodeId, types, port = com.abrah.nightmare.SdSampler.CONTROL,
             )?.let(imageFor),
+            // ⭐ An inpaint node's wired mask picture (GitHub #179), the same rule again.
+            maskWired = state.pictureInto(nodeId, types, port = com.abrah.nightmare.SdSampler.MASK_PORT)?.let(imageFor),
             // ⭐ The Video node wired into Motion transfer's `control`: its chosen video.
             // ⭐ …and into Animate portrait's `driver`, the same picker's video.
             drivingVideo = (node.inputs[com.abrah.nightmare.npu.WanFunNode.CONTROL] ?: node.inputs[com.abrah.nightmare.portrait.AnimatePortraitNode.DRIVER])
@@ -747,6 +754,7 @@ fun NodeInspector(
             onAutoSubject = onAutoSubject,
             onTranslate = onTranslate,
             onEnhance = onEnhance,
+            onGetPromptModel = onGetPromptModel,
             onDescribe = onDescribe,
             parserInstalled = parserInstalled,
             parserRow = parserRow,
@@ -756,6 +764,7 @@ fun NodeInspector(
             poseRow = poseRow,
             onInstallPose = onInstallPose,
             onDeletePose = onDeletePose,
+            wholeBody = wholeBody,
             depthRow = depthRow,
             onInstallDepth = onInstallDepth,
             onDeleteDepth = onDeleteDepth,
@@ -770,12 +779,13 @@ fun NodeInspector(
             characterSlots = referenceSlots(state, nodeId, com.abrah.nightmare.SnapRef.PORTS, types, imageFor).takeIf { it.size == com.abrah.nightmare.SnapRef.PORTS.size },
             referenceRoomless = if (!nodeShowsReferences(node, types)) null else {
                 val ctx = LocalContext.current
-                remember(nodeId, node.params["width"], node.params["height"], node.inputs.size) {
+                remember(nodeId, node.params["width"], node.params["height"], node.inputs.size, node.params["model"]) {
                     referenceRoomless(
                         ctx,
                         node.params["width"]?.toIntOrNull() ?: 1024, node.params["height"]?.toIntOrNull() ?: 1024,
                         state.referencePorts(nodeId, types).count { node.inputs[it] != null },
                         com.abrah.nightmare.ModelCatalog.byId(node.params["model"].orEmpty())?.family,
+                        node.params["model"],
                     )
                 }
             },
@@ -900,6 +910,61 @@ fun NodeInspector(
 }
 
 /**
+ * ⭐ The node name's double tap opens its rename, and the same rename is a named click for TalkBack and Switch Access,
+ * which send a click, never a double tap (review accessibility-and-small-screens-5). ⚠ Outside [NodeInspectorBody]:
+ * blocks added in that body failed ART's verifier twice (HANDOFF).
+ */
+internal fun Modifier.renameOnDoubleTap(key: Any, label: String, onRename: () -> Unit): Modifier =
+    pointerInput(key) { detectTapGestures(onDoubleTap = { onRename() }) }
+        .semantics { onClick(label = label) { onRename(); true } }
+
+/**
+ * ⭐ The node name's field, open after a double tap on the name. ⚠ Outside [NodeInspectorBody], as [renameOnDoubleTap] is.
+ * ⚠⚠ A name [CanvasState.renameNode] refuses keeps the field open with the reason under it: the sheet covers the Run bar, so
+ * a refusal sent only there went unseen while the old name came back. ⭐ One another node has ([taken]) too: it closed the
+ * field and nothing said why. Said on Done, cleared when the text changes.
+ */
+@Composable
+private fun RenameField(
+    nodeId: String,
+    value: TextFieldValue,
+    taken: Set<String>,
+    onEdit: (TextFieldValue) -> Unit,
+    onDone: (String) -> Unit,
+) {
+    val focus = remember { FocusRequester() }
+    // ⚠ Requested once the field EXISTS. Asking before it is composed does nothing, and the user gets a selected field
+    // with no keyboard.
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    var refused by remember(nodeId) { mutableStateOf<Int?>(null) }
+    OutlinedTextField(
+        value = value,
+        onValueChange = {
+            // ⚠ The text's change, not the cursor's: a tap in the field to fix the name keeps the reason in view.
+            if (it.text != value.text) refused = null
+            onEdit(it)
+        },
+        singleLine = true,
+        label = { Text(stringResource(R.string.rename_node)) },
+        isError = refused != null,
+        supportingText = refused?.let { why -> { Text(stringResource(why)) } },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        // ⚠⚠ Commit through [onDone], never as a param write: the id is what every wire points at, so renaming the node
+        // alone would disconnect the graph.
+        keyboardActions = KeyboardActions(onDone = {
+            val name = value.text.trim()
+            refused = when {
+                com.abrah.nightmare.Source.SEP in name || badNodeId(name) -> R.string.rename_node_bad
+                name != nodeId && name in taken -> R.string.rename_node_taken
+                else -> null
+            }
+            if (refused == null) onDone(value.text)
+        }),
+        modifier = Modifier.fillMaxWidth().focusRequester(focus),
+    )
+}
+
+/**
  * What the sheet contains — everything except the sheet.
  *
  * ⚠ Split out to be SEEN. A `ModalBottomSheet` renders into its own window, so
@@ -930,6 +995,8 @@ internal fun NodeInspectorBody(
      * every wire, position, size and preview with it.
      */
     onRename: (from: String, to: String) -> Unit = { _, _ -> },
+    /** ⭐ Every node's name on this canvas: a rename to one of them is refused in [RenameField]. */
+    takenNames: Set<String> = emptySet(),
     /**
      * ⭐ A tap with the mask editor's Tap tool, in the PHOTO's coordinates —
      * `HarnessViewModel.tapMask`. The last argument reports back: null, or a
@@ -1005,7 +1072,7 @@ internal fun NodeInspectorBody(
      */
     describeVision: com.abrah.nightmare.DescribeMode? = null,
     /** ⚠ Whether a mode's model is on the phone — the tests answer for it. */
-    describeReady: (com.abrah.nightmare.DescribeMode) -> Boolean = { it.model.installed },
+    describeReady: (com.abrah.nightmare.DescribeMode) -> Boolean = { it.ready() },
     installedModels: List<CheckpointChoice> = emptyList(),
     onSetModel: (String, String) -> Unit = { _, _ -> },
     /** The picture this node is showing, if any. */
@@ -1036,6 +1103,8 @@ internal fun NodeInspectorBody(
     refSource: ImageBitmap? = null,
     /** ⭐ The picture wired into `control`, if any. SD 1.5 Swap samplers only. */
     controlSource: ImageBitmap? = null,
+    /** ⭐ The picture wired into an inpaint node's `mask`, if any ([rememberMaskPicture]). */
+    maskWired: ImageBitmap? = null,
     /**
      * ⭐ Motion transfer's driving video: the `uri` of the Video node wired into its `control`
      * ([com.abrah.nightmare.npu.WanFunNode]), for the popup's Video tab ([DrivingVideoPanel]).
@@ -1175,6 +1244,8 @@ internal fun NodeInspectorBody(
     onTranslate: ((node: String, param: String, done: (String) -> Unit) -> Unit)? = null,
     /** ⭐⭐ The prompt enhancer (`docs/FLORENCE.md` §7): Qwen3-VL rewrites the prompt; done(null) when it could not. */
     onEnhance: ((node: String, param: String, seed: Int, done: (String?) -> Unit) -> Unit)? = null,
+    /** ⭐ TG-009: the shipped prompt model's download popup, from the Enhance and Describe dialogs' link. */
+    onGetPromptModel: (() -> Unit)? = null,
     /**
      * ⭐⭐ Describe a picture into words for the prompt (`docs/FLORENCE.md`) —
      * `HarnessViewModel.describePicture`: a canvas image id or a photo URI and a
@@ -1189,6 +1260,7 @@ internal fun NodeInspectorBody(
     poseRow: com.abrah.nightmare.ui.ToolRow? = null,
     onInstallPose: (() -> Unit)? = null,
     onDeletePose: (() -> Unit)? = null,
+    wholeBody: ToolHandle? = null,
     depthRow: com.abrah.nightmare.ui.ToolRow? = null,
     onInstallDepth: (() -> Unit)? = null,
     onDeleteDepth: (() -> Unit)? = null,
@@ -1265,13 +1337,9 @@ internal fun NodeInspectorBody(
                     nodeId,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 20.sp,
-                    modifier = Modifier.align(Alignment.CenterVertically).pointerInput(nodeId) {
-                        detectTapGestures(
-                            onDoubleTap = {
-                                renaming = TextFieldValue(nodeId, TextRange(0, nodeId.length))
-                            }
-                        )
-                    },
+                    modifier = Modifier.align(Alignment.CenterVertically).renameOnDoubleTap(
+                        nodeId, stringResource(R.string.rename_node_action),
+                    ) { renaming = TextFieldValue(nodeId, TextRange(0, nodeId.length)) },
                 )
                 // ⚠ The type id (`core.image`) in Advanced only: the Default view is for people who
                 // never see the graph, and the id meant nothing there (the user, 2026-10-11).
@@ -1282,25 +1350,10 @@ internal fun NodeInspectorBody(
                     modifier = Modifier.align(Alignment.Bottom),
                 )
             } else {
-                val focus = remember { FocusRequester() }
-                // ⚠ Requested once the field EXISTS. Asking before it is
-                // composed does nothing, and the user gets a selected field with
-                // no keyboard.
-                LaunchedEffect(Unit) { focus.requestFocus() }
-                OutlinedTextField(
-                    value = editingName,
-                    onValueChange = { renaming = it },
-                    singleLine = true,
-                    label = { Text(stringResource(R.string.rename_node)) },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    // ⚠⚠ Commit through [onRename], never as a param write: the
-                    // id is what every wire points at, so renaming the node
-                    // alone would disconnect the graph.
-                    keyboardActions = KeyboardActions(onDone = {
-                        onRename(nodeId, editingName.text)
-                        renaming = null
-                    }),
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                RenameField(
+                    nodeId, editingName, takenNames,
+                    onEdit = { renaming = it },
+                    onDone = { onRename(nodeId, it); renaming = null },
                 )
             }
             // ⭐⭐ Swap flow and Remove input (the user's ask, 2026-10-11): the Default view only
@@ -1413,40 +1466,9 @@ internal fun NodeInspectorBody(
         }
         // ⭐ The Wan video node's LoRA row: the image nodes' control and picker, at the top of its sheet
         // (the user's call, 2026-10-15). Wan 2.2 5B LoRAs only; the node says so when one does not fit.
-        // ⭐⭐ The video flows' model choice (2026-10-15): Wan 2.2 by default, Neodragon for speed.
-        // ⚠ Neodragon is not offered where its canary hid it ([com.abrah.nightmare.npu.VideoGate]).
-        if (node.type in com.abrah.nightmare.VIDEO_MODEL_TYPES && !com.abrah.nightmare.npu.VideoGate.hidden) {
-            // ⭐ Wan 2.2 14B (`npu.WanA14Node`): image to video only, so offered with a picture wired (text to video
-            // on the 14B is its own flow, `T2V14`); only where the 8 Elite or newer (or an unknown chip) can run it.
-            val types = linkedMapOf(
-                com.abrah.nightmare.npu.WanVideoNode.name to stringResource(R.string.video_model_wan),
-                com.abrah.nightmare.npu.WanA14Node.name to stringResource(R.string.video_model_wan14),
-                com.abrah.nightmare.npu.WanNsfw13Node.name to stringResource(R.string.video_model_nsfw13),
-                com.abrah.nightmare.npu.H3Node.name to stringResource(R.string.video_model_h3),
-                "nd.sample" to stringResource(R.string.video_model_neodragon),
-            )
-            val caps = remember { com.abrah.nightmare.DeviceProbe.caps() }
-            val a14Ok = node.inputs["image"] != null &&
-                (!caps.known || caps.arch >= com.abrah.nightmare.ModelCatalog.WAN22_A14B_I2V.builds.minOf { it.minArch })
-            if (!a14Ok && node.type != com.abrah.nightmare.npu.WanA14Node.name) types.remove(com.abrah.nightmare.npu.WanA14Node.name)
-            // ⭐ NSFW Wan 1.3B (`npu.WanNsfw13Node`): text to video only, so offered with NO picture wired.
-            val nsfw13Ok = node.inputs["image"] == null && com.abrah.nightmare.Prefs.matureContent &&
-                (!caps.known || caps.arch >= com.abrah.nightmare.ModelCatalog.WAN21_NSFW13.builds.minOf { it.minArch })
-            if (!nsfw13Ok && node.type != com.abrah.nightmare.npu.WanNsfw13Node.name) types.remove(com.abrah.nightmare.npu.WanNsfw13Node.name)
-            // ⭐ MiniMax H3 (`npu.H3Node`): text or image to video with sound, on the 8 Gen 3 and up.
-            val h3Ok = !caps.known || caps.arch >= com.abrah.nightmare.ModelCatalog.MINIMAX_H3.builds.minOf { it.minArch }
-            if (!h3Ok && node.type != com.abrah.nightmare.npu.H3Node.name) types.remove(com.abrah.nightmare.npu.H3Node.name)
-            // ⭐ A DROPDOWN, as the image nodes' model picker (the user, 2026-10-25: "why are we using cards when all
-            // the image samplers use dropdowns"): its length depends on the picture and the chip, so it is always one.
-            Chooser(
-                label = stringResource(R.string.video_model),
-                hint = stringResource(R.string.hint_video_model),
-                options = types.values.toList(),
-                current = types[node.type] ?: types.values.first(),
-                onPick = { label -> types.entries.firstOrNull { it.value == label }?.let { onSetVideoModel(it.key) } },
-                variesInLength = true,
-            )
-        }
+        // ⭐⭐ The video flows' model choice (2026-10-15): Wan 2.2 by default, Neodragon for speed. ⚠ Only Neodragon goes
+        // where its gate hides it (review chip-gates-1); the chooser lives outside this body ([VideoModelChooser]).
+        VideoModelChooser(node, onSetVideoModel)
         H3ReferenceNote(node)
         // ⚠⚠ Called from a composable LAMBDA, as [NodeLoraPicker] and the knob list are: inline, R8 gave this lookup's
         // iterator a register the body later reads as an int, and ART's verifier rejected the whole class
@@ -1462,7 +1484,11 @@ internal fun NodeInspectorBody(
         // with the user's imports, so it is always a dropdown (§8.6), by name as the Models tab calls each model.
         val musicModelRow: @Composable () -> Unit = {
             type?.widgets?.firstOrNull { it.name == com.abrah.nightmare.music.MusicNode.MODEL }?.let { w ->
-                val ids = w.options.orEmpty()
+                // ⭐ Only the models this chip runs, the node's own kept (review knob-parity-1).
+                val chip = remember { com.abrah.nightmare.DeviceProbe.caps() }
+                val ids = com.abrah.nightmare.music.MusicNode.modelsOffered(
+                    w.options.orEmpty(), node.params[w.name] ?: w.default, chip,
+                )
                 val label = { id: String -> com.abrah.nightmare.music.MusicNode.modelLabel(id) }
                 Chooser(
                     label = w.name.localizedKnobLabel(),
@@ -1477,8 +1503,8 @@ internal fun NodeInspectorBody(
         if (node.type == com.abrah.nightmare.music.MusicNode.name) musicModelRow()
         // ⭐ The Music node's too (P2, 2026-12-13): the same row and picker, ACE-Step and YuE2 LoRAs; none for
         // ACE-Music V1 Flash, which takes no LoRA ([com.abrah.nightmare.music.MusicNode.unusedKnobs]).
-        if (node.type in com.abrah.nightmare.WAN_TYPES ||
-            (node.type == com.abrah.nightmare.music.MusicNode.name && !hiddenKnob(node, com.abrah.nightmare.SdSampler.LORAS))
+        if ((node.type in com.abrah.nightmare.WAN_TYPES || node.type == com.abrah.nightmare.music.MusicNode.name) &&
+            !hiddenKnob(node, com.abrah.nightmare.SdSampler.LORAS)
         ) wanLoraRow()
         // ⭐ ACE-Music V1 Flash's licence credit, on the page where its music is made ([FlashCredit]).
         val flashCreditRow: @Composable () -> Unit = { FlashCredit() }
@@ -1843,26 +1869,9 @@ internal fun NodeInspectorBody(
                 style = NoteTextStyle,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            // ⭐⭐ What the reference COSTS, measured, where the decision is
-            // made. ⚠⚠ A 1024x1024 edit with a reference has never once
-            // completed on a 12 GB phone — four attempts on 2026-09-20, every one
-            // reaped by lmkd, and the same graph at 512x512 renders in 54 s. The
-            // person choosing the resolution two lines above is the only one who
-            // can avoid it, so the warning belongs here and not in a crash report.
-            val refCost = framingOutSize(node, type)
-            // ⚠ Not on Anima: SnapRef reads every reference at one size of its own, whatever the canvas.
-            if (refCost.first.toLong() * refCost.second > 512L * 512L && !isH3ImageNode(node) && !snapRefNode) {
-                Text(
-                    stringResource(
-                        R.string.inspector_reference_cost_warning,
-                        refCost.first,
-                        refCost.second,
-                        refCost.first.toLong() * refCost.second * 384 / (512L * 512L),
-                    ),
-                    style = NoteTextStyle,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
+            // ⚠ No note here on what a reference costs at this output size (review strings-1, the owner's call
+            // 2026-12-24): it was an upfront warning, false below v79 where the backend caps a reference at about
+            // 0.5 MP. A run that is killed gets the crash dialog, which names the model and the size.
         }
         val cropPanel: @Composable () -> Unit = {
             // ⭐ The size first, in the crop window too — the frame's shape is
@@ -2009,21 +2018,20 @@ internal fun NodeInspectorBody(
                 // would run a bitmap draw on every frame of an unrelated gesture.
                 val rect = cropRectOf(node)
                 val framed = node.type in com.abrah.nightmare.INPAINT_TYPES
-                val frame = if (framed) rect else CropRect.WHOLE
-                val src = if (!framed) raw else {
+                val (src, frame) = if (!framed) raw to CropRect.WHOLE else {
                     val outSize = framingOutSize(node, type)
                     val fill = effectivePad(node, type)
                     // ⚠ OFF the main thread: a full-resolution re-cut on the UI thread at every crop change.
                     // ⚠ The photo itself for the frame or two before the first cut lands.
-                    rememberOffMain(node.id, "mask source", raw, rect, outSize, fill, keep = true) {
+                    maskViewOf(raw, rememberOffMain(node.id, "mask source", raw, rect, outSize, fill, keep = true) {
                         val (outW, outH) = outSize
                         CropNode.render(
                             raw.asAndroidBitmap(),
                             rect.x, rect.y, rect.w, rect.h,
                             outW, outH,
                             fill,
-                        ).first.asImageBitmap()
-                    } ?: raw
+                        ).first.asImageBitmap() to rect
+                    })
                 }
                 MaskToolbar(
                     nodeId = nodeId,
@@ -2034,8 +2042,9 @@ internal fun NodeInspectorBody(
                     // ⭐ OUTPAINT padding, locked and drawn blue — the same test
                     // the sampler masks it by ([com.abrah.nightmare.CropGeometry.photoInFrame]).
                     padding = if (padRule == com.abrah.nightmare.PadRule.OUTPAINT) {
-                        com.abrah.nightmare.CropGeometry.photoInFrame(rect.x, rect.y, rect.w, rect.h)
+                        com.abrah.nightmare.CropGeometry.photoInFrame(frame.x, frame.y, frame.w, frame.h)
                     } else null,
+                    maskWired = maskWired,
                     onEditMask = onEditMask,
                     onTapMask = onTapMask,
                     type = type,
@@ -2087,6 +2096,7 @@ internal fun NodeInspectorBody(
             rememberControlHint(
                 node, type, controlSource, cropSource,
                 poseRow?.installed == true, depthRow?.installed == true,
+                wholeBody?.row?.installed == true,
             )
         } else null
         // ⭐ "Empty" = switched off or no picture to read: a + rather than grey.
@@ -2109,6 +2119,7 @@ internal fun NodeInspectorBody(
                 node, type, controlSource, cropSource, controlHint,
                 poseRow = poseRow, busy = busy,
                 onInstallPose = onInstallPose, onCancelPose = onCancelParser, onDeletePose = onDeletePose,
+                wholeBody = wholeBody,
                 depthRow = depthRow, onInstallDepth = onInstallDepth, onDeleteDepth = onDeleteDepth,
                 cnRows = cnRows, onInstallControlNet = onInstallControlNet, onDeleteControlNet = onDeleteControlNet,
                 onSetParams = { onSetParams(nodeId, it) },
@@ -2184,6 +2195,7 @@ internal fun NodeInspectorBody(
                     refPanel = refPanel,
                     inlineTab = inlinePopupTab,
                     paints = node.type in com.abrah.nightmare.INPAINT_TYPES,
+                    maskWired = maskWired,
                     openCrop = cropRequest?.takeIf { it.first == nodeId }?.second,
                     openTab = cropRequestTab,
                     control = controlTile ?: videoTile,
@@ -3138,6 +3150,7 @@ internal fun NodeInspectorBody(
                         visionMode = describeVision,
                         isReady = describeReady,
                         onDescribe = onDescribe,
+                        onGetPromptModel = onGetPromptModel,
                         onWrite = { text ->
                             onSetParam(nodeId, name, text)
                             show(text)
@@ -3154,6 +3167,7 @@ internal fun NodeInspectorBody(
                         visionMode = com.abrah.nightmare.DescribeMode.VLM_FLAWS,
                         isReady = describeReady,
                         onDescribe = onDescribe,
+                        onGetPromptModel = onGetPromptModel,
                         onWrite = { text ->
                             onSetParam(nodeId, name, text)
                             show(text)
@@ -3166,6 +3180,7 @@ internal fun NodeInspectorBody(
                     EnhanceToggle(
                         prompt = current,
                         onEnhance = { seed, done -> onEnhance(nodeId, name, seed, done) },
+                        onGetPromptModel = onGetPromptModel,
                         onWrite = { text ->
                             onSetParam(nodeId, name, text)
                             show(text)

@@ -11,7 +11,10 @@ import com.abrah.nightmare.api.ApiError
 import com.abrah.nightmare.api.RunRequest
 import com.abrah.nightmare.api.applyOverrides
 import com.abrah.nightmare.applyDefaults
+import com.abrah.nightmare.sizeRefusal
+import com.abrah.nightmare.canvas.PortRef
 import com.abrah.nightmare.canvas.Pt
+import com.abrah.nightmare.canvas.connectionError
 import com.abrah.nightmare.canvas.WorkflowStore
 import com.abrah.nightmare.canvas.swapWired
 import com.abrah.nightmare.canvas.switchingOffAfterRemoving
@@ -46,12 +49,14 @@ class AgentTools(
     private val ask: (question: String, options: List<String>) -> String = { _, o -> o.first() },
     /** ⭐ Pictures the person attached in the chat, `attachment:N` → file (`AgentSession.describe`). */
     private val attachments: () -> Map<String, String> = { emptyMap() },
+    /** ⭐ The person pressed the chat's Stop: a download or a Run about to start does not. */
+    private val stopped: () -> Boolean = { false },
 ) : ToolBox {
 
     override val specs: JSONArray = JSONArray()
         .put(fn("list_models", "The checkpoints installed on this phone: id, family, native size, recommended steps / cfg / scheduler, features (lora, cn = ControlNet, ip = IP-Adapter).", JSONObject()))
         .put(fn("list_flows", "The flows that can be opened: recipes (txt2img, img2img, inpaint, upscale, swap_t2i, swap_i2i, flux_edit, t2v, i2v) and saved flows (saved:<name>).", JSONObject()))
-        .put(fn("get_canvas", "The flow on the canvas now: its name, whether it has unsaved edits, and every node (id, type, wires, params, and the widgets it accepts with types, ranges and options). Call before editing.", JSONObject()))
+        .put(fn("get_canvas", "The flow on the canvas now: its name, whether it has unsaved edits, and every node (id, type, wires, params, and the widgets it accepts with types, ranges and options). A value like ${PickedForAgent.PICTURE} means a file the person picked is set there; leave that param out when you change others. Call before editing.", JSONObject()))
         .put(
             fn(
                 "new_flow", "Replace the canvas with a recipe or a saved flow (the person is asked first if the canvas has unsaved edits). Optionally switch its model.",
@@ -89,8 +94,8 @@ class AgentTools(
         )
         .put(
             fn(
-                "connect", "Wire node 'from' (its output) into input 'port' of node 'to'.",
-                props("from" to str("Source node id"), "to" to str("Target node id"), "port" to str("An input port of the target, e.g. prompt, image, media, control, reference")),
+                "connect", "Wire node 'from' (its output) into input 'port' of node 'to'. A node with several outputs gives the first that fits the port, or name one as node:output (a video node has video and last_frame).",
+                props("from" to str("Source node id, or node:output"), "to" to str("Target node id"), "port" to str("An input port of the target, e.g. prompt, image, media, control, reference")),
                 listOf("from", "to", "port"),
             ),
         )
@@ -140,7 +145,25 @@ class AgentTools(
         else -> ""
     }
 
-    override fun call(name: String, args: JSONObject): ToolResult = try {
+    /**
+     * ⚠ What an answer SAYS happened goes to the outside provider too: an error or a log line can name the picked file it
+     * is about ([PickedForAgent]). The flow before the call counts as well, since `new_flow` replaces it.
+     */
+    override fun call(name: String, args: JSONObject): ToolResult {
+        val before = PickedForAgent.addressesIn(host.graph())
+        val result = answer(name, args)
+        val said = result.json.opt("error") as? String
+        val log = result.json.optJSONArray("log_tail")
+        if (said == null && log == null) return result
+        val held = (before + PickedForAgent.addressesIn(host.graph())).distinct().sortedByDescending { it.first.length }
+        said?.let { result.json.put("error", PickedForAgent.withoutAddresses(it, held)) }
+        log?.let { l ->
+            result.json.put("log_tail", JSONArray((0 until l.length()).map { PickedForAgent.withoutAddresses(l.getString(it), held) }))
+        }
+        return result
+    }
+
+    private fun answer(name: String, args: JSONObject): ToolResult = try {
         when (name) {
             "list_models" -> ToolResult(core.models())
             "list_flows" -> ToolResult(core.flows())
@@ -164,8 +187,9 @@ class AgentTools(
         ToolResult(JSONObject().put("error", e.message))
     } catch (e: org.json.JSONException) {
         ToolResult(JSONObject().put("error", "bad arguments: ${e.message}"))
-    } catch (e: IllegalArgumentException) {
-        ToolResult(JSONObject().put("error", e.message))
+    } catch (e: Exception) {
+        // ⚠ Every other one too (a file that could not be read names its path): [Agent] would pass its message on as it is.
+        ToolResult(JSONObject().put("error", e.message ?: e.javaClass.simpleName))
     }
 
     /**
@@ -185,7 +209,7 @@ class AgentTools(
 
     private fun canvas(): JSONObject {
         val (flowName, dirty) = host.flowState()
-        return core.schemaOf("current", host.workflow(), host.types)
+        return core.schemaOf("current", PickedForAgent.forAgent(host.workflow()), host.types)
             .put("name", flowName ?: JSONObject.NULL)
             .put("unsaved", dirty)
     }
@@ -201,6 +225,12 @@ class AgentTools(
     private fun newFlow(args: JSONObject): ToolResult {
         val id = args.getString("flow")
         val wf = core.workflowFor(id)
+        // ⚠ Before the question and the replacing: a model that is not installed used to fail after both, the old canvas gone
+        // under an answer that said it had not worked.
+        val model = args.optString("model").takeIf { it.isNotBlank() }?.also { installedModel(it) }
+        // ⚠⚠ The rule of every other way to open a flow: a render writes its previews by node id, so with the canvas swapped
+        // under it they landed on the new flow's nodes.
+        if (host.rendering()) return ToolResult(JSONObject().put("error", RENDERING))
         val (flowName, dirty) = host.flowState()
         if (dirty) {
             val what = flowName?.let { "“$it”" } ?: "The flow on the canvas"
@@ -211,22 +241,26 @@ class AgentTools(
             }
         }
         host.replace(wf, id.takeUnless { it.startsWith("saved:") || it == "current" })
-        args.optString("model").takeIf { it.isNotBlank() }?.let { m ->
+        model?.let { m ->
             setParams(JSONObject().put("model", m)).takeIf { !it.ok }?.let { return it }
         }
         return ToolResult(brief().put("opened", id))
     }
+
+    private fun installedModel(id: String) = ModelCatalog.byId(id)?.takeIf { it.installed(ctx) }
+        ?: throw ApiError(409, "model \"$id\" is not installed. List_models lists what is")
 
     private fun setParams(args: JSONObject): ToolResult {
         refusal(args)?.let { return ToolResult(JSONObject().put("error", it)) }
         val body = JSONObject(args.toString()).put("flow", "current")
         val inputs = body.optJSONObject("input_images")
         body.remove("input_images")
-        val req = RunRequest.parse(body.toString())
-        val spec = req.model?.let { m ->
-            ModelCatalog.byId(m)?.takeIf { it.installed(ctx) }
-                ?: throw ApiError(409, "model \"$m\" is not installed. List_models lists what is")
+        // ⭐ A marker `get_canvas` gave, sent back with the node's other params, leaves the picked file as it is.
+        body.optJSONObject("params")?.let { p ->
+            body.put("params", PickedForAgent.keepingPicked(p, host.graph(), inputs?.keys()?.asSequence()?.toSet().orEmpty()))
         }
+        val req = RunRequest.parse(body.toString())
+        val spec = req.model?.let { installedModel(it) }
         // ⚠ The pictures first: a new one forgets the crop and the mask made on the old, never what this call sets.
         var g = host.graph()
         val copies = mutableListOf<File>()
@@ -253,7 +287,13 @@ class AgentTools(
             // ⭐ CHECK-B: [Graph.withNewPicture], as every other picker: the old picture's mask and crop sat on this one.
             g = g.withNewPicture(node, own.absolutePath)
         }
+        val placed = g
         g = applyOverrides(g, host.types, req, spec) { _, _ -> throw ApiError(400, "send pictures with input_images") }
+        // ⚠⚠ The Local API's rule (audit A07-1) held in every door but this one. A model that wrote a result's url or
+        // "attachment:1" straight into a picture node's `uri` replaced the person's picked photo with a path that opens nothing.
+        com.abrah.nightmare.api.foreignFile(g, placed) { false }?.let { (id, k) ->
+            throw ApiError(400, "\"$k\" on \"$id\" cannot be set to a file. Place a picture with input_images, or ask the person to pick the file")
+        }
         } catch (e: Exception) {
             copies.forEach { it.delete() }
             throw e
@@ -280,21 +320,56 @@ class AgentTools(
             added.copy(editing = s.editing)
         }
         args.optJSONObject("params")?.let { p ->
-            setParams(JSONObject().put("params", JSONObject().put(id, p))).takeIf { !it.ok }?.let { return it }
+            // ⚠⚠ Refused params take the node back out: it stayed on the canvas under an error that named no id, and each
+            // retry of the model added one more.
+            fun undo() = host.edit { s -> s.removeNode(id) }
+            val set = try {
+                setParams(JSONObject().put("params", JSONObject().put(id, p)))
+            } catch (e: Exception) {
+                undo()
+                throw e
+            }
+            if (!set.ok) {
+                undo()
+                return set
+            }
         }
         return ToolResult(JSONObject().put("id", id))
     }
 
+    /**
+     * ⭐ Review graph-runner-4: the wire names its output port and passes the canvas's own drop rules. It was always
+     * bare, which a two-output node (Wan, H3: video and last_frame) can never run with, and it let a clip into a
+     * picture port (rendered from text, silently) and loops through.
+     */
     private fun connect(args: JSONObject): ToolResult {
-        val from = args.getString("from")
+        val src = com.abrah.nightmare.Source.parse(args.getString("from"))
         val to = args.getString("to")
         val port = args.getString("port")
         val g = host.graph()
-        if (g.byId[from] == null) throw ApiError(400, "no node \"$from\"")
+        val source = g.byId[src.node] ?: throw ApiError(400, "no node \"${src.node}\"")
         val target = g.byId[to] ?: throw ApiError(400, "no node \"$to\"")
-        val ports = host.types[target.type]?.inputs?.map { it.name }.orEmpty()
-        if (port !in ports) throw ApiError(400, "\"$to\" has no input \"$port\". It has ${ports.joinToString()}")
-        host.edit { s -> s.copy(workflow = s.workflow.copy(graph = s.workflow.graph.connected(to, port, from).switchingOnFor(to, port))) }
+        val inputs = host.types[target.type]?.inputs.orEmpty()
+        val input = inputs.firstOrNull { it.name == port }
+            ?: throw ApiError(400, "\"$to\" has no input \"$port\". It has ${inputs.joinToString { it.name }}")
+        val outputs = host.types[source.type]?.outputs.orEmpty()
+        val inRef = PortRef(to, input, isInput = true, at = Pt(0f, 0f))
+        fun outRef(p: com.abrah.nightmare.Port) = PortRef(src.node, p, isInput = false, at = Pt(0f, 0f))
+        val listed = outputs.joinToString { "${it.name} (${it.type})" }
+        val output = if (src.port != null) {
+            outputs.firstOrNull { it.name == src.port }
+                ?: throw ApiError(400, "\"${src.node}\" has no output \"${src.port}\". It has $listed")
+        } else {
+            outputs.firstOrNull { connectionError(outRef(it), inRef) == null }
+                ?: outputs.singleOrNull()
+                ?: throw ApiError(400, "no output of \"${src.node}\" fits ${input.type} port \"$port\". It has ${listed.ifEmpty { "none" }}")
+        }
+        val why = connectionError(outRef(output), inRef)
+            ?: "that would make a loop".takeIf { g.wouldCycle(src.node, to) }
+            ?: sizeRefusal(g, host.types, src.node, to, port)
+        if (why != null) throw ApiError(400, why)
+        val wire = com.abrah.nightmare.Source(src.node, output.name)
+        host.edit { s -> s.copy(workflow = s.workflow.copy(graph = s.workflow.graph.connected(to, port, wire).switchingOnFor(to, port))) }
         return ToolResult(brief())
     }
 
@@ -316,6 +391,7 @@ class AgentTools(
 
     /** ⭐ Presses Run, waits, and hands back what the output nodes hold — and the chat shows the pictures. */
     private fun run(): ToolResult {
+        if (stopped()) return ToolResult(JSONObject().put("error", STOPPED))
         host.run()?.let { return ToolResult(JSONObject().put("error", it)) }
         val (error, log, pictures) = host.lastRun()
         val runId = "r" + System.currentTimeMillis().toString(36)
@@ -395,15 +471,22 @@ class AgentTools(
         val want = args.optString("version").takeIf { it.isNotBlank() }
         val version = hit.versions.firstOrNull { (want == null || it.id == want) && it.file != null }
             ?: throw ApiError(404, "no downloadable .safetensors in ${hit.name}" + (want?.let { " (version $it)" } ?: ""))
+        return installLora(hit.name, version)
+    }
+
+    /** ⭐ [version], found by [downloadLora], onto the phone. Apart from the lookup, which needs the network. */
+    internal fun installLora(name: String, version: LoraSources.Version): ToolResult {
         // ⚠ A big file asks first: the request (and its size) can come from text the model read online.
         val mb = (version.file?.bytes ?: 0L) / (1L shl 20)
         if (mb >= ASK_ABOVE_MB &&
-            ask("Download “${hit.name}” ($mb MB) onto the phone?", listOf(DOWNLOAD, CANCEL)) != DOWNLOAD
+            ask("Download “$name” ($mb MB) onto the phone?", listOf(DOWNLOAD, CANCEL)) != DOWNLOAD
         ) {
             return ToolResult(JSONObject().put("error", "the person did not download it"))
         }
+        // ⚠⚠ A Stop pressed during the lookup above (seconds on a slow site) found nothing to cancel, and the file then came anyway.
+        if (stopped()) return ToolResult(JSONObject().put("error", STOPPED))
         val before = host.loras().toSet()
-        host.downloadLora(hit.name, version)?.let { return ToolResult(JSONObject().put("error", it)) }
+        host.downloadLora(name, version)?.let { return ToolResult(JSONObject().put("error", it)) }
         val added = host.loras().filterNot { it in before }
         val notes = com.abrah.nightmare.LoraNotes.read(com.abrah.nightmare.BackendProcess.lorasDir(ctx))
         return ToolResult(
@@ -460,11 +543,13 @@ class AgentTools(
         try {
             c.connectTimeout = 15_000
             c.readTimeout = 30_000
-            key?.let { c.setRequestProperty("Authorization", "Bearer $it") }
+            key?.let { c.setRequestProperty("Authorization", LoraSources.bearer(it)) }
             val code = c.responseCode
             if (code == 451) throw ApiError(451, "CivitAI does not serve this region (HTTP 451)")
             if (code >= 400) throw ApiError(502, "CivitAI answered HTTP $code")
             return c.inputStream.bufferedReader().readText()
+        } catch (e: LoraSources.Failure) {
+            throw ApiError(401, e.message.orEmpty())
         } catch (e: java.io.IOException) {
             throw ApiError(502, "could not reach CivitAI: ${e.message}")
         } finally {
@@ -485,6 +570,11 @@ class AgentTools(
         const val REPLACE = "Replace"
         const val DOWNLOAD = "Download"
         const val CANCEL = "Cancel"
+
+        const val RENDERING = "the flow on the canvas is still rendering. Open another one when it has finished"
+
+        /** What the model hears of a call the person's Stop kept from starting. */
+        const val STOPPED = "the person stopped it"
 
         /** ⭐ A LoRA download at least this big asks first; most LoRAs are 10 to 300 MB. */
         const val ASK_ABOVE_MB = 512L

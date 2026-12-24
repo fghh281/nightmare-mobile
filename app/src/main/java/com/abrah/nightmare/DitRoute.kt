@@ -34,6 +34,9 @@ object DitRoute {
     fun choice(id: String): RunOn = choices[id] ?: RunOn.AUTO
 
     fun set(context: Context, id: String, on: RunOn) {
+        // ⚠ The route is in no node's cache key: without this a locked seed served the old route's picture as
+        // "cached" after the relaunch, and an NPU / GPU or 16-bit / INT8 A/B showed no difference.
+        if (choice(id) != on) RenderSettings.changed()
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
         if (on == RunOn.AUTO) p.remove(id) else p.putString(id, on.name)
         p.apply()
@@ -109,10 +112,13 @@ object DitRoute {
     enum class No { NO_OPENCL, GPU_FAILED, UNTESTED, NOT_GGUF, NO_NPU, NPU_HANGS, CHIP_BLOCKED, INT8_CHIP, INT8_WEIGHTS, INT8_ALWAYS }
 
     fun whyNot(spec: ModelSpec, on: RunOn, caps: DeviceProbe.Caps = DeviceProbe.caps()): No? = when (on) {
-        RunOn.AUTO, RunOn.CPU -> null
+        RunOn.AUTO -> null
+        // ⚠ A CPU pick took a [ModelSpec.hexOnly] model's build away, and with it the menu that undoes the pick.
+        RunOn.CPU -> if (spec.hexOnly) No.UNTESTED else null
         RunOn.GPU -> when {
             !DitGpu.hasOpenCl -> No.NO_OPENCL
             DitGpu.failed -> No.GPU_FAILED
+            spec.hexOnly -> No.UNTESTED
             !spec.gpu && !spec.gpuNoHmx && !gpuFamily(spec.family) -> No.UNTESTED
             !gpuFile(spec) -> No.NOT_GGUF
             else -> null
@@ -164,7 +170,7 @@ object DitRoute {
     }
 
     /**
-     * ⭐ FLUX.2 Klein 4B, imports too, on the 8s Gen 3 and 8s Gen 4 (the user, 2026-12-22): the NPU's INT8 matrix unit, not the GPU those chips
+     * ⭐ FLUX.2 Klein 4B, imports too, on the 8s Gen 3 and 8s Gen 4 (the user, 2026-12-22; the 7 Gen 4 follows, unmeasured): the NPU's INT8 matrix unit, not the GPU those chips
      * default to (`docs/ENGINE-PERF.md` §5d). ⚠ Only while INT8 works there ([ModelSpec.i8HmxOn]): without it the NPU is far
      * slower than the GPU. ⚠ Not Klein 9B ([ModelSpec.ownDitParts]): not measured there on INT8, so it keeps the GPU (GitHub #105). The Settings switch set by hand decides, as before; so does a Run on pick.
      */

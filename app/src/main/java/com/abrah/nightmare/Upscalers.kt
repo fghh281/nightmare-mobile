@@ -93,6 +93,9 @@ data class UpscalerSpec(
     /** ⭐ An imported ESRGAN, run by the DiT engine rather than QNN ([UpscalerCatalog.GGML_FILES]). */
     val ggml: Boolean get() = fileName != UpscalerCatalog.FILE_NAME
 
+    /** ⭐ A chip with no Snapdragon NPU runs only the engine's upscalers; a `.bin` is a QNN file. */
+    fun runsOn(caps: DeviceProbe.Caps): Boolean = caps.qualcomm || ggml
+
     fun dir(context: Context): File {
         val own = ownDir(context)
         if (ownInstalled(context)) return own
@@ -292,6 +295,41 @@ object UpscalerCatalog {
         name.isNotBlank() && name.none { it == '/' || it == '\\' || it == ':' } && !name.startsWith(".")
 
     /**
+     * ⚠ What an import refuses before a byte is copied: the file type, then a name it cannot take. Throws as `require`
+     * does. On its own so that the picker's import ([importWithEngine]) refuses before it downloads anything.
+     */
+    fun checkImport(context: Context, name: String, ext: String) {
+        val fileName = "upscaler.$ext"
+        require(fileName == FILE_NAME || fileName in GGML_FILES) { "an upscaler is a .bin, .pth or .safetensors file" }
+        require(isValidName(name)) { "\"$name\" is not a usable name" }
+        // ⚠ CK-B5: without case. Shared storage matches folder names that way, so `Upscaler_Anime` WAS the built-in's
+        // folder: the import replaced its file.
+        require(ALL.none { it.id.equals(name, ignoreCase = true) }) { "\"$name\" is a built-in upscaler's name; pick another" }
+        require(ModelCatalog.builtIn.none { it.id.equals(name, ignoreCase = true) }) {
+            "\"$name\" is a checkpoint's name; pick another"
+        }
+        // ⚠⚠ Audit A07-2: the folder may already be there, an upscaler imported earlier under this name or another
+        // model's folder. ⇒ Only an upscaler's folder is written into.
+        val dir = File(BackendProcess.modelsDir(context), name)
+        require(!dir.exists() || (listOf(FILE_NAME) + GGML_FILES).any { File(dir, it).isFile }) {
+            "\"$name\" is the folder of another model; pick another name"
+        }
+    }
+
+    /**
+     * ⭐ The picker's import, whole: what the import refuses is refused first ([checkImport]), then the DiT engine an
+     * ESRGAN runs on is fetched when the phone has none (23 MB, backend 054), then the copy ([importCustom]).
+     * ⚠ The engine before the copy ([install]'s order): fetched after it, a failed engine download said "could not
+     * import" of an upscaler that was imported, listed only at the next refresh. ⚠ ...and after the checks: a name the
+     * import refuses is answered at once, not after 23 MB. ⚠ Blocking, network.
+     */
+    fun importWithEngine(context: Context, name: String, ext: String, open: () -> InputStream): UpscalerSpec {
+        checkImport(context, name, ext)
+        if ("upscaler.$ext" != FILE_NAME && !DitEngine.isInstalled(context)) DitEngine.install(context, onProgress = {})
+        return importCustom(context, name, ext, open)
+    }
+
+    /**
      * Copies [open]'s bytes to `modelsDir/[name]/upscaler.bin` and rescans.
      *
      * ⚠ Blocking — call it off the main thread, same as [install].
@@ -304,22 +342,12 @@ object UpscalerCatalog {
         open: () -> InputStream,
     ): UpscalerSpec {
         val fileName = "upscaler.$ext"
-        require(fileName == FILE_NAME || fileName in GGML_FILES) { "an upscaler is a .bin, .pth or .safetensors file" }
-        require(isValidName(name)) { "\"$name\" is not a usable name" }
-        // ⚠ CK-B5: without case. Shared storage matches folder names that way, so `Upscaler_Anime` WAS the built-in's
-        // folder: the import replaced its file.
-        require(ALL.none { it.id.equals(name, ignoreCase = true) }) { "\"$name\" is a built-in upscaler's name; pick another" }
-        require(ModelCatalog.builtIn.none { it.id.equals(name, ignoreCase = true) }) {
-            "\"$name\" is a checkpoint's name; pick another"
-        }
+        checkImport(context, name, ext)
         val dir = File(BackendProcess.modelsDir(context), name)
-        // ⚠⚠ Audit A07-2: the folder may already be there, an upscaler imported earlier under this name or another
-        // model's folder. A failed import deleted it whole. ⇒ Only an upscaler's folder is written into, and a
-        // failure takes away what THIS call made: the part file, and the folder only when it was new.
+        // ⚠⚠ Audit A07-2: the folder may already be there, an upscaler imported earlier under this name ([checkImport]
+        // let no other model's folder through). A failed import deleted it whole. ⇒ A failure takes away what THIS
+        // call made: the part file, and the folder only when it was new.
         val fresh = !dir.exists()
-        require(fresh || (listOf(FILE_NAME) + GGML_FILES).any { File(dir, it).isFile }) {
-            "\"$name\" is the folder of another model; pick another name"
-        }
         dir.mkdirs()
         val dest = File(dir, fileName)
         val tmp = File(dir, "$fileName.part")
@@ -372,7 +400,8 @@ object UpscalerCatalog {
     /** ⚠ Call whenever an upscaler is downloaded, imported or deleted. */
     fun refresh(context: Context) {
         scanCustom(context)
-        installedIds = installed(context).map { it.id }
+        // ⚠ Only what this phone runs: Hires fix and Enlarge ask nothing more than "is there one".
+        installedIds = installed(context).filter { it.runsOn(DeviceProbe.caps()) }.map { it.id }
     }
 
     /**
@@ -426,11 +455,38 @@ object UpscalerCatalog {
                 throw IOException("${spec.label}: sha256 is $got, expected $want from $url. The download is corrupt")
             }
         }
+        // ⭐ An ESRGAN runs on the DiT engine (backend 054): a phone with no DiT model has none yet (the import's rule).
+        // ⚠⚠ BEFORE the file takes its final name: fetched after it, an engine download that failed or was cancelled
+        // left a card that read Installed with no Download to press again, and an upscale that could never run. The
+        // checked `.part` stays, so the next Download fetches the engine alone.
+        if (spec.ggml && !DitEngine.isInstalled(context)) DitEngine.install(context, onProgress, isCancelled)
         if (dest.exists()) dest.delete()
         if (!part.renameTo(dest)) throw IOException("could not finish writing ${dest.name}")
         Log.i(TAG, "installed ${spec.id} tier ${build.tier} (${dest.length()} bytes)")
-        // ⭐ An ESRGAN runs on the DiT engine (backend 054): a phone with no DiT model has none yet (the import's rule).
-        if (spec.ggml && !DitEngine.isInstalled(context)) DitEngine.install(context, onProgress, isCancelled)
+    }
+
+    /**
+     * ⭐ Whether an installed upscaler here runs on the DiT engine: the app then keeps that engine current after an update
+     * as it does for a DiT model. A phone with Remacri 4x and no DiT model was passed over, and its engine never came back.
+     */
+    fun wantsEngine(context: Context): Boolean = installed(context).any { it.ggml }
+
+    /**
+     * ⭐ The DiT engine for [spec]'s upscale, fetched (23 MB) when there is none at all: an upscaler installed before the
+     * engine came first ([install]), or one found in the folder. The backend's own answer was "cannot load the DiT engine:
+     * dlopen failed", with nothing in the app offering the engine to a phone that has no DiT model.
+     * ⚠ Only a MISSING engine: one from before an update still upscales when its ABI is the backend's, so it is left to the
+     * start-up update and never costs a run a wait for the network. ⚠ Blocking, network.
+     */
+    fun ensureEngine(context: Context, spec: UpscalerSpec?, isCancelled: () -> Boolean = { false }) {
+        if (spec?.ggml != true || DitEngine.file(context).length() > 0L) return
+        try {
+            DitEngine.install(context, onProgress = {}, isCancelled)
+        } catch (e: ModelInstaller.Cancelled) {
+            throw e
+        } catch (e: IOException) {
+            throw IOException("${spec.label} runs on the ${DitEngine.LABEL}, which could not be downloaded. ${e.message}")
+        }
     }
 
     private fun sha256(f: File): String {
@@ -582,9 +638,16 @@ object UpscalerChoice {
     /** ⭐ What Settings lists under [slot]: every known upscaler that fits it, installed or downloadable, built-in first. */
     fun options(slot: UpscaleSlot): List<UpscalerSpec> = UpscalerCatalog.allSpecs().filter { slot in it.slots }
 
-    /** ⭐ The model the button wants, installed or not: what its picker row shows and offers to download. */
-    fun wanted(slot: UpscaleSlot): UpscalerSpec =
-        UpscalerCatalog.byId(chosen(slot))?.takeIf { slot in it.slots } ?: builtIn(slot)
+    /**
+     * ⭐ The model the button wants, installed or not: what its picker row shows and offers to download. ⭐ With no Snapdragon
+     * NPU the built-ins cannot run: the button is then the first of its models that can, Remacri 4x behind Realistic and
+     * UltraSharp 4x behind Anime (the user, 2026-12-24: Upscale a photo on every chip).
+     */
+    fun wanted(slot: UpscaleSlot, caps: DeviceProbe.Caps = DeviceProbe.caps()): UpscalerSpec =
+        UpscalerCatalog.byId(chosen(slot))?.takeIf { slot in it.slots && it.runsOn(caps) }
+            ?: builtIn(slot).takeIf { it.runsOn(caps) }
+            ?: UpscalerCatalog.ALL.firstOrNull { slot in it.slots && it.runsOn(caps) }
+            ?: builtIn(slot)
 
     fun builtIn(slot: UpscaleSlot): UpscalerSpec = UpscalerCatalog.ALL.first { it.id == slot.id }
 
@@ -595,7 +658,9 @@ object UpscalerChoice {
      */
     fun resolve(context: Context, id: String): UpscalerSpec? {
         val slot = UpscaleSlot.of(id) ?: return UpscalerCatalog.byId(id)
-        return wanted(slot).takeIf { it.installed(context) } ?: builtIn(slot)
+        val wanted = wanted(slot)
+        // ⚠ The built-in only where it runs: elsewhere the wanted model stays named, so the run says what to download.
+        return wanted.takeIf { it.installed(context) } ?: builtIn(slot).takeIf { it.runsOn(DeviceProbe.caps()) } ?: wanted
     }
 
     /**
@@ -610,8 +675,7 @@ object UpscalerChoice {
 
     /** ⭐ [resolve] with no disk access, for a widgets getter: by [UpscalerCatalog.installedIds]. */
     private fun resolveCached(slot: UpscaleSlot): String =
-        chosen(slot).takeIf { it in UpscalerCatalog.installedIds && UpscalerCatalog.byId(it)?.let { s -> slot in s.slots } == true }
-            ?: slot.id
+        wanted(slot).id.takeIf { it in UpscalerCatalog.installedIds } ?: slot.id
 
     /**
      * ⭐⭐ The upscaler Hires fix and Enlarge run, and a new node's default: the first BUTTON whose model is installed

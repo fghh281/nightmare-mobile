@@ -49,9 +49,27 @@ class LlmClient(
      * ⚠ Not sent elsewhere: OpenAI's newer models refuse `max_tokens` (`max_completion_tokens`).
      */
     private val capReply: Boolean = false,
-    /** ⭐ Why the address cannot be reached yet ([com.abrah.nightmare.LocalNetwork]), said at once: the call itself would time out. */
-    private val refusal: String? = null,
+    /**
+     * ⭐ Why the address cannot be reached yet ([com.abrah.nightmare.LocalNetwork]), said at once: the call itself would time out.
+     * ⚠ Asked again at every request (review round 2, network-clients-2): the chat keeps its client, and a value read once
+     * kept refusing after the person allowed Nearby devices in Settings.
+     */
+    private val refusal: () -> String? = { null },
+    /** ⭐ The chat was stopped: a request about to go does not, and one [abort] cut ends quietly. */
+    private val stopped: () -> Boolean = { false },
 ) : ChatModel {
+
+    /** The request under way, for [abort]. */
+    @Volatile private var open: HttpURLConnection? = null
+
+    /**
+     * ⭐⭐ Ends the request under way: its blocked read returns at once. ⚠ The chat's Stop only set a flag read between steps,
+     * so with a slow model it did nothing for up to the 180 s read timeout, the chat busy and Clear dimmed.
+     * ⚠ Off the main thread: closing a TLS socket writes to it.
+     */
+    fun abort() {
+        open?.let { runCatching { it.disconnect() } }
+    }
 
     override fun complete(messages: JSONArray, tools: JSONArray): JSONObject {
         if (!capReply) return send(messages, tools, null)
@@ -72,7 +90,7 @@ class LlmClient(
             .put("messages", messages)
         maxTokens?.let { body.put("max_tokens", it) }
         if (tools.length() > 0) body.put("tools", tools).put("tool_choice", "auto")
-        val reply = JSONObject(request("POST", "/chat/completions", body.toString()))
+        val reply = answer(request("POST", "/chat/completions", body.toString()))
         val choice = reply.optJSONArray("choices")?.optJSONObject(0)
             ?: throw LlmError("the provider sent no answer: ${reply.toString().take(300)}")
         return choice.optJSONObject("message") ?: throw LlmError("the provider's answer has no message")
@@ -84,7 +102,7 @@ class LlmClient(
      * name typed by hand is still used as it is.
      */
     fun models(chatOnly: Boolean = false): List<String> {
-        val reply = JSONObject(request("GET", "/models", null))
+        val reply = answer(request("GET", "/models", null))
         val data = reply.optJSONArray("data") ?: return emptyList()
         val all = (0 until data.length()).mapNotNull { data.optJSONObject(it) }
         val budget = if (chatOnly) runCatching { perRequestBudget(all) }.getOrNull() else null
@@ -103,34 +121,43 @@ class LlmClient(
      * probe that says nothing usable.
      */
     private fun perRequestBudget(all: List<JSONObject>): Double? {
-        val probe = all.firstOrNull { m ->
-            val cp = m.optJSONObject("pricing")?.optString("completion")?.toDoubleOrNull() ?: 0.0
-            cp > 0 && !m.optString("id").endsWith(":batch") &&
-                (m.optJSONObject("top_provider")?.optInt("max_completion_tokens", 0) ?: 0) >= 32_000
-        } ?: return null
+        val probe = probeModel(all) ?: return null
         val cp = probe.getJSONObject("pricing").getString("completion").toDouble()
         val maxOut = probe.getJSONObject("top_provider").getInt("max_completion_tokens")
         val body = JSONObject().put("model", probe.getString("id")).put("max_tokens", maxOut)
             .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "Reply with OK.")))
         return try {
-            request("POST", "/chat/completions", body.toString())
+            request("POST", "/chat/completions", body.toString(), PROBE_READ_MS)
             null
         } catch (e: LlmError) {
             affordable(e.message.orEmpty())?.let { it * cp }
         }
     }
 
-    private fun request(method: String, path: String, body: String?): String {
-        refusal?.let { throw LlmError(it) }
+    /**
+     * ⚠ Review round 2, network-clients-3: a body that is not JSON (an HTML page served for any path, a redirect's empty
+     * body) is said as the address's fault, not as org.json's "End of input at character 0".
+     */
+    private fun answer(text: String): JSONObject = try {
+        JSONObject(text)
+    } catch (e: org.json.JSONException) {
+        throw LlmError("the address did not answer as an OpenAI-compatible API: ${text.take(120)}")
+    }
+
+    private fun request(method: String, path: String, body: String?, readMs: Int = 180_000): String {
+        refusal()?.let { throw LlmError(it) }
+        if (!keyReads(key)) throw LlmError(BAD_KEY)
         val c = try {
             (URL(baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection)
         } catch (e: Exception) {
             throw LlmError("bad provider address: $baseUrl")
         }
+        open = c
         try {
+            if (stopped()) throw LlmError(STOPPED)
             c.requestMethod = method
             c.connectTimeout = 20_000
-            c.readTimeout = 180_000
+            c.readTimeout = readMs
             if (key.isNotBlank()) c.setRequestProperty("Authorization", "Bearer $key")
             c.setRequestProperty("Accept", "application/json")
             // ⭐ OpenRouter's attribution headers; every other provider ignores them.
@@ -142,17 +169,37 @@ class LlmClient(
                 c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             }
             val code = c.responseCode
+            // ⚠ HttpURLConnection does not follow http <-> https: the 3xx's empty or HTML body came back as the answer.
+            if (code in 300..399) throw LlmError(c.getHeaderField("Location")?.let { "the address redirects to $it: use that address" } ?: "HTTP $code from the address")
             val text = (if (code < 400) c.inputStream else c.errorStream)?.bufferedReader()?.readText().orEmpty()
             if (code >= 400) throw LlmError("${providerSays(text) ?: "HTTP $code"} (HTTP $code)")
             return text
-        } catch (e: IOException) {
-            throw LlmError("could not reach $baseUrl: ${e.message}")
+        } catch (e: LlmError) {
+            throw e
+        } catch (e: Exception) {
+            // ⚠ Any kind: a connection cut under its reader does not always fail with an IOException.
+            if (stopped()) throw LlmError(STOPPED)
+            if (e is IOException) throw LlmError("could not reach $baseUrl: ${e.message}")
+            throw e
         } finally {
+            open = null
             c.disconnect()
         }
     }
 
     companion object {
+        /**
+         * ⭐ Pure: whether [key] can go in a request header at all. ⚠⚠ Android's connection refuses any other character with an
+         * error that QUOTES the whole header, so a key copied in its shortened form ("sk-or-v1-abc…xyz") or with a line break
+         * was printed in the chat, and a CivitAI one went to the provider in a tool's answer.
+         */
+        internal fun keyReads(key: String): Boolean = key.all { it in ' '..'~' }
+
+        /** What a request cut by [abort] throws; [Agent] shows nothing for it. */
+        const val STOPPED = "stopped"
+
+        const val BAD_KEY = "the API key has a character no key has (a line break or …). Copy the whole key again from the provider's page"
+
         /** ⭐ The cap [capReply] sends; tool calls are short, but a reasoning model thinks inside it. */
         const val REPLY_TOKENS = 8_192
 
@@ -169,6 +216,31 @@ class LlmClient(
         const val TURN_PROMPT_TOKENS = 8_000
 
         private val AFFORD = Regex("can only afford (\\d+)")
+
+        /**
+         * ⚠ The least a probe's whole output limit may cost: far above the measured per-request leeway ($0.0206), so a key
+         * with no credits is still refused and the refusal still gives N.
+         */
+        const val PROBE_MIN_DOLLARS = 0.50
+
+        /** ⚠ The probe waits this long, not the chat's 180 s: the suggestions wait on it. */
+        const val PROBE_READ_MS = 30_000
+
+        /**
+         * ⭐ Pure, review round 2, network-clients-6: the model the budget probe asks. A key with credits is not refused, so
+         * the probe runs and is billed: the cheapest per token of the paid models whose whole output limit (32k or more)
+         * costs at least [PROBE_MIN_DOLLARS], one that does not reason first. It took the first in OpenRouter's list, the
+         * newest model, often a frontier reasoning one. Null: none fits, no price check.
+         */
+        fun probeModel(all: List<JSONObject>): JSONObject? {
+            fun cp(m: JSONObject) = m.optJSONObject("pricing")?.optString("completion")?.toDoubleOrNull() ?: 0.0
+            fun maxOut(m: JSONObject) = m.optJSONObject("top_provider")?.optInt("max_completion_tokens", 0) ?: 0
+            fun reasons(m: JSONObject) = m.optJSONArray("supported_parameters")
+                ?.let { p -> (0 until p.length()).any { p.optString(it) == "reasoning" } } == true
+            return all.filter { m ->
+                cp(m) > 0 && !m.optString("id").endsWith(":batch") && maxOut(m) >= 32_000 && cp(m) * maxOut(m) >= PROBE_MIN_DOLLARS
+            }.minWithOrNull(compareBy<JSONObject>({ reasons(it) }, { cp(it) }))
+        }
 
         /** ⭐ The N in OpenRouter's "can only afford N" refusal, or null. */
         fun affordable(error: String): Int? = AFFORD.find(error)?.groupValues?.get(1)?.toIntOrNull()

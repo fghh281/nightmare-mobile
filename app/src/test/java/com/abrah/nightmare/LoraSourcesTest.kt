@@ -77,6 +77,22 @@ class LoraSourcesTest {
         assertEquals(listOf("anime"), files.single().trigger)
     }
 
+    /** ⭐ Review round 2, network-clients-8: a pasted link to a gated repo is refused, as search leaves it out. */
+    @Test
+    fun aPastedGatedRepoIsRefusedAndAnOpenOneListsItsFiles() {
+        val repo = "ntc-ai/SDXL-LoRA-slider.anime"
+        for (gated in listOf<Any>("auto", "manual", true)) {
+            val j = JSONObject(res("hf_repo.json")).put("gated", gated)
+            val e = runCatching { LoraSources.parseHfRepo(repo, j, LoraSources.Target.SDXL) }.exceptionOrNull()
+            assertTrue("$gated: $e", e is LoraSources.Failure.Gated)
+        }
+        for (open in listOf<Any>(false, "false")) {
+            val j = JSONObject(res("hf_repo.json")).put("gated", open)
+            assertEquals(1, LoraSources.parseHfRepo(repo, j, LoraSources.Target.SDXL).versions.size)
+        }
+        assertEquals(1, LoraSources.parseHfRepo(repo, JSONObject(res("hf_repo.json")).apply { remove("gated") }, LoraSources.Target.SDXL).versions.size)
+    }
+
     @Test
     fun links() {
         assertEquals(
@@ -186,7 +202,9 @@ class LoraSourcesTest {
         assertEquals(LoraSources.Target.ANIMA, LoraSources.Target.of(Family.ANIMA_DIT))
         assertEquals(LoraSources.Target.KREA, LoraSources.Target.of(Family.KREA2))
         assertTrue(!LoraSources.Target.experimental(Family.ANIMA_DIT))
-        for (f in listOf(Family.FLUX2, Family.ZIMAGE, Family.QWEN21, Family.KREA2)) {
+        assertEquals(LoraSources.Target.MOSS, LoraSources.Target.of(Family.MOSS))
+        assertEquals("CivitAI's own names, 2026-12-24", listOf("MOSS Image", "MOSS Image Turbo"), LoraSources.Target.MOSS.civitai)
+        for (f in listOf(Family.FLUX2, Family.ZIMAGE, Family.QWEN21, Family.KREA2, Family.MOSS)) {
             assertTrue("$f should be experimental", LoraSources.Target.experimental(f))
         }
         assertNull(LoraSources.Target.of(Family.SD15))
@@ -215,6 +233,22 @@ class LoraSourcesTest {
         // ⭐ "Diffusion Model" is a checkpoint file type too (the fp8 build).
         val moody = z.first { it.id == "620406" }.versions.filter { it.id.startsWith("3161628_") }
         assertEquals(listOf("fp8", "int8", "bf16"), moody.map { it.name.substringAfterLast("· ") })
+    }
+
+    /** ⭐ INT4 ConvRot imports as Q4_0 since 1.6.481 ([Int8Gguf]), so the finder lists it, after int8; other 4-bit files stay out. */
+    @Test
+    fun int4ConvRotIsOfferedAfterInt8() {
+        fun file(name: String, fp: String) = JSONObject().put("name", name).put("type", "Model")
+            .put("metadata", JSONObject().put("format", "SafeTensor").put("fp", fp))
+        val int4 = LoraSources.checkpointRank(file("AnimaTurbo_1.2_INT4_CONVROT.safetensors", "int4"))
+        val int8 = LoraSources.checkpointRank(file("AnimaTurbo_1.2_INT8_CONVROT.safetensors", "int8"))!!
+        val bf16 = LoraSources.checkpointRank(file("AnimaTurbo_1.2_BF16.safetensors", "bf16"))!!
+        assertTrue("INT4 ConvRot is not offered", int4 != null)
+        assertTrue("INT4 ConvRot comes after int8 and before 16-bit", int4!! > int8 && int4 < bf16)
+        assertEquals(int4, LoraSources.checkpointRank(file("anima_convrot_w4a4.safetensors", "")))
+        assertNull(LoraSources.checkpointRank(file("AnimaTurbo_1.2_INT4.safetensors", "int4")))
+        assertNull(LoraSources.checkpointRank(file("AnimaTurbo_1.2_NVFP4_CONVROT.safetensors", "nvfp4")))
+        assertNull(LoraSources.checkpointRank(file("Zenith_14.1_NVFP4.safetensors", "nvfp4")))
     }
 
     @Test

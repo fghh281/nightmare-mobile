@@ -50,12 +50,14 @@ and its Acceptable Use Policy (no imitating a real artist's voice without consen
 file's own header says which, and it gets its own card on the **Music** tab and a place in the Music node's
 **Model**. It uses the shipped model's other parts (ACE-Step's text encoder, VAE and planner, or YuE2's VAE), so
 download those first. Any quantisation works on the NPU, K-quants included: a Q4_K_M ACE-Step DiT ran twice as
-fast as the shipped Q8_0 on an 8 Elite.
+fast as the shipped Q8_0 on an 8 Elite. If a different model of that name is already imported, the new one is
+saved as `name_2` (then `name_3`), so the one you had is never replaced; the same file imported again is not
+copied twice.
 
 ## How long it takes
 
-On the Snapdragon 8s Gen 3 and 8s Gen 4 the NPU gets music wrong, so ACE-Step 1.5 runs on the processor there and
-takes several times longer. The other music models do not run on those two chips yet.
+On the Snapdragon 8s Gen 3, 8s Gen 4 and 7 Gen 4 the NPU gets music wrong, so ACE-Step 1.5 runs on the processor there and
+takes several times longer. The other music models do not run on those chips yet.
 
 On a Snapdragon 8 Elite (S25 Ultra), ACE-Step 1.5: a sung 30 s song in about a minute, 3 minutes in about
 6 minutes. If a phone has too little free memory for YuE2 (or, on an 8 Gen 2 or 8 Gen 3, for ACE-Step 1.5 XL), the run says so before it starts and names
