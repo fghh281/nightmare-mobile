@@ -21,13 +21,23 @@ object Recommended {
 
     data class Pick(val role: Role, val spec: ModelSpec)
 
+    /**
+     * ⭐ [pick]'s sentence on this chip. ⚠ Klein's names editing only where the Image edit flow opens: that flow has a higher
+     * floor than the model, and 1.6.469 promised it on five chip classes that showed it dimmed (the audit, A06-2).
+     */
+    @StringRes
+    fun whatOf(pick: Pick, caps: DeviceProbe.Caps = DeviceProbe.caps()): Int =
+        if (pick.role == Role.EDIT && !com.abrah.nightmare.canvas.RECIPES.first { it.id == "flux_edit" }.runsOnDevice(caps)) {
+            R.string.rec_what_quick
+        } else pick.role.what
+
     internal enum class Chip { GEN3_UP, GEN_8S, GEN2, GEN1, OLDER }
 
     /** ⚠ An unknown chip reads as the v68 floor and so as [Chip.OLDER]: one card, until the NPU has been measured. */
     internal fun chipOf(caps: DeviceProbe.Caps): Chip = when {
         caps.arch >= ModelCatalog.DIT_GGML_MIN_ARCH -> Chip.GEN3_UP
         caps.noNpuFp16 -> Chip.GEN_8S
-        // ⭐ The 8 Gen 2 and the 7+ Gen 3. Built-in MOSS has never run on a real one, so it is not offered there.
+        // ⭐ The 8 Gen 2 and the 7+ Gen 3. ⚠ Offered MOSS and Wan 2.2, but Z-Image stays the pick until a real one has run it ([ModelSpec.v73ExperimentalOn]).
         caps.arch >= ModelCatalog.DIT_V73_MIN_ARCH -> Chip.GEN2
         // ⚠ Not the 7+ Gen 2 (v69 too): HexAnima's kernels are not for it ([HexAnima.SOCS]).
         HexAnima.chip(caps) -> Chip.GEN1

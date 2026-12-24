@@ -68,6 +68,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.abrah.nightmare.R
@@ -217,18 +218,37 @@ private suspend fun AwaitPointerEventScope.pressOrDrag(down: PointerInputChange,
     return if (canHold) withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) { settle() } ?: Press.HELD else settle()
 }
 
-/** The rest of a held press: nothing under it hears of it. */
+/**
+ * The rest of a held press: nothing under it hears of it. ⚠ On the way DOWN (Initial): the picture is a child of the slider's box
+ * and hears the release first on the way up, so with the handle over it, letting go was a tap that opened it full screen.
+ */
 private suspend fun AwaitPointerEventScope.swallow() {
-    do { val e = awaitPointerEvent(); e.changes.forEach { it.consume() } } while (e.changes.any { it.pressed })
+    do { val e = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial); e.changes.forEach { it.consume() } } while (e.changes.any { it.pressed })
+}
+
+/**
+ * The part of a [srcW] x [srcH] photo inside the frame [r], and where it lies in [dst]; null when they do not meet.
+ * ⚠ Audit A08-10: a frame that hangs off the photo covers only part of the output. The photo was stretched over all of it.
+ */
+internal fun beforePart(r: CropRect, srcW: Int, srcH: Int, dst: IntSize): Pair<IntRect, IntRect>? {
+    val l = r.x.coerceIn(0f, 1f); val t = r.y.coerceIn(0f, 1f)
+    val e = (r.x + r.w).coerceIn(0f, 1f); val b = (r.y + r.h).coerceIn(0f, 1f)
+    if (e <= l || b <= t) return null
+    fun span(from: Float, to: Float, size: Int): Pair<Int, Int> {
+        val a = (from * size).roundToInt().coerceIn(0, size - 1)
+        return a to (to * size).roundToInt().coerceIn(a + 1, size)
+    }
+    val (sl, se) = span(l, e, srcW); val (st, sb) = span(t, b, srcH)
+    val (dl, de) = span((l - r.x) / r.w, (e - r.x) / r.w, dst.width)
+    val (dt, db) = span((t - r.y) / r.h, (b - r.y) / r.h, dst.height)
+    return IntRect(sl, st, se, sb) to IntRect(dl, dt, de, db)
 }
 
 /** The part of [before] the sampler framed ([r]), over [dst] at [at]: the inspector and the fullscreen viewer both. */
 private fun DrawScope.drawBefore(before: ImageBitmap, r: CropRect, at: IntOffset, dst: IntSize) {
-    val sx = (r.x.coerceIn(0f, 1f) * before.width).roundToInt()
-    val sy = (r.y.coerceIn(0f, 1f) * before.height).roundToInt()
-    val sw = (r.w.coerceIn(0f, 1f - r.x.coerceIn(0f, 1f)) * before.width).roundToInt().coerceAtLeast(1)
-    val sh = (r.h.coerceIn(0f, 1f - r.y.coerceIn(0f, 1f)) * before.height).roundToInt().coerceAtLeast(1)
-    drawImage(before, srcOffset = IntOffset(sx, sy), srcSize = IntSize(sw, sh), dstOffset = at, dstSize = dst)
+    if (dst.width < 1 || dst.height < 1) return
+    val (from, to) = beforePart(r, before.width, before.height, dst) ?: return
+    drawImage(before, srcOffset = from.topLeft, srcSize = from.size, dstOffset = at + to.topLeft, dstSize = to.size)
 }
 
 /** The round handle on the line. [shownBefore]: how much of the picture shows the input, 0 to 1, read aloud. */
@@ -312,7 +332,8 @@ internal fun compareWithFor(
 /**
  * ⭐⭐ What an output's slider shows, on the page and full screen (the user, 2026-12-22: "i want all images to be able to
  * use it"): every look against the one before it, or the untouched original ([CompareChoice]). The original itself has only the
- * flow's input picture, if any.
+ * flow's input picture, if any. ⭐ On a flow that starts from a picture, "Original" IS that picture, for every look: a Run with
+ * Upscale or a colour step on lands on a look, and from 1.6.467 to 1.6.476 the photo could not be compared with it at all.
  */
 internal fun compareFor(
     state: CanvasState,
@@ -323,6 +344,7 @@ internal fun compareFor(
 ): CompareWith? {
     val l = looks?.of(nodeId)
     if (l == null || l.at == 0) return compareWithFor(state, types, nodeId, imageFor)
+    if (com.abrah.nightmare.Prefs.compareOriginal) compareWithFor(state, types, nodeId, imageFor)?.let { return CompareWith(it.before, it.rect, choice = true) }
     // ⚠ The look before may have left memory: the original is always there.
     val before = l.previous?.takeIf { !com.abrah.nightmare.Prefs.compareOriginal }?.let { imageFor(it.imageId) } ?: imageFor(l.original.imageId)
     return before?.let { CompareWith(it, CropRect(0f, 0f, 1f, 1f), choice = true) }

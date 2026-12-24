@@ -126,13 +126,15 @@ class ComparePictureTest {
         }
     }
 
+    private var opened = 0
+
     private fun choices(choice: Boolean) = rule.setContent {
         NightmareTheme(darkTheme = true) {
             Surface {
                 ComparePicture(
                     after = solid(android.graphics.Color.rgb(40, 160, 90)),
                     with = CompareWith(solid(android.graphics.Color.rgb(40, 90, 200)), CropRect(0f, 0f, 1f, 1f), choice),
-                    contentDescription = "output", box = Modifier.padding(12.dp).heightIn(max = 360.dp), onClick = {},
+                    contentDescription = "output", box = Modifier.padding(12.dp).heightIn(max = 360.dp), onClick = { opened++ },
                 )
             }
         }
@@ -157,6 +159,23 @@ class ComparePictureTest {
         rule.waitForIdle()
         org.junit.Assert.assertTrue(com.abrah.nightmare.Prefs.compareOriginal)
         rule.onNodeWithText(previous).assertDoesNotExist()
+    }
+
+    /** ⭐⭐ The handle over the picture: letting go of a hold is no tap on it (the S25, 2026-12-23: it opened full screen behind the choice). */
+    @Test
+    fun lettingGoOfAHoldOverThePictureDoesNotOpenIt() {
+        choices(true)
+        drag(-500f)
+        // ⚠ Quite still: one move, and the press is taken before the release.
+        handle().performTouchInput { down(center); advanceEventTime(700); up() }
+        rule.waitForIdle()
+        org.junit.Assert.assertTrue("it asks", asked())
+        org.junit.Assert.assertEquals("full screen", 0, opened)
+        rule.onNodeWithText(text(com.abrah.nightmare.R.string.compare_with_original)).performClick()
+        rule.waitForIdle()
+        handle().performTouchInput { down(center); advanceEventTime(60); up() }
+        rule.waitForIdle()
+        org.junit.Assert.assertEquals("a tap still opens it", 1, opened)
     }
 
     /** An image to image original against its input: nothing to choose. */
@@ -194,5 +213,17 @@ class ComparePictureTest {
         press(List(6) { androidx.compose.ui.geometry.Offset(-20 * dp, 0f) }, ms = 200)
         org.junit.Assert.assertFalse("asked", asked())
         org.junit.Assert.assertNotEquals(was, state())
+    }
+
+    /** ⭐ Audit A08-10: a frame that hangs off the photo shows the photo at its own scale, in its own part of the output. */
+    @Test
+    fun aFrameOffThePhotoIsNotStretched() {
+        val dst = androidx.compose.ui.unit.IntSize(400, 400)
+        fun rect(l: Int, t: Int, r: Int, b: Int) = androidx.compose.ui.unit.IntRect(l, t, r, b)
+        org.junit.Assert.assertEquals(
+            rect(0, 0, 100, 100) to rect(100, 100, 300, 300), beforePart(CropRect(-0.5f, -0.5f, 2f, 2f), 100, 100, dst))
+        org.junit.Assert.assertEquals(
+            "inside the photo, as before", rect(25, 25, 75, 75) to rect(0, 0, 400, 400), beforePart(CropRect(0.25f, 0.25f, 0.5f, 0.5f), 100, 100, dst))
+        org.junit.Assert.assertNull(beforePart(CropRect(1.2f, 0f, 0.5f, 1f), 100, 100, dst))
     }
 }

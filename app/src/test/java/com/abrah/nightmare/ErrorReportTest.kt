@@ -41,6 +41,14 @@ class ErrorReportTest {
         assertEquals(count, ErrorReport.redact(count, emptyList()))
     }
 
+    /** ⭐ An earlier clip's prompt, edited on the canvas since, is left out of a report too; its size and seed stay. */
+    @Test
+    fun aClipsPromptIsLeftOutWhenTheCanvasNoLongerHasIt() {
+        val out = ErrorReport.redact("Video Rcvd: P:a red fox runs Size:832x480x49 Seed:7 I2V:1 Control:0 Ref:0", listOf("something else"))
+        assertEquals("Video Rcvd: P:[prompt removed] Size:832x480x49 Seed:7 I2V:1 Control:0 Ref:0", out)
+        assertEquals("Video Rcvd: P:[prompt removed]", ErrorReport.redact("Video Rcvd: P:a red fox", emptyList()))
+    }
+
     @Before
     fun clean() = BackendProcess.output.clear()
 
@@ -83,6 +91,79 @@ class ErrorReportTest {
             .map { ErrorReport.redact(it, listOf(twoLines)) }
         out.forEach { assertFalse(it, it.contains("private") || it.contains("long prompt")) }
         assertTrue(out[1], out[1].contains("S:8"))
+    }
+
+    private val engine = "   900.0ms [ ERROR ] [dit] ggml.c:123  - GGML_ASSERT failed"
+
+    /** ⚠ An OLDER prompt with line breaks is on no canvas: its later lines stayed in the report, a picture's and a clip's. */
+    @Test
+    fun anOlderPromptsLaterLinesAreRemovedToo() {
+        val picture = ErrorReport.redactLog(
+            listOf("exec: core", "Req Rcvd: P:a private first line", "", "a private S:5 second", engine, "third NP:private", "too S:8 CFG:1 Seed:7 Size:768x1344", "after", "[exited 134]"),
+            listOf("what the canvas says now"),
+        )
+        assertEquals(
+            listOf("exec: core", "Req Rcvd: P:[prompt removed] NP:[prompt removed] S:8 CFG:1 Seed:7 Size:768x1344", engine, "after", "[exited 134]"),
+            picture,
+        )
+        val clip = ErrorReport.redactLog(listOf("Video Rcvd: P:private one", "private two Size:832x480x49 Seed:7 I2V:1", "after"), emptyList())
+        assertEquals(listOf("Video Rcvd: P:[prompt removed] Size:832x480x49 Seed:7 I2V:1", "after"), clip)
+        val text = ErrorReport.render(facts(listOf("Req Rcvd: P:private one", "private two NP: S:8 CFG:1")), emptyList())
+        assertFalse(text, "private" in text)
+        assertTrue(text, "S:8 CFG:1" in text)
+    }
+
+    /** ⭐ The tokenizer writes the whole prompt again: an older one with line breaks stayed in the report through it. */
+    @Test
+    fun anOlderPromptIsRemovedFromTheTokenizersEchoToo() {
+        val head = "12.0ms [ DEBUG ] [dit] bpe_tokenizer.cpp:208 - split prompt"
+        val split = ErrorReport.redactLog(
+            listOf("Req Rcvd: P:x NP: S:8 CFG:1", "$head \"private one", "private [two]", "private three\" to 89 tokens [\"private\", \"four\"]", "after"), emptyList(),
+        )
+        assertEquals(listOf("$head [prompt removed] [***]", "[prompt removed] to 89 tokens [***]", "after"), split.drop(1))
+        val info = "6103.4ms [ INFO ] [dit] conditioner.hpp:1742 - parse"
+        val parse = ErrorReport.redactLog(
+            listOf("Req Rcvd: P:x NP: S:8 CFG:1", "$info 'private one", "private two' to [['private one", "private [two]", "private three', 1], ]", engine, "after"), emptyList(),
+        )
+        assertEquals(listOf("$info [prompt removed] [***]", "[prompt removed] to [***]", engine, "after"), parse.drop(1))
+        // One that never reached its end (a crash in the tokenizer) does not swallow the exit.
+        assertEquals(
+            listOf("$head [prompt removed] [***]", "[exited 134]"),
+            ErrorReport.redactLog(listOf("$head \"private one", "private two", "[exited 134]"), emptyList()),
+        )
+        // On one line, what follows stays.
+        assertEquals("after", ErrorReport.redactLog(listOf("$head \"private\" to 2 tokens [\"private\"]", "after"), emptyList()).last())
+        assertEquals("after", ErrorReport.redactLog(listOf("$info 'private' to [['private', 1], ]", "after"), emptyList()).last())
+        // A log cut inside the echo.
+        assertEquals(
+            listOf("[prompt removed] to 89 tokens [***]", "after"),
+            ErrorReport.redactLog(listOf("private two", "private three\" to 89 tokens [\"private\"]", "after"), emptyList()),
+        )
+        // …and inside its token list, which holds the prompt again: `parse`'s, and the T5 form's.
+        assertEquals(
+            listOf("[prompt removed]", engine, "after"),
+            ErrorReport.redactLog(listOf("private [two]", "private three', 1], ]", engine, "after"), emptyList()),
+        )
+        assertEquals(
+            listOf("[prompt removed]", engine, "after"),
+            ErrorReport.redactLog(listOf("private two", "\"private\", \"three\"]", engine, "after"), emptyList()),
+        )
+    }
+
+    /** ⚠ The log holds 400 lines: it can start in the middle of a prompt. One that ends in a prompt keeps the exit after it. */
+    @Test
+    fun aLogCutInsideAPromptShowsNoneOfIt() {
+        assertEquals(
+            listOf(engine, "[prompt removed] S:8 CFG:1 Seed:7", "after"),
+            ErrorReport.redactLog(listOf("private two", engine, "private three NP: S:8 CFG:1 Seed:7", "after"), emptyList()),
+        )
+        assertEquals(
+            listOf("Req Rcvd: P:[prompt removed] NP:[prompt removed]", "[exited 137]", "exec: core", "ready"),
+            ErrorReport.redactLog(listOf("Req Rcvd: P:private one", "private two", "[exited 137]", "exec: core", "ready"), emptyList()),
+        )
+        // ⚠ The control: a log with no request in it is left alone.
+        val plain = listOf("loading", engine, "ready")
+        assertEquals(plain, ErrorReport.redactLog(plain, emptyList()))
     }
 
     /** ⭐ The user, 2026-12-19: a run that did not fail has a full log, never an "error:" line. */
@@ -138,11 +219,11 @@ class ErrorReportTest {
         assertTrue(text, text.contains("16.00 GB total"))
     }
 
-    /** ⭐ Walkthrough 1.6.424, item 8: GitHub or Play, beside the version. */
+    /** ⭐ Walkthrough 1.6.424, item 8: which build, beside the version. */
     @Test
     fun theHeaderNamesTheBuild() {
         assertTrue(ErrorReport.render(facts(emptyList()).copy(store = ErrorReport.storeName(play = false)), emptyList()).contains("app: 1.6.068 (168) · GitHub build\n"))
-        assertTrue(ErrorReport.render(facts(emptyList()).copy(store = ErrorReport.storeName(play = true)), emptyList()).contains("app: 1.6.068 (168) · Google Play build\n"))
+        assertTrue(ErrorReport.render(facts(emptyList()).copy(store = ErrorReport.storeName(play = true)), emptyList()).contains("app: 1.6.068 (168) · build B\n"))
     }
 
     /** ⭐ Item 7: a picture run says its mode, engine, memory and whether its decode was done again. */

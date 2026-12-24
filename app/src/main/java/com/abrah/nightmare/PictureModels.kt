@@ -25,6 +25,8 @@ object PictureModels {
         com.abrah.nightmare.segment.Segmenter.trim()
         com.abrah.nightmare.segment.Parser.trim()
         com.abrah.nightmare.pose.PoseDetector.trim()
+        // ⭐ Audit A12-8: nobody called this one's trim, not even low memory.
+        com.abrah.nightmare.pose.WholeBodyPose.trim()
         com.abrah.nightmare.detail.PartDetector.trim()
         ContentFilter.trim()
         com.abrah.nightmare.pose.DepthEstimator.trim()
@@ -32,5 +34,7 @@ object PictureModels {
         DescribeMode.models.forEach { it.trim() }
         // ⚠ On the NPU, not the CPU, and the one this list missed from 1.6.205 to 1.6.216 ([LivePortrait]'s idle note).
         com.abrah.nightmare.portrait.LivePortrait.trim()
+        // ⭐ Audit A09-2: the inspector's kept tiles, up to 32 MiB of pictures nothing on screen may need.
+        com.abrah.nightmare.canvas.releaseKeptTiles()
     }
 }

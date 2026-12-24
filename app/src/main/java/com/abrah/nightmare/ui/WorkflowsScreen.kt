@@ -326,11 +326,11 @@ private fun RecipeCard(
                     Modifier.padding(top = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (r.minArch > 68) Badge(archLabel(r.minArch))
+                    if (r.minArch > 68) Badge(flowChipLabel(r, caps))
                     // ⚠ No section badge: the section is the card around this one (its heading).
                 }
                 Text(
-                    r.aboutRes?.let { stringResource(it) } ?: r.about,
+                    r.aboutOn(caps)?.let { stringResource(it) } ?: r.about,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = fade),
                     modifier = Modifier.padding(top = 6.dp),

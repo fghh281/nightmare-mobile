@@ -47,7 +47,7 @@ class RecommendedTest {
         listOf("SM8650", "SM8750", "SM8850", "SM8845", "SM8975") to
             listOf(moss4, edit, anime, fastest, Role.SDXL to "sdxl_dreamshaper", Role.VIDEO to "wan22_ti2v_turbo"),
         listOf("SM8635", "SM8735") to listOf(moss4, edit, anime, fastest),
-        // ⚠ Built-in MOSS stays not offered here: never run on a real one.
+        // ⚠ MOSS is offered here, experimental, and never the pick before a real one has run it.
         listOf("SM8550", "SM7675") to listOf(Role.QUALITY to "z_image_turbo", edit, anime, fastest),
         listOf("SM8450", "SM8475") to listOf(Role.QUALITY to "moss_image", edit, anime, fastest),
         listOf("SM8350") to listOf(fastest),
@@ -74,6 +74,21 @@ class RecommendedTest {
                 assertFalse("${p.spec.id} on $soc", com.abrah.nightmare.ui.routeOf(p.spec, c, RunOn.AUTO) == "CPU")
             }
         }
+    }
+
+    /** ⚠⚠ 1.6.469 said "edits your photos" on the 8 Gen 1, 8 Gen 2, 7+ Gen 3 and both 8s chips, whose Image edit flow is dimmed (A06-2). */
+    @Test
+    fun aCardSaysItEditsOnlyWhereTheEditFlowOpens() {
+        val flow = com.abrah.nightmare.canvas.RECIPES.first { it.id == "flux_edit" }
+        val says = DeviceProbe.SOC_TO_ARCH.mapNotNull { (soc, arch) ->
+            val c = caps(soc, arch, 12)
+            Recommended.picks(c).firstOrNull { it.role == Role.EDIT }?.let { p ->
+                assertEquals(soc, flow.runsOnDevice(c), Recommended.whatOf(p, c) == R.string.rec_what_edit)
+                soc to Recommended.whatOf(p, c)
+            }
+        }.toMap()
+        assertEquals(R.string.rec_what_edit, says["SM8750"])
+        for (soc in listOf("SM8550", "SM7675", "SM8635", "SM8735", "SM8450")) assertEquals(soc, R.string.rec_what_quick, says[soc])
     }
 
     @Test

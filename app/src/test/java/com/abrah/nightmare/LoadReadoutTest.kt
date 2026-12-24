@@ -28,6 +28,9 @@ import org.robolectric.RobolectricTestRunner
  */
 @RunWith(RobolectricTestRunner::class)
 class LoadReadoutTest {
+    /** ⚠ [aRunIsNeverIdle] leaves its run under way, and nobody turns its main thread any more: the lock would stay held for later classes. */
+    @org.junit.After fun giveTheLockBack() = RunLock.release(BackendIdle.CANVAS)
+
 
     private val app = ApplicationProvider.getApplicationContext<android.app.Application>()
 
@@ -155,6 +158,32 @@ class LoadReadoutTest {
         assertTrue(vm.load?.running != true)
     }
 
+    /** ⚠ An INSTALLED Wan on an 8s chip with the 8-bit mode off: Run says why, translated, before any launch. */
+    @Test
+    fun anInstalledWanWithoutTheEightBitModeSaysWhy() {
+        val s8 = DeviceProbe.Caps(73, 4, true, "SM8635", ramBytes = 11L shl 30)
+        val dir = ModelCatalog.WAN22.ownDir(app).apply { mkdirs() }
+        try {
+            DeviceProbe.measuredForTest(s8)
+            for (f in ModelCatalog.WAN22.files) java.nio.file.Files.newByteChannel(
+                java.io.File(dir, f.name).toPath(), java.nio.file.StandardOpenOption.CREATE_NEW,
+                java.nio.file.StandardOpenOption.WRITE, java.nio.file.StandardOpenOption.SPARSE,
+            ).use { it.position(f.bytes - 1).write(java.nio.ByteBuffer.wrap(byteArrayOf(0))) }
+            assertTrue(ModelCatalog.WAN22.installed(app))
+            DeviceProbe.hmxI8BadForTest(true)
+            assertTrue(ModelCatalog.WAN22.installed(app))
+            val vm = HarnessViewModel(app)
+            vm.openWorkflow(com.abrah.nightmare.canvas.RECIPES.first { it.id == com.abrah.nightmare.canvas.T2V }.build())
+            vm.runCanvas()
+            assertEquals(app.getString(R.string.wan_int8_blocked, "8s Gen 3"), vm.runError)
+            assertEquals(null, vm.missingModel)
+        } finally {
+            DeviceProbe.hmxI8BadForTest(false)
+            DeviceProbe.measuredForTest(null)
+            dir.deleteRecursively()
+        }
+    }
+
     /**
      * ⚠ Every checkpoint a graph names, as empty files of the right names —
      * enough for `ModelSpec.missing()`, which checks EXISTENCE for a QNN family.
@@ -181,7 +210,9 @@ class LoadReadoutTest {
      * ⇒ This asserts the TAP, which is using it.
      */
     @Test
-    fun aTappedMaskAsksForTheSegmenter() {
+    fun aTappedMaskAsksForTheSegmenter() = aTappedMaskAsksForTheSegmenter {}
+
+    private fun aTappedMaskAsksForTheSegmenter(then: (HarnessViewModel) -> Unit) {
         val vm = HarnessViewModel(app)
         val inpaint = com.abrah.nightmare.SdSampler.ALL.first { it.inpaint }
         // ⚠⚠ The CHECKPOINT check runs before the segmenter one, so without a
@@ -212,6 +243,24 @@ class LoadReadoutTest {
         vm.runCanvas()
         val m = vm.missingModel
         assertTrue("got $m", m is HarnessViewModel.MissingModel.Segment)
+        then(vm)
+    }
+
+    /** ⭐ The agent runs again with the first popup still open: the same object, so it read as a run that worked. */
+    @Test
+    fun aSecondAgentRunIntoTheSamePopupIsAnErrorToo() {
+        aTappedMaskAsksForTheSegmenter { vm ->
+            val host = com.abrah.nightmare.agent.VmCanvasHost(vm)
+            assertTrue("the first popup is still open", vm.missingModel is HarnessViewModel.MissingModel.Segment)
+            var said: String? = null
+            val t = Thread { said = host.run() }.apply { start() }
+            val until = System.currentTimeMillis() + 60_000
+            while (t.isAlive && System.currentTimeMillis() < until) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                Thread.sleep(10)
+            }
+            assertTrue(said.orEmpty(), "not installed" in said.orEmpty())
+        }
     }
 
     /** ⚠ …and an inpaint node with the checkbox ON but no taps does NOT. */

@@ -55,9 +55,9 @@ android {
         // a minor bump per push, which is what the rule exists to stop. The
         // minor moves only when a release is called a release. âš  versionCode
         // stays a plain incrementing integer; Android requires that.
-        versionCode = 777
-        versionName = "1.6.470"
-        // ⭐ Which build the logs name ([com.abrah.nightmare.ErrorReport.storeName]). ⚠ The Play flavour sets its own over this one.
+        versionCode = 791
+        versionName = "1.6.484"
+        // ⭐ Which build the logs name ([com.abrah.nightmare.ErrorReport.storeName]). ⚠ The other build flavour sets its own over this one.
         buildConfigField("boolean", "PLAY", "false")
         ndk { abiFilters += "arm64-v8a" }
 
@@ -72,7 +72,11 @@ android {
         // STL is linked into libnmqnn.so and no `libc++_shared.so` has to be
         // packaged -- libnmjs.so is C and links none of it either way.
         externalNativeBuild {
-            cmake { arguments += "-DANDROID_STL=c++_static" }
+            cmake {
+                arguments += "-DANDROID_STL=c++_static"
+                // 16 KB page size support.
+                arguments += "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
+            }
         }
     }
 

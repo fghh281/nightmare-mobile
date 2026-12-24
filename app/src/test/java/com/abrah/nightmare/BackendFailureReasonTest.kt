@@ -1,6 +1,7 @@
 package com.abrah.nightmare
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -66,6 +67,44 @@ class BackendFailureReasonTest {
                 "'model.diffusion_model.double_blocks.0.img_attn.proj.comfy_quant'",
             BackendProcess.failureReason(),
         )
+    }
+
+    /**
+     * ⭐ Audit A01-8: a render that dies with nothing to say is not explained with an error an EARLIER render of
+     * the same launch logged. Only the lines after the last request are this render's.
+     */
+    @Test
+    fun anErrorBeforeTheLastRequestIsNotThisRendersReason() {
+        feed(listOf(
+            "exec: /data/app/lib/libstable_diffusion_core.so --type flux2",
+            "Req Rcvd: P:a cat NP:",
+            "   522.3ms [ ERROR ] [dit] lora.cpp:88  - LoRA tensor shape mismatch",
+            "Req Rcvd: P:a dog NP:",
+            "sampling step 3/8",
+        ))
+        assertNull(BackendProcess.failureReason())
+        // An error of THIS render is still its reason, and a launch that took no render keeps the oldest error.
+        feed(listOf(
+            "exec: /data/app/lib/libstable_diffusion_core.so --type flux2",
+            "Req Rcvd: P:a cat NP:",
+            "   522.3ms [ ERROR ] [dit] lora.cpp:88  - LoRA tensor shape mismatch",
+            "Req Rcvd: P:a dog NP:",
+            "   901.0ms [ ERROR ] [dit] ggml.c:12  - failed to map the weights",
+        ))
+        assertEquals("failed to map the weights", BackendProcess.failureReason())
+    }
+
+    /** ⭐ The same for clips, whose request line reads "Video Rcvd". */
+    @Test
+    fun anErrorBeforeTheLastClipIsNotThisClipsReason() {
+        feed(listOf(
+            "exec: /data/app/lib/libstable_diffusion_core.so --type wan",
+            "Video Rcvd: P:a cat Size:832x480x49 Seed:1 I2V:1 Control:0 Ref:0",
+            "   522.3ms [ ERROR ] [dit] lora.cpp:88  - LoRA tensor shape mismatch",
+            "Video Rcvd: P:a dog Size:832x480x49 Seed:2 I2V:1 Control:0 Ref:0",
+            "sampling step 2/4",
+        ))
+        assertNull(BackendProcess.failureReason())
     }
 
     /** ⚠ The timing, level and source file are noise on a chip. */
@@ -250,5 +289,33 @@ class BackendFailureReasonTest {
             "QnnDsp <E> loadRemoteSymbols failed with err 4000",
         ))
         assertEquals(BackendProcess.NPU_SESSION_REFUSED, BackendProcess.failureReason())
+    }
+
+    /** ⭐ The app stops an engine under a render, and that engine's own exit is not in yet: never explained with an older one. */
+    @Test
+    fun aStoppedEngineIsNotExplainedWithAnOlderExit() {
+        val p = ProcessHandleStub()
+        fun exit(code: Int, byApp: Boolean, of: Process?) =
+            BackendProcess.Exit(code, 0L, byApp, if (of == null) 1 else System.identityHashCode(of))
+        try {
+            BackendProcess.exitForTest(p, exit(137, false, null))
+            val late = Thread { Thread.sleep(200); BackendProcess.exitForTest(p, exit(143, true, p)) }.apply { start() }
+            val msg = explainOpFailure(-1, "EOFException: no message")
+            late.join()
+            assertFalse(msg, "SIGKILL" in msg)
+            assertTrue(msg, msg.startsWith("the backend stopped"))
+            // ⚠ The control: this engine's OWN exit is still named.
+            BackendProcess.exitForTest(p, exit(137, false, p))
+            assertTrue("SIGKILL" in explainOpFailure(-1, "EOFException: no message"))
+        } finally { BackendProcess.exitForTest(null, null) }
+    }
+
+    private class ProcessHandleStub : Process() {
+        override fun getOutputStream() = java.io.ByteArrayOutputStream()
+        override fun getInputStream() = java.io.ByteArrayInputStream(ByteArray(0))
+        override fun getErrorStream() = java.io.ByteArrayInputStream(ByteArray(0))
+        override fun waitFor() = 0
+        override fun exitValue() = 0
+        override fun destroy() {}
     }
 }
