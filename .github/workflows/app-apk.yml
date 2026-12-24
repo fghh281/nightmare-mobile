@@ -142,13 +142,15 @@ jobs:
                   "ndk;27.2.12479018" "ndk;27.0.12077973" >/dev/null
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
-      - name: 后端、QNN 头、QuickJS、Foxlet、DiT skels
+      # ⚠ NOT tools/fetch_prebuilt_assets.sh: at 1.6.484 it downloads dit-engine-abi111-wan231/ditlibs-211.zip,
+      # which the author never uploaded -> curl 404 -> the step dies (run #14). Both asset sets it fetches
+      # (assets/ditlibs skels, assets/npu canary) are taken from the official APK in the next step instead.
+      - name: 后端、QNN 头、QuickJS、Foxlet
         run: |
           bash backend/build.sh
           python3 backend/fetch_qairt.py --app-headers
           bash tools/fetch_quickjs.sh
           bash tools/build_foxlet.sh
-          bash tools/fetch_prebuilt_assets.sh
 
       # ⚠⚠ SKELS MUST MATCH THE ENGINE THE APP DOWNLOADS (DitEngine.kt: "a new engine is a new
       # URL AND new skels"). The repo's own fetch script pins v1.6.358 — stale. The official APK of
@@ -186,9 +188,14 @@ jobs:
             echo "skels 来源：$FOUND 的官方 APK（引擎相同 -> skels 相同）: $URL"
             curl -fL --retry 3 -o /tmp/official.apk "$URL"
           fi
-          rm -rf /tmp/off && unzip -oq /tmp/official.apk "assets/ditlibs/*" -d /tmp/off
+          rm -rf /tmp/off && unzip -oq /tmp/official.apk "assets/ditlibs/*" "assets/npu/*" -d /tmp/off
+          mkdir -p app/src/main/assets/ditlibs app/src/main/assets/npu
           cp -f /tmp/off/assets/ditlibs/*.so app/src/main/assets/ditlibs/
+          cp -f /tmp/off/assets/npu/* app/src/main/assets/npu/
+          [ "$(ls app/src/main/assets/ditlibs/*.so 2>/dev/null | wc -l)" -ge 6 ] || { echo "::error::官方 APK 里没有 6 个 ditlibs skel"; exit 1; }
+          [ "$(ls app/src/main/assets/npu/canary_* 2>/dev/null | wc -l)" -ge 3 ] || { echo "::error::官方 APK 里没有 canary 文件"; exit 1; }
           echo "skels now:"; sha256sum app/src/main/assets/ditlibs/*.so
+          ls -l app/src/main/assets/npu/
 
       # ⚠ bash, not ./gradlew: gradlew is committed 100644 (no exec bit) -> exit code 126.
       # ⚠ 签名：仓库 Secret `WENSIGN_KEYSTORE_B64` 在就用它（固定密钥 —— 以后的升级可以直接覆盖安装）；
