@@ -1,0 +1,200 @@
+# 文生图 APK —— 精简版（补丁压成 gzip，整份文件约 10 KB）。
+# 用法：把本文件内容整个替换掉仓库里的 .github/workflows/app-apk.yml → Commit 到 main
+#      → 自动触发一次运行 → 跑完在运行页面底部 Artifacts 下 wenshengtu-debug-apk（zip 里是 app-debug.apk）。
+# 自带补丁（2026-12-24 对上游 main 重新生成，基线 1.6.484 / versionCode 791）：
+#   提示词数量不限 + applicationId com.abrah.wenshengtu + 应用名 文生图。
+#   本次维护新增：上游新加的韩语目录 values-ko 同步覆盖（app_name + 去掉提示词上限文案的占位符），
+#   否则韩语界面会显示生硬的 "%1$d"。补丁共 10 个文件，已在干净 main 上通过 git apply 往返校验。
+# ⚠ 必须在 GitHub 的 x86-64 runner 上编：aapt2 只有 x86-64 的 ELF，NDK 也没有 aarch64 Linux 宿主。
+name: app-apk
+on:
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/app-apk.yml", "app/**", "backend/**", "tools/**"]
+permissions:
+  contents: read
+env:
+  PATCH_GZ: |
+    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
+    F2v+C5us5xxxPQAA
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      # ⚠⚠ JDK 17, pinned. The runner's default JDK is 25 and Kotlin 2.0.21 cannot parse its
+      # four-part version ("25.0.5.1") -> IllegalArgumentException in configuration, 17 s to fail.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: 打上 文生图 的改动
+        run: |
+          printf '%s' "$PATCH_GZ" | base64 -d | gunzip > /tmp/w.patch
+          # ⚠⚠ 补丁打不上就必须 RED：曾经 `git apply --check && git apply` 在 check 失败时被 bash 的
+          # set -e 规则放过（&& 链里的失败不触发退出），后面的 grep 又成功了，步骤显示绿色，
+          # 编出来的却是没打补丁的官方 Nightmare（包名 com.abrah.nightmare）——run #11 就是这样。
+          if ! git apply --check /tmp/w.patch; then
+            echo "::error::补丁打不上：上游改了补丁附近的代码，需要重新生成补丁（见日志里的 git apply 报错）"
+            exit 1
+          fi
+          git apply /tmp/w.patch
+          # 四项逐一确认，少一项就红（第四项是 2026-12-24 新增的韩语覆盖）
+          grep -q 'applicationId = "com.abrah.wenshengtu"' app/build.gradle.kts || { echo "::error::applicationId 没改成"; exit 1; }
+          grep -q 'MAX_PER_LIST' app/src/main/java/com/abrah/nightmare/BatchParams.kt || { echo "::error::提示词上限没改"; exit 1; }
+          grep -q 'name="app_name">文生图<' app/src/main/res/values/strings.xml || { echo "::error::app_name 没改成"; exit 1; }
+          grep -q 'name="app_name">文生图<' app/src/main/res/values-ko/strings.xml || { echo "::error::韩语 app_name 没改成"; exit 1; }
+          echo "补丁已应用：applicationId / app_name / MAX_PER_LIST / 韩语覆盖 四项确认通过"
+
+      - name: 工具
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build patch
+          # docs/BUILDING.md §2 (1.6.389): Rust 1.91.0, what the release backend is built with.
+          rustup toolchain install 1.91.0 --profile minimal --target aarch64-linux-android
+
+      - name: NDK 与 SDK
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses >/dev/null 2>&1 || true
+          # ⚠ ndk;29.0.14206865 是 Foxlet 要的（tools/foxlet-overrides.patch 把 ndkVersion 钉在它上面），
+          # 27.2 编后端、27.0 编 app 自己的 native 代码，三个都不能少（docs/BUILDING.md §2）。
+          "$SDKM" "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "cmake;4.1.2" \
+                  "ndk;27.2.12479018" "ndk;27.0.12077973" "ndk;29.0.14206865" >/dev/null
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: 后端、QNN 头、QuickJS、Foxlet
+        run: |
+          bash backend/build.sh
+          python3 backend/fetch_qairt.py --app-headers
+          bash tools/fetch_quickjs.sh
+          bash tools/build_foxlet.sh
+
+      # ⚠ 2026-12-24 维护：这里改回官方脚本。曾经它 404（1.6.484 早期 main 钉的 ditlibs-211.zip
+      # 作者没传，run #14），当时改成从官方 APK 抠全部资产。现在作者已把 ditlibs-no223.zip 传到
+      # 引擎 release（实测 HTTP 200，6 个 skels 的 sha256 与 DitEngine.SKELS 完全一致），而官方
+      # APK 里的旧 skels 反而对不上当前 pin——再走 APK 抽取会被 buildSrc/StagedLibs 拦下。
+      # 脚本自己校验：skels 按 DitEngine.SKELS 的 sha256，canary 来自钉死的 v1.6.358 APK（sha256 已核）。
+      - name: DiT skels 与 NPU canary
+        run: |
+          if ! bash tools/fetch_prebuilt_assets.sh; then
+            echo "::error::资产获取失败：多半是上游又换了引擎 pin 而新 skels 包还没上传（DitEngine.kt 的 SKELS_ZIP），或 release 资产被改动。对照日志里的 URL 与 sha256 报错处理"
+            exit 1
+          fi
+
+      - name: 单元测试与编译
+        run: |
+          # 补丁改的就是 BatchParams 的上限逻辑，先跑它的单测再出包
+          ./gradlew :app:testDebugUnitTest --tests "com.abrah.nightmare.BatchParamsTest"
+          ./gradlew assembleDebug
+
+      - name: 验明正身
+        run: |
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$APK" > /tmp/badging.txt
+          grep -q "package: name='com.abrah.wenshengtu'" /tmp/badging.txt || { echo "::error::APK 包名不是 com.abrah.wenshengtu"; exit 1; }
+          grep -q "application-label:'文生图'" /tmp/badging.txt || { echo "::error::APK 应用名不是 文生图"; exit 1; }
+          head -2 /tmp/badging.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wenshengtu-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
