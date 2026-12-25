@@ -212,12 +212,26 @@ jobs:
             exit 1
           fi
 
+      # ⚠⚠ 固定签名（Secret WENSIGN_KEYSTORE_B64）：在就用它签 —— 以后新包能直接覆盖安装；
+      #   不在就退回 runner 的临时 debug 密钥（每次构建都不一样 —— 升级前必须先卸载，否则「签名不同」）。
+      #   2026-12-25 的 1.6.485 装不上 1.6.484 就是这个原因：12-24 重写工作流时签名段被丢了。
       - name: 单元测试与编译
+        env:
+          KEYSTORE_B64: ${{ secrets.WENSIGN_KEYSTORE_B64 }}
         run: |
           # 补丁改的就是 BatchParams 的上限逻辑，先跑它的单测再出包
+          SIGN=""
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > /tmp/wenshengtu.jks
+            SIGN="-Pandroid.injected.signing.store.file=/tmp/wenshengtu.jks -Pandroid.injected.signing.store.password=wenshengtu -Pandroid.injected.signing.key.alias=wenshengtu -Pandroid.injected.signing.key.password=wenshengtu"
+            echo "签名：固定密钥（Secret WENSIGN_KEYSTORE_B64）"
+          else
+            echo "::warning::签名：runner 临时 debug 密钥 —— 与已装版本签名不同，需先卸载才能装"
+          fi
           # ⚠ bash, not ./gradlew: gradlew is committed 100644 (no exec bit) -> exit code 126 (run #19)
           bash ./gradlew :app:testDebugUnitTest --tests "com.abrah.nightmare.BatchParamsTest"
-          bash ./gradlew assembleDebug
+          bash ./gradlew --no-daemon --stacktrace $SIGN assembleDebug
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk 2>&1 | head -4
 
       - name: 验明正身
         run: |
