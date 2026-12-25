@@ -1,4 +1,4 @@
-# 文生图 APK —— 精简版（补丁压成 gzip，整份文件约 10 KB）。
+# 文生图 APK —— 精简版（补丁压成 gzip）+ 夜跑补丁（批量失败不停）
 # 用法：把本文件内容整个替换掉仓库里的 .github/workflows/app-apk.yml → Commit 到 main
 #      → 自动触发一次运行 → 跑完在运行页面底部 Artifacts 下 wenshengtu-debug-apk（zip 里是 app-debug.apk）。
 # 自带补丁（2026-12-24 21:30 对上游 main 重新生成，基线 1.6.485 / versionCode 792）：
@@ -114,6 +114,26 @@ env:
     1D2V5BZMLrKA961FzytA4gVZBI9/WeqaNrUu7DdbFlHJ+rgHmZXGMLDvqOTE/1xirWJHYomXQCqi
     iFDrMZMwKaoJWNKhYVV2eZKneBtIairZixdQg+7bES7DNrb7zT+5ry7951Ld/wOohd9f8T4AAA==
 
+  # ⭐ 夜跑补丁：批量里某一次失败时不再中断整批（HarnessViewModel.runBatch）
+  NIGHT_GZ: |
+    H4sIAMbCLWsC/61V3W7bNhS+91OcBQEm1/qxvdRpjCVr2iVLgC0dkm73lHRkc6FJgaTieoGBPcIu
+    etWrvcBeqk+yQ8qepcgdsHWCYcvk+fn4ne8c5rwoIIpm3AJLWFkmRmfJgnGZ/MIeWJKpRcJSzeaJ
+    5LO5XTCNyRXTEo35mePyB5WjiO8tpP/dt8dlju9gOD4aDdPjOM5GWDz/isFoOJwcHfWiKPocZL3B
+    YPBZ6F6+hGg0enEyCScwqF9OgBYzwYyBpx4BJZrCeVkKnjHLlewD/ZW5VjxvGfXhsQfbx7BVcJAy
+    m82ncPhIyFJlYsN/xTXoSpqD/s70gQkwlmmLOZwCqyPHZH63MhYXr4XK7mMUrDSY3yITli8waPlr
+    yJVEch72BtvVJIGPf/4ON9ffXb2FV+dvX19BMB6OJ9FoHI2f96fAoGBcUE7CA1KBUHKGmpCo0oCd
+    I5glYgkff3sPBtGvoNZKAzEsszmkKNQy3iV0MDYRW0D8OtfGXtJmpXEKd1ZzOfuGzGQlRJuIpWPf
+    RVhUlqUC79C+Kb6uPc6ap/boaBEeQaslRGdQELYg4CGoBwLKczR94BI23C+5nV87WQb9VqHcwwsI
+    MjoUileuYm6/1sjJ8XE48iI5eTEMx5P/WyXbJ9XI7tvL6y5EHdcF+KImzkWKnkZyZf/wB1HcqmIM
+    F64jvPRoldFkEMJXq7ZhCyTmV8DN3ojonZ3u6phLRrPF0e1UR4uGzTDuelK2Cw/4FAQSX5daLTYi
+    2J6lv9NJW7j1py1fl7oyqL80vsTy7yOF0FL2m5uLprYXlbEkcLs3lZ079bjIGslMFQ3pM6IkhnMo
+    CXdp/cbNjz9BWuUzJFNNLfS9uj2n6ql7jywHq/ZmcU1Vkz+O4xtwWiREqcpXxCUpjnQcwy1mSudA
+    1PqT+p7xDM8U8a7kBmUOKdP9cG+eTFXSUoTQjRHy817KO0p8Z30vcOn1GXcD+P6br/5duZwwm+0N
+    pzt1dozd0zZ2CffbNdSz12bdbSNVFKi/VUspFMsvlQ4IcEeVzcns6lJiHtOI3pxwfRASv24AWV3h
+    Hve6VTtoar0NBt2dZj4nx8NHDgMYrZMn10IdYfppKJ3ImZKWywr/cXC4m4Fg7babBgatFeiHXuAh
+    Xueh9wihgS3cXk8NDL7sdY+dwbBT7Nb1t7Gj3tp75BAO/fXlvmK49LIvtnfFYVMunyJkcyL6qV+S
+    Z896fwH5AazABgkAAA==
+
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -146,6 +166,15 @@ jobs:
           grep -q 'name="app_name">文生图<' app/src/main/res/values-ko/strings.xml || { echo "::error::韩语 app_name 没改成"; exit 1; }
           grep -q 'name="app_name">文生图<' app/src/main/res/values-ru/strings.xml || { echo "::error::俄语 app_name 没改成"; exit 1; }
           echo "补丁已应用：applicationId / app_name / MAX_PER_LIST / 韩语 / 俄语 五项确认通过"
+          # ⭐ 夜跑补丁：批量里某一次失败不再停掉剩余组合（单独一份补丁，与上面的 文生图 改动分开）
+          printf '%s' "$NIGHT_GZ" | base64 -d | gunzip > /tmp/night.patch
+          if ! git apply --check /tmp/night.patch; then
+            echo "::error::夜跑补丁打不上：上游改了 runBatch 附近的代码，需要重新生成（见日志里的 git apply 报错）"
+            exit 1
+          fi
+          git apply /tmp/night.patch
+          grep -q 'NIGHT BATCH' app/src/main/java/com/abrah/nightmare/HarnessViewModel.kt || { echo "::error::夜跑补丁没打上"; exit 1; }
+          echo "夜跑补丁已应用：runBatch 一次失败继续跑下一个"
 
       - name: 工具
         run: |
@@ -186,8 +215,9 @@ jobs:
       - name: 单元测试与编译
         run: |
           # 补丁改的就是 BatchParams 的上限逻辑，先跑它的单测再出包
-          ./gradlew :app:testDebugUnitTest --tests "com.abrah.nightmare.BatchParamsTest"
-          ./gradlew assembleDebug
+          # ⚠ bash, not ./gradlew: gradlew is committed 100644 (no exec bit) -> exit code 126 (run #19)
+          bash ./gradlew :app:testDebugUnitTest --tests "com.abrah.nightmare.BatchParamsTest"
+          bash ./gradlew assembleDebug
 
       - name: 验明正身
         run: |
