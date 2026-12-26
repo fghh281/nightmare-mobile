@@ -1,7 +1,7 @@
 # 文生图 APK —— 精简版（补丁压成 gzip）+ 夜跑补丁（批量失败不停）
 # 用法：把本文件内容整个替换掉仓库里的 .github/workflows/app-apk.yml → Commit 到 main
 #      → 自动触发一次运行 → 跑完在运行页面底部 Artifacts 下 wenshengtu-debug-apk（zip 里是 app-debug.apk）。
-# 自带补丁（2026-12-24 21:30 对上游 main 重新生成，基线 1.6.485 / versionCode 792）：
+# 自带补丁（2026-12-26 14:28 维护：夜跑补丁随上游 main 重新生成，主补丁沿用 2026-12-24 21:30 版未动；基线 1.6.487 / versionCode 807）：
 #   提示词数量不限 + applicationId com.abrah.wenshengtu + 应用名 文生图。
 #   覆盖全部 5 个语言目录的 app_name 与提示词上限文案（含上游新加的 values-ko，
 #   以及 1.6.485 新增的 values-ru app_name 覆盖），否则相应界面会显示 Nightmare 或生硬的 "%1$d"。
@@ -114,25 +114,25 @@ env:
     1D2V5BZMLrKA961FzytA4gVZBI9/WeqaNrUu7DdbFlHJ+rgHmZXGMLDvqOTE/1xirWJHYomXQCqi
     iFDrMZMwKaoJWNKhYVV2eZKneBtIairZixdQg+7bES7DNrb7zT+5ry7951Ld/wOohd9f8T4AAA==
 
-  # ⭐ 夜跑补丁：批量里某一次失败时不再中断整批（HarnessViewModel.runBatch）
+  # ⭐ 夜跑补丁：批量里某一次失败时不再中断整批（HarnessViewModel.runBatch）——2026-12-26 随上游 1.6.487 重新生成：runBatch 上方新增了 sweep 级 upscaler 两行，hunk 位移到 12214 / 12300。
   NIGHT_GZ: |
-    H4sIAMbCLWsC/61V3W7bNhS+91OcBQEm1/qxvdRpjCVr2iVLgC0dkm73lHRkc6FJgaTieoGBPcIu
-    etWrvcBeqk+yQ8qepcgdsHWCYcvk+fn4ne8c5rwoIIpm3AJLWFkmRmfJgnGZ/MIeWJKpRcJSzeaJ
-    5LO5XTCNyRXTEo35mePyB5WjiO8tpP/dt8dlju9gOD4aDdPjOM5GWDz/isFoOJwcHfWiKPocZL3B
-    YPBZ6F6+hGg0enEyCScwqF9OgBYzwYyBpx4BJZrCeVkKnjHLlewD/ZW5VjxvGfXhsQfbx7BVcJAy
-    m82ncPhIyFJlYsN/xTXoSpqD/s70gQkwlmmLOZwCqyPHZH63MhYXr4XK7mMUrDSY3yITli8waPlr
-    yJVEch72BtvVJIGPf/4ON9ffXb2FV+dvX19BMB6OJ9FoHI2f96fAoGBcUE7CA1KBUHKGmpCo0oCd
-    I5glYgkff3sPBtGvoNZKAzEsszmkKNQy3iV0MDYRW0D8OtfGXtJmpXEKd1ZzOfuGzGQlRJuIpWPf
-    RVhUlqUC79C+Kb6uPc6ap/boaBEeQaslRGdQELYg4CGoBwLKczR94BI23C+5nV87WQb9VqHcwwsI
-    MjoUileuYm6/1sjJ8XE48iI5eTEMx5P/WyXbJ9XI7tvL6y5EHdcF+KImzkWKnkZyZf/wB1HcqmIM
-    F64jvPRoldFkEMJXq7ZhCyTmV8DN3ojonZ3u6phLRrPF0e1UR4uGzTDuelK2Cw/4FAQSX5daLTYi
-    2J6lv9NJW7j1py1fl7oyqL80vsTy7yOF0FL2m5uLprYXlbEkcLs3lZ079bjIGslMFQ3pM6IkhnMo
-    CXdp/cbNjz9BWuUzJFNNLfS9uj2n6ql7jywHq/ZmcU1Vkz+O4xtwWiREqcpXxCUpjnQcwy1mSudA
-    1PqT+p7xDM8U8a7kBmUOKdP9cG+eTFXSUoTQjRHy817KO0p8Z30vcOn1GXcD+P6br/5duZwwm+0N
-    pzt1dozd0zZ2CffbNdSz12bdbSNVFKi/VUspFMsvlQ4IcEeVzcns6lJiHtOI3pxwfRASv24AWV3h
-    Hve6VTtoar0NBt2dZj4nx8NHDgMYrZMn10IdYfppKJ3ImZKWywr/cXC4m4Fg7babBgatFeiHXuAh
-    Xueh9wihgS3cXk8NDL7sdY+dwbBT7Nb1t7Gj3tp75BAO/fXlvmK49LIvtnfFYVMunyJkcyL6qV+S
-    Z896fwH5AazABgkAAA==
+    H4sIAAAAAAACA61VzW7bRhC+6ymmhoFKEUVKjKE0Qp3Gcew4QCMXdtJL0cOSHEpbrXaJ3aUV1RDQ
+    R+ghp5z6An2pPElnl1RFWkqBNiUEiZqdn29mvpnNeJ7DYDDjFljEiiIyOo2WjMvoF3bHolQtI5Zo
+    No8kn83tkmmMrpiWaMyPHFdvVIYiXFhI/rtth8sM3wM+Hufx8EkYYpbE8TcIo+FwfHLSGQwGX4Ks
+    0+/3vwjd8+cwGMXx6CQYQ796eQokTAUzBh5adCnQBM6KQvCUWa5kD+ivzLTiWUupB/cd2D6GrbtH
+    CbPpfALH94QsUSY0/FfcgC6lOertVO+YAGOZtpjBKbDKc0jqt2tjcXkuVLoIUbDCYHaDTFi+xG7L
+    XkOmJJLxsNPfSqMIPv35O0xfv7p6Cy/O3p5fQTcexmPKfBCPexNgkDMuKCbhAalAKDlDTUhUYcDO
+    EcwKsYBPv30Ag+glqLXSQBWW6RwSFGoV7gI6GLXHFhAv59rYSzosNU7g1mouZ9+RmiyFaBdi5arv
+    PCxLyxKBt2iv828ri2fNrF1+H/+Aa8o7J1AO3mquRA07AGYA71CvfXoqB5oGbmCBhYUVt3Po/vQG
+    M86uS1uUdko9DCVb4rvCpEyg/rkXtnGV9QEh2+qczxVPyYxsX2LOSmEJX82tp0+CkSfX4+EwiMf/
+    N7u2T6KRLdriTfsvz6Grw6pxX1UFd54GDz3V5bxtdz+ECzdJnrIkZbRRhPBdrnSoYtSxNVX2oEf0
+    xo6vlc8Voy64bjm2ktCwGYb7lhTtwgM+BYFUr0utljV5trn0dvxqE776tGnvQpcG9dcGFFFC/p1S
+    AK2JuJ5eNGdiWRpLg2EPhrJzrVY+KY2kRgTbjQyjkoRwBgXhJrq5g+kP7yApsxmSqqbR+17dnFH3
+    1MIjy8Cqg1HcMFbFj8NwWhFXqkRla6ol7RYaihBuMFU6cwT3mfpZ8xWeKaq7kjXKDBKme8HBOKkq
+    Jc2HDdz6ITtvpbyhxPcW3P7i0vMz3Hfg53a+/nftcsRsrgU43bFzT9k9bWUX8LBegz0HdTb7Y6Ty
+    HPVLtZJCsexS6S4B3mNlc6O7vhSYhbTa6ww3RwHV1y0uq0s8YF6N6h6aim/9/v5JM56j4/E9hz6M
+    NtGD66TyMPk8lD3PqZKWyxL/cXG4G4Vg7Y6bCgatFfjCget6iK+zwFsE0MAWbK+1Bgbf9mrGnsFw
+    r9mta7PWo9k6mHIAx/7ac18hXHra59s75rhJl88VpM6IfqqX6NGjzl+ZnklDPgkAAA==
 
 jobs:
   apk:
@@ -246,3 +246,4 @@ jobs:
           name: wenshengtu-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+# 注：部分内容可能由AI生成
