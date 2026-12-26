@@ -3,7 +3,6 @@ package com.abrah.nightmare
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
@@ -63,7 +62,7 @@ internal fun loadHeadlessState(ctx: android.content.Context) {
  * result. There is no in-app log to read afterwards -- the view model's list
  * belongs to the activity, which may not even be running.
  */
-class OpService : Service() {
+class OpService : LanguageService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -128,7 +127,7 @@ class OpService : Service() {
             BackendIdle.begin()
             try {
                 ops.run(op, intent.getStringExtra(EXTRA_ARG))
-            } catch (e: Exception) {
+            } catch (e: Throwable) { // ⚠ an OutOfMemoryError too: it is no Exception, and ended the app
                 Log.w(TAG, "$op threw ${e.javaClass.simpleName}: ${e.message}")
             } finally {
                 BackendIdle.end()

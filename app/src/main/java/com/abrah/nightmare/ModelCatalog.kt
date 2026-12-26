@@ -73,6 +73,8 @@ object ModelCatalog {
     const val FLUX1_CLIP_L = "clip_l.safetensors"
     /** ⭐ FLUX.1 Fill dev's id ([ModelSpec.fill], GitHub #183). */
     const val FLUX1_FILL = "flux1_fill"
+    /** ⭐ FLUX.1 Krea dev's id (GitHub #223). ⚠ A FLUX.1, not a Krea 2. */
+    const val FLUX1_KREA = "flux1_krea_dev"
 
     /** ⭐ MOSS-Image's own LoRA, in its folder ([ModelSpec.ownLora]). */
     const val MOSS_LORA = "dmd8.safetensors"
@@ -84,6 +86,15 @@ object ModelCatalog {
      * ⚠ A new NAME, because it is the SAME size as the old one: under the old name every phone would read as installed.
      */
     const val MOSS_SFT_LORA = "lora_latest.safetensors"
+
+    /**
+     * ⭐ What MOSS-Image SFT and its Q8_0 start at (the user, 2026-12-26): as good to the eye as 8 and sooner done; 8 stays a pick, and
+     * is what the LoRA was made for. ⚠ These two only: Base, Turbo and imports with the speed-up have other weights and were not compared.
+     */
+    const val MOSS_SFT_STEPS = 6
+
+    /** ⭐ What they started at up to 1.6.486: a flow saved then with its steps untouched holds no number ([com.abrah.nightmare.canvas.keepingOldMossSteps]). */
+    const val MOSS_SFT_OLD_STEPS = 8
 
     /** ⚠ The exact size of SFT's old LoRA, the one [reclaimObsolete] may delete. */
     private const val MOSS_OLD_LORA_BYTES = 1_189_176_800L
@@ -763,12 +774,13 @@ object ModelCatalog {
         else -> styleWords(spec)
     }
 
-    private const val NEG_ANIME =
+    /** ⚠ A flow saved with an older wording must still read as ours: that wording goes to `LEGACY_RECIPE_TEXT`. */
+    internal const val NEG_ANIME =
         "lowres, bad anatomy, bad hands, missing fingers, extra fingers, " +
             "bad arms, missing legs, missing arms, poorly drawn face, bad face, " +
             "fused face, cloned face, three crus, fused feet, fused thigh, " +
             "extra crus, ugly fingers, horn, realistic photo, huge eyes, worst face, " +
-            "2girl, long fingers, disconnected limbs,"
+            "long fingers, disconnected limbs,"
 
     /** ⚠ AnythingV5 and CuteYukiMix share it upstream; QteaMix does NOT (it is chibi). */
     private const val P_ANIME_GIRL =
@@ -1367,6 +1379,8 @@ object ModelCatalog {
         partsFrom: String? = null,
         /** ⚠ See [ModelSpec.hexOnly]. */
         hexOnly: Boolean = false,
+        /** ⚠ See [ModelSpec.fasterOf]. */
+        fasterOf: String? = null,
         /** ⭐ Its ONLY sizes, first = native ([ModelSpec.fixedSizes]); null = the free 64-px grid. */
         sizes: List<Res>? = null,
         /** ⭐ 1 for every turbo here; a base model (Anima 2.9B) wants its own. */
@@ -1398,6 +1412,7 @@ object ModelCatalog {
         ownDitParts = ownDitParts,
         partsFrom = partsFrom,
         hexOnly = hexOnly,
+        fasterOf = fasterOf,
         id = id,
         label = label,
         builds = builds ?: listOf(Build(TIER_DIT, "", files.sumOf { it.bytes }, minArch, ditVtcmFloor(minArch), minRamBytes = minRamBytes, noFp16MinArch = noFp16MinArch)),
@@ -1461,7 +1476,7 @@ object ModelCatalog {
      * models that rendered right on the S25 forced to the v73 skel (`GGML_HEXAGON_ARCH=73`, the app's
      * below-v79 env plus `SWIGLU` on the CPU, `docs/DEVICES.md` §3b): Z-Image Turbo's Q4_0 build,
      * FLUX.2 Klein 9B, Anima Turbo 1.1, Iris 3B Turbo (and Klein 4B's Q4_0, below). ⚠ NOT Krea 2 (the v73 skel faults in a matmul whose
-     * activation rows pass 64 KB), Qwen Image 2.1 (its 1024² decode came back in bands), Wan, imports or the
+     * activation rows pass 64 KB), the Qwen Image 2.1 base (Turbo opened on the 8 Gen 2 and 7+ Gen 3, [QwenDecode]), Wan, imports or the
      * edit flow (not run). Klein 4B's Q4_0 since 1.6.257: a tester's import of one rendered on a real 8s Gen 4.
      */
     const val DIT_V73_MIN_ARCH = 73
@@ -1642,6 +1657,26 @@ object ModelCatalog {
                 RemoteFile(HF + "comfyanonymous/flux_text_encoders/resolve/main/clip_l.safetensors", FLUX1_CLIP_L, 246_144_152L),
             ) + ZIMAGE_PARTS.filter { it.name != "llm.gguf" },
         ),
+        // ⭐ FLUX.1 Krea dev (GitHub #223): BFL's FLUX.1 trained with Krea for photographs, a FLUX.1 by its tensors (the same 780
+        // names and shapes as `flux1_dev`), NOT a Krea 2. QuantStack's Q4_0: the same 304 Q4_0 matmuls, its small tensors F32 and
+        // ten BF16, `img_in` among them (by header, 2026-12-25). Borrows FLUX.1 dev's parts as Fill does. Guidance 4.5
+        // ([BackendProcess.ditGuidance]) is its model card's; the card names no step count, so FLUX.1 dev's 20.
+        dit(
+            FLUX1_KREA, "FLUX.1 Krea dev", Family.FLUX1, KREA2, steps = 20,
+            ownDitParts = true,
+            partsFrom = "flux1_dev",
+            minArch = DIT_MIN_ARCH,
+            minRamBytes = Prefs.RAM_12GB_CLASS_BYTES,
+            prompt = "candid photograph of an old fisherman mending a net on a harbour wall, soft overcast light",
+            files = listOf(
+                RemoteFile(
+                    HF + "QuantStack/FLUX.1-Krea-dev-GGUF/resolve/b17b5df266ee23dcdea70e027173002aac36a1c8/flux1-krea-dev-Q4_0.gguf", "dit.gguf", 6_797_337_888L,
+                    sha256 = "d3c279be141390e22732656514df4cb59afa959021a6d8188e72c1829e5986ac",
+                ),
+                RemoteFile(HF + "city96/t5-v1_1-xxl-encoder-gguf/resolve/main/t5-v1_1-xxl-encoder-Q5_K_M.gguf", "llm.gguf", 3_386_856_640L),
+                RemoteFile(HF + "comfyanonymous/flux_text_encoders/resolve/main/clip_l.safetensors", FLUX1_CLIP_L, 246_144_152L),
+            ) + ZIMAGE_PARTS.filter { it.name != "llm.gguf" },
+        ),
         // ⭐ Krea 2 Turbo — `happyyzy/stable-diffusion.cpp`'s README, file for
         // file (e70d89b; sizes HEAD-checked 2026-09-28). A 6.8 GB MXFP4 MoE DiT,
         // Qwen3-VL-4B as the text encoder, the Wan 2.1 VAE; 8 steps at cfg 1.
@@ -1782,7 +1817,7 @@ object ModelCatalog {
         // 8 Gen 3 is owed (`docs/MOSS.md` §3b). ⭐ v73 since R2: the 8s chips on INT8, the 8 Gen 2 and 7+ Gen 3 on Auto's 16-bit
         // route, experimental ([ModelSpec.v73ExperimentalOn]): S25 held to v73 and 2.0 GiB, 1024² 4 steps 62 s, clean. Sizes read off the files 2026-10-17.
         dit(
-            "moss_image", "MOSS-Image SFT (8 steps)", Family.MOSS, KREA2, steps = 8,
+            "moss_image", "MOSS-Image SFT (6 to 8 steps)", Family.MOSS, KREA2, steps = MOSS_SFT_STEPS,
             ownDitParts = true,
             minArch = DIT_V73_MIN_ARCH,
             prompt = "a red fox sitting in a snowy pine forest at dawn, soft light, photograph",
@@ -1813,6 +1848,25 @@ object ModelCatalog {
                 RemoteFile(HF + "realrebelai/MOSS-Image_GGUFs/resolve/main/MOSS-VAE.safetensors", "vae.safetensors", 249_521_372L),
                 RemoteFile(HF + "OpenMOSS-Team/MOSS-Image-Base/resolve/main/tokenizer/tokenizer.json", "tokenizer.json", 19_989_325L),
                 RemoteFile(HF + "akhaliq/MOSS-Image-SFT-4-steps/resolve/main/moss_image_sft_4step_v2.0.safetensors", MOSS_LORA, 1_189_176_752L),
+            ),
+        ),
+        // ⭐ The 4-step model with its LoRA merged into the weights BEFORE quantizing (ours, `LocalDream/moss-fast-1225`): no run-time
+        // LoRA. S25, test program, mean of 4: 512² 10.0 s against 12.3, 1024² 26.0 against 28.8, and 1.19 GB less on the phone. The same
+        // seed draws other details, by eye as good on six pairs. ⚠ An entry of its OWN: its DiT has the 4-step's name AND its exact
+        // size, so in that folder nothing could tell the two apart, and the 4-step's may be SFT's very file. ⚠ On the 8 Elite alone
+        // ([ModelSpec.fasterOf]); everyone else keeps the 4-step entry, and so does whoever has it. The sha256 is checked for the same reason.
+        dit(
+            MOSS_FAST, "MOSS-Image SFT Fast (4 steps)", Family.MOSS, KREA2, steps = 4,
+            ownDitParts = true,
+            minArch = DIT_V73_MIN_ARCH,
+            partsFrom = "moss_image",
+            fasterOf = "moss_image_4step",
+            prompt = "a red fox sitting in a snowy pine forest at dawn, soft light, photograph",
+            files = listOf(
+                RemoteFile(HF + "AbrahamPJ/nightmare-moss-image/resolve/main/moss-image-sft-4step-merged-q4_0.gguf", "dit.gguf", 3_217_359_072L, sha256 = "9922b403074b346ab8cdb8d1ef57c0c07d0aca5dd4326286e92a8a00ec50df93"),
+                RemoteFile(HF + "unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_0.gguf", "llm.gguf", 5_379_417_312L),
+                RemoteFile(HF + "realrebelai/MOSS-Image_GGUFs/resolve/main/MOSS-VAE.safetensors", "vae.safetensors", 249_521_372L),
+                RemoteFile(HF + "OpenMOSS-Team/MOSS-Image-Base/resolve/main/tokenizer/tokenizer.json", "tokenizer.json", 19_989_325L),
             ),
         ),
         // ⭐ MOSS-Image BASE (#6960, a tester's wish): the pre-SFT model, as Q4_0 (ours, from realrebelai's Base Q8_0,
@@ -1856,7 +1910,7 @@ object ModelCatalog {
         // Q4_0 its NPU or GPU has kernels for. Ours, from OpenMOSS's own weights (`engines/moss/make_q8.py`). ⚠ AFTER the others:
         // the first MOSS here is a new flow's model. SFT's encoder, VAE, tokenizer and LoRA BORROWED as Base does.
         dit(
-            HexAnima.MOSS_Q8_ID, "MOSS-Image SFT Q8_0 (8 steps, cleaner detail)", Family.MOSS, KREA2, steps = 8,
+            HexAnima.MOSS_Q8_ID, "MOSS-Image SFT Q8_0 (6 to 8 steps, cleaner detail)", Family.MOSS, KREA2, steps = MOSS_SFT_STEPS,
             ownDitParts = true,
             minArch = DIT_V73_MIN_ARCH,
             partsFrom = "moss_image",
@@ -2075,6 +2129,7 @@ object ModelCatalog {
             "qwen_image_2_1_turbo", "Qwen Image 2.1 Turbo", Family.QWEN21, QWEN21, steps = 8,
             prompt = "a lovely cat holding a sign that says 'Qwen Image 2.1',",
             ownDitParts = true,
+            minArch = DIT_V73_MIN_ARCH,  // ⭐ the 8 Gen 2 family, experimental ([ModelSpec.v73ExperimentalOn]); its decode: [QwenDecode]
             files = listOf(QWEN21_TURBO_Q4) + QWEN21_SHARED,
         ),
     )
@@ -2084,6 +2139,39 @@ object ModelCatalog {
      * the video row need [video]; a checkpoint list must keep reading [all].
      */
     fun byId(id: String): ModelSpec? = all.firstOrNull { it.id == id } ?: video.firstOrNull { it.id == id }
+
+    /** ⭐ MOSS-Image SFT at 4 steps with its LoRA merged in ([ModelSpec.fasterOf]). */
+    const val MOSS_FAST = "moss_image_4step_fast"
+
+    /** ⭐ The faster file of [id] ([ModelSpec.fasterOf]), or null. */
+    fun fasterFileOf(id: String): ModelSpec? = builtIn.firstOrNull { it.fasterOf == id }
+
+    /** ⚠ The faster files the server did not have when asked since the app started: their older model is offered again meanwhile. */
+    private val notOnServer: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /** ⭐ Whether [spec] (a [ModelSpec.fasterOf]) is what a new download gets on this phone. */
+    fun offersFaster(spec: ModelSpec, caps: DeviceProbe.Caps): Boolean = spec.id !in notOnServer && spec.buildFor(caps) != null
+
+    /** ⭐ [spec]'s download was refused because the file is not there: the model to download in its place, or null for any other model. */
+    fun olderInstead(spec: ModelSpec): ModelSpec? = spec.fasterOf?.let { byId(it) }?.also { notOnServer += spec.id }
+
+    internal fun forgetNotOnServer() = notOnServer.clear()
+
+    /** ⭐ The other of the two a [ModelSpec.fasterOf] makes a pair, or null. */
+    private fun otherOf(id: String): ModelSpec? = byId(id)?.let { s -> s.fasterOf?.let { byId(it) } ?: fasterFileOf(id) }
+
+    /** ⭐ The id to run in place of [id]: its pair's other model, when [id] is not on the phone and that one is. Null = [id] as it is. */
+    fun hereInstead(context: Context, id: String): String? {
+        val other = otherOf(id) ?: return null
+        return other.id.takeIf { byId(id)?.installed(context) != true && other.installed(context) }
+    }
+
+    /** ⭐ Of a pair, the one a new download gets on this phone; any other model is itself. */
+    fun toDownload(spec: ModelSpec, caps: DeviceProbe.Caps = DeviceProbe.caps()): ModelSpec {
+        val other = otherOf(spec.id) ?: return spec
+        val fast = if (spec.fasterOf != null) spec else other
+        return if (offersFaster(fast, caps)) fast else if (fast === spec) other else spec
+    }
 
     /** ⭐ The catalogue models listing [f] (same url, name, size) in any build: [ModelSpec.lentBy]'s candidates. */
     fun listers(f: RemoteFile): List<ModelSpec> = byFile[Triple(f.url, f.name, f.bytes)].orEmpty()

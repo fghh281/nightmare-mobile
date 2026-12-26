@@ -197,7 +197,8 @@ class SdSampler(
 
     /** ⭐ Growing reference ports: [EXTRA_REFS] and a second character's each appear once the reference before is wired (or it is). */
     override fun inputsFor(node: Node): List<Port> = inputs.filter { port ->
-        if (port.name == SnapRef.SECOND) return@filter SnapRef.wired(family, inpaint, node)
+        // ⚠ A style is one picture's: no second port, unless one is wired still.
+        if (port.name == SnapRef.SECOND) return@filter SnapRef.wired(family, inpaint, node) && (!SnapRef.style(family, inpaint, node) || node.inputs[port.name] != null)
         val i = EXTRA_REFS.indexOf(port.name)
         i < 0 || node.inputs[port.name] != null || node.inputs[if (i == 0) "reference" else EXTRA_REFS[i - 1]] != null
     }
@@ -1235,6 +1236,11 @@ class SdSampler(
         ),
         // ⭐ GitHub #129: the flow shift, 0 = the model's own ([SHIFT]).
         if (takesShift(family)) Widget(SHIFT, "float", "0.0", 0.0, MAX_SHIFT, fine = true, hintRes = R.string.hint_flow_shift) else null,
+        // ⭐ SnapRef's two ([SnapRef]), drawn together beside its Characters choice (`canvas/SnapRefControls.kt`), only with a picture wired.
+        if (SnapRef.takes(family, inpaint)) Widget(SnapRef.TAKES, "string", SnapRef.CHARACTER, options = listOf(SnapRef.CHARACTER, SnapRef.STYLE)) else null,
+        if (SnapRef.takes(family, inpaint)) Widget(
+            SnapRef.STRENGTH, "float", "1.0", SnapRef.MIN_STRENGTH, SnapRef.MAX_STRENGTH, fine = true, hintRes = R.string.hint_ref_strength,
+        ) else null,
         // ⭐ The hint goes on WIDTH alone, not on both: it describes the pair,
         // and saying it twice under two adjacent sliders is noise.
         Widget(
@@ -1337,7 +1343,10 @@ class SdSampler(
             .let { k -> if (takesShift(family)) k.copy(flowShift = shiftOf(p)) else k }
             .let { k -> if (H3ImageEdit.isFor(family) && H3ImageEdit.startsFrom(node.copy(params = p))) k.copy(plainStart = true) else k }
             // ⭐ On the NPU whatever "Runs on" says: the adapter was measured nowhere else.
-            .let { k -> SnapRef.characters(family, inpaint, node).let { n -> if (n > 0) k.copy(snapRef = n, npu = true) else k } }
+            .let { k ->
+                val n = SnapRef.characters(family, inpaint, node)
+                if (n == 0) k else k.copy(snapRef = n, npu = true, snapRefStrength = SnapRef.strengthOf(p), snapRefStyle = SnapRef.style(family, inpaint, node))
+            }
             .let { k -> if (offHexAnima(node, ModelCatalog.byId(key.model))) k.copy(ownEngine = true) else k }
         return if (editOnNpu(family, pictures, ModelCatalog.byId(key.model), DeviceProbe.caps())) withBudget.copy(npu = true) else withBudget
     }
@@ -1414,11 +1423,14 @@ class SdSampler(
         // ⭐ FLUX.1 dev is guidance-distilled, not step-distilled: a tester's 12-step render came back unfinished (LIST-N4, 2026-11-10).
         if (fewFlux1Steps(effectiveParams(node))) {
             ctx.say(ctx.text(R.string.run_flux1_few_steps,
-                "FLUX.1 dev is made for 20 steps or more: with fewer, fur, skin and fine detail come out unfinished."))
+                "FLUX.1 is made for 20 steps or more: with fewer, fur, skin and fine detail come out unfinished."))
         }
         fewMossSteps(effectiveParams(node))?.let { own ->
-            ctx.warn(ctx.text(R.string.run_moss_few_steps,
-                "This MOSS model is made for %1\$d steps: with fewer, dark and flat areas come out in blocks. The 4-step model is the one for 4 steps.", own))
+            // ⭐ On the 8 Gen 1 route N steps are the first N of the LoRA author's own codes, each trained as an end: not a warning (GitHub #222).
+            if (BackendProcess.launchedHexMoss) ctx.say(ctx.text(R.string.run_moss_few_steps_trained,
+                "This MOSS model is made for up to %1\$d steps. On this chip it also works with fewer: the picture is ready sooner and looks a little different.", HexMossKnobs.STEPS))
+            else ctx.warn(ctx.text(R.string.run_moss_few_steps,
+                "This MOSS model needs %1\$d steps or more: with fewer, dark and flat areas can come out in blocks. The 4-step model is the one for 4 steps.", own))
         }
         // ⭐ GitHub #112: an imported DiT GGUF in K-quants runs on the CPU, ten times slower or more, with no sign why.
         cpuOnlyWeights(ctx, effectiveParams(node))?.let { types ->
@@ -1492,7 +1504,7 @@ class SdSampler(
 
     /**
      * ⭐ A MOSS model made for a few steps (8: Turbo, the SFT with its speed LoRA, a few-step import) run with fewer: its
-     * own step count, else null. ⚠ Saved #7949 (item 62): an 8-step import at 4 steps with Bong Tangent came back in
+     * own step count (SFT: [ModelCatalog.MOSS_SFT_STEPS], from which its pictures are clean), else null. ⚠ Saved #7949 (item 62): an 8-step import at 4 steps with Bong Tangent came back in
      * blocks across every dark area; the built-in Turbo at those settings did the same on the S25, and the 4-step model
      * at them was clean (2026-11-15). The sibling of [fewFlux1Steps].
      */
@@ -1697,7 +1709,8 @@ class SdSampler(
                 inputs["image"] as? Value.Image,
                 inputs["reference"] as? Value.Image,
                 w, h,
-                extraRefs = (listOf(SnapRef.SECOND) + EXTRA_REFS).mapNotNull { inputs[it] as? Value.Image },
+                // ⚠ The engine reads the LAST picture for a style: a second one still wired is left out.
+                extraRefs = (listOf(SnapRef.SECOND).filter { !SnapRef.style(family, inpaint, node) } + EXTRA_REFS).mapNotNull { inputs[it] as? Value.Image },
             )
         }
         val aspect = nodeAspect(node)
@@ -2275,7 +2288,7 @@ class SdSampler(
             is Ops.Result.Ok -> r.value
             is Ops.Result.Err -> throw OpFailure("generate", r.code, r.body)
         }
-        return android.graphics.BitmapFactory.decodeByteArray(out.png, 0, out.png.size)
+        return out.picture()
             ?: throw IllegalStateException("node \"${node.id}\": the engine's picture would not decode")
     }
 
@@ -2352,7 +2365,7 @@ class SdSampler(
             is Ops.Result.Ok -> r.value
             is Ops.Result.Err -> throw OpFailure("generate", r.code, r.body)
         }
-        return android.graphics.BitmapFactory.decodeByteArray(out.png, 0, out.png.size)
+        return out.picture()
             ?: throw IllegalStateException("node \"${node.id}\": the engine's picture would not decode")
     }
 
@@ -2560,6 +2573,7 @@ class SdSampler(
             modelId = id.takeIf { spec != null },
             engine = launch?.engine, memory = launch?.memory.orEmpty(), backend = true, dit = family.dit,
         )))
+        if (launch != null) BackendProcess.notKeptForPicture()?.let { ctx.say(it) }
     }
 
     /** ⚠ Pure: the run log's words for [p]. [hexMoss]: only what that runner read. */
@@ -2575,9 +2589,9 @@ class SdSampler(
     private fun checkSnapRef(ctx: NodeCtx, node: Node, p: Map<String, String>) {
         val app = ctx.android ?: return
         if (!SnapRef.runsOn(DeviceProbe.caps(), DitRoute.hexAnima(ModelCatalog.byId(p["model"].orEmpty())))) {
-            throw IllegalStateException(ctx.text(R.string.snapref_needs_chip, "A character reference on Anima needs an 8 Elite or newer. Remove the reference picture to render without it"))
+            throw IllegalStateException(ctx.text(R.string.snapref_needs_chip, "A character reference on Anima needs an 8 Gen 2 or newer. Remove the reference picture to render without it"))
         }
-        if (!SnapRef.isInstalled(app, SnapRef.characters(family, inpaint, node))) {
+        if (!SnapRef.isInstalledFor(app, family, inpaint, node)) {
             throw NeedsDownload(NeedsDownload.SNAPREF, "node \"${node.id}\": ${SnapRef.LABEL} is not installed (Models, Tools)")
         }
     }
@@ -2772,11 +2786,17 @@ class SdSampler(
             is Ops.Result.Ok -> r.value
             is Ops.Result.Err -> throw OpFailure("generate", r.code, r.body)
         }
-        val bmp = android.graphics.BitmapFactory.decodeByteArray(out.png, 0, out.png.size)
+        val t0 = System.nanoTime()
+        val decoded = out.picture()
+        val t1 = System.nanoTime()
+        val bmp = decoded
             ?.let { if (MossGrid.appliesTo(family)) MossGrid.clean(it) else it }
             ?: throw IllegalStateException("node \"${node.id}\": the engine's picture would not decode")
         if (matte) return matteCut(ctx, node, p, bmp, framed!!, source!!)
-        val made = matched(ctx, p, Value.Image(ctx.images.put(bmp), bmp.width, bmp.height), framed)
+        val id = ctx.images.put(bmp)
+        val t2 = System.nanoTime()
+        RunFacts.pictureTime { if (decodeMs == null) decodeMs = (t1 - t0) / 1_000_000; storeMs = (t2 - t1) / 1_000_000 }
+        val made = matched(ctx, p, Value.Image(id, bmp.width, bmp.height), framed)
         return if (png == null) made else keepPhotoOnly(ctx, node, p, made)
     }
 
@@ -2878,7 +2898,7 @@ class SdSampler(
                 kotlinx.coroutines.yield()
                 ctx.dontCache()
                 ctx.warn(ctx.text(R.string.run_hires_not_redrawn, "Hires fix: the detail could not be redrawn. The upscaled picture is kept"))
-                ctx.say("hires fix: ${OpFailure("ultrafix", r.code, r.body).message}")
+                ctx.say("hires fix: ${OpFailure("ultrafix", r.code, r.body).message} [http ${r.code}. ${r.body.take(200)}]")
                 return big
             }
         }
@@ -3110,6 +3130,18 @@ object MediaOutputNode : NodeType {
         })
     }
 
+    /**
+     * ⭐ [graph] with [upscaler] named on each auto-upscaling output that names none: a flow AS IT RAN. The default moves when
+     * an upscaler is installed ([UpscalerChoice.nodeDefault]), so a flow that named none said afterwards that the new one made
+     * its picture (Info, a colour tried on it, the item in Results). ⚠ Never the canvas's own flow: its next Run takes the
+     * default of that moment.
+     */
+    fun nameUpscaler(graph: Graph, upscaler: String = UpscalerChoice.nodeDefault()): Graph {
+        fun names(n: Node) = n.params[UPSCALER] != null || !autoUpscales(n)
+        if (graph.nodes.all { names(it) }) return graph
+        return Graph(graph.nodes.map { n -> if (names(n)) n else n.copy(params = n.params + (UPSCALER to upscaler)) })
+    }
+
     /** ⭐ Colour: the ids are the rows' words ([knobLabel]). [BRIGHTNESS]..[WARMTH] show while [ADJUST] is on. */
     const val AUTO_COLOR = "auto_colour"
     const val ADJUST = "adjust_colours"
@@ -3142,7 +3174,10 @@ object MediaOutputNode : NodeType {
             )
         )
 
-    override val widgets = listOf(
+    // ⚠⚠ A getter, as [UpscaleNode]'s: the upscaler's default is whichever one is installed NOW. As a plain value it
+    // was read once, when the app started: with none installed then, an Output kept the first button for the whole
+    // session, so after downloading only the other one its sheet still named the first and Run asked to download it.
+    override val widgets get() = listOf(
         // ⭐ ON by default: placing this node IS the statement that this is the
         // result you want back, and Results is private to the app.
         Widget(AUTOSAVE, "bool", "true", hintRes = R.string.hint_autosave),

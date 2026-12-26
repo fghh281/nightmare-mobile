@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import com.abrah.nightmare.ui.LoraBrowserContent
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -76,7 +75,8 @@ import com.abrah.nightmare.ui.WorkflowsScreen
 val HARNESS_VERSION: String =
     "harness " + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")"
 
-class MainActivity : ComponentActivity() {
+/** ⚠ A [LanguageActivity]: the screen is drawn in the language chosen in Settings, whatever the phone hands it. */
+class MainActivity : LanguageActivity() {
 
     /**
      * An op requested by intent, and a counter so the SAME op twice in a row
@@ -162,7 +162,7 @@ class MainActivity : ComponentActivity() {
      * this activity and comes straight back.
      */
     override fun onDestroy() {
-        if (isFinishing && !isChangingConfigurations) BackendIdle.exited("the app was closed")
+        if (isFinishing && !isChangingConfigurations) BackendIdle.closed(this, "the app was closed", taskId)
         super.onDestroy()
     }
 
@@ -295,7 +295,11 @@ class MainActivity : ComponentActivity() {
     }
 
     /** ⭐ Closed for real: the task leaves recents and [onDestroy] lets the model go ([BackendIdle.exited]). */
-    private fun closeApp() = finishAndRemoveTask()
+    private fun closeApp() {
+        finishAndRemoveTask()
+        // ⚠ Said here too: with a second card open (a shared picture's), [onDestroy] takes this for tidying up and keeps the model.
+        BackendIdle.exited("Exit")
+    }
 
     /**
      * ⭐ Back on the home screen while a download or render runs, and the notification's Exit (a tester, 2026-12-01:
@@ -345,14 +349,8 @@ class MainActivity : ComponentActivity() {
     private fun takeShare(intent: Intent?) {
         intent ?: return
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
-        val uris: List<android.net.Uri> = when (intent.action) {
-            Intent.ACTION_SEND -> listOfNotNull(
-                androidx.core.content.IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, android.net.Uri::class.java),
-            )
-            Intent.ACTION_SEND_MULTIPLE ->
-                androidx.core.content.IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, android.net.Uri::class.java).orEmpty()
-            else -> return
-        }
+        if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return
+        val uris = sharedUris(intent)
         intent.action = null
         if (uris.isNotEmpty()) shared.value = uris
     }
@@ -402,6 +400,26 @@ class MainActivity : ComponentActivity() {
             intent.component?.className == EXIT_ENTRY &&
                 intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0 &&
                 intent.getBooleanExtra(EXTRA_EXIT, false)
+
+        /**
+         * ⭐ The pictures a share brings ([takeShare]): the addresses in its stream extra; none for any other intent.
+         * ⚠⚠ Any app in front writes these extras (security review, 2026-12-24). Ones that cannot be read at all (a
+         * class of the sender's that this app does not have ends the read with an exception) are no share: read
+         * bare, they ended the app, and the render or download it was on. And a list is kept only where it holds
+         * addresses: before Android 14 nothing checks what a shared list holds, and the first other thing in it
+         * failed later, on the copying thread.
+         */
+        internal fun sharedUris(intent: Intent): List<android.net.Uri> = runCatching {
+            when (intent.action) {
+                Intent.ACTION_SEND -> listOfNotNull(
+                    androidx.core.content.IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, android.net.Uri::class.java),
+                )
+                Intent.ACTION_SEND_MULTIPLE ->
+                    androidx.core.content.IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, android.net.Uri::class.java)
+                        .orEmpty().filterIsInstance<android.net.Uri>()
+                else -> emptyList<android.net.Uri>()
+            }
+        }.getOrDefault(emptyList())
     }
 }
 
@@ -478,7 +496,8 @@ fun HarnessScreen(
     }
 
     // ⭐ Notifications asked once, after the view choice: a download's progress and its keep-alive live there.
-    com.abrah.nightmare.ui.AskNotifyOnceAtLaunch(ready = !vm.askView && vm.startOffer == null)
+    // ⚠ Nor over the download popup the picked model opens, while that still asks ([HarnessViewModel.mayAskNotify]).
+    com.abrah.nightmare.ui.AskNotifyOnceAtLaunch(ready = vm.mayAskNotify)
 
     // ⭐ GitHub #101: a finished sweep offers to go through its pictures, keep or delete each; Results' Review does
     // the same for a selection. Over every screen, as a sweep ends wherever the person is.
@@ -625,6 +644,7 @@ fun HarnessScreen(
                     kind = vm.loraBrowserKind,
                     onDownloadCheckpoint = vm::downloadCheckpoint,
                     kept = vm.checkpointsKept,
+                    onDeleteKept = vm::deleteKeptCheckpoint,
                     onOpenKeySettings = { vm.openSettingsAt(com.abrah.nightmare.ui.SettingsFocus.CIVITAI_KEY) },
                 )
             }
@@ -817,7 +837,7 @@ fun HarnessScreen(
             onDisabledAction = { why -> vm.say(why); vm.toast(why) },
             isKept = vm::isKept,
             onClearOutput = vm::clearOutput,
-            onSave = vm::saveWorkflowAs,
+            onSave = { name -> vm.saveWorkflowAs(name) },
             onSaveDismiss = vm::cancelOpenAfterSave,
             savedAs = vm.currentWorkflowName,
             suggestedName = vm.suggestedFlowName(),
@@ -949,6 +969,7 @@ fun HarnessScreen(
                     ModelsScreen(
                         onRename = vm::renameModel,
                         onRunOn = vm::setRunOn,
+                        onRunOnMusic = vm::setMusicRunOn,
                         onTestNpu = { vm.diagnoseBlank(it.id) },
                         onToggleSpeed = vm::toggleMossSpeed,
                         rows = vm.modelRows,
@@ -1026,6 +1047,7 @@ fun HarnessScreen(
                         mrjStatus = vm.mrjStatus,
                         mrjStale = vm.mrjStale,
                         onLoadMrj = vm::loadMrj,
+                        onLeaveMrj = vm::leftMrjTab,
                         onInstallMrj = { askToNotify(); vm.installMrj(it) },
                         onDeleteMrj = vm::deleteMrj,
                         onUseMrj = vm::useMrj,
@@ -1062,6 +1084,7 @@ fun HarnessScreen(
                         tagsOf = vm::resultTags,
                         readTags = vm::readResultTags,
                         read = vm.resultsRead,
+                        autosave = MediaOutputNode.autosaves(vm.canvas.workflow.graph),
                         groups = vm.keptGroups,
                         results = vm.kept,
                         favouritesOnly = vm.favouritesOnly,
@@ -1249,7 +1272,7 @@ fun HarnessScreen(
             lifecycleOwner.lifecycle.addObserver(observer)
             onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
         }
-        androidx.compose.runtime.LaunchedEffect(Unit) { vm.refreshApi(); vm.refreshUpscalers() }
+        androidx.compose.runtime.LaunchedEffect(Unit) { vm.refreshApi(); vm.refreshUpscalers(); vm.refreshLowRam() }
         val askApi = com.abrah.nightmare.ui.rememberLanAsk(notices = true) { vm.refreshApi() }
         val allowLan = com.abrah.nightmare.ui.rememberLanAsk(settings = true) { vm.refreshApi() }
         com.abrah.nightmare.ui.SettingsScreen(
@@ -1376,8 +1399,9 @@ fun HarnessScreen(
 private fun MissingModelDialog(m: HarnessViewModel.MissingModel, vm: HarnessViewModel) {
     val displayLabel = if (m is HarnessViewModel.MissingModel.Describe) vm.describeLabel(m.model) else m.label
     val bytes = vm.missingBytes(m)
-    val size = if (bytes >= 1L shl 30) String.format(java.util.Locale.ROOT, "%.1f GB", bytes / (1024.0 * 1024 * 1024))
-    else "${bytes shr 20} MB"
+    // ⭐ As the model's own card counts it ([com.abrah.nightmare.ui.gb2]).
+    val inGb = m is HarnessViewModel.MissingModel.Checkpoint
+    val size = if (inGb) com.abrah.nightmare.ui.gb2(bytes) else com.abrah.nightmare.ui.addonSize(bytes)
     val progress = vm.missingProgress
     val done = vm.missingInstalled
     // ⭐ Files deleted from a built-in: say which, and call it a repair.
@@ -1431,11 +1455,9 @@ private fun MissingModelDialog(m: HarnessViewModel.MissingModel, vm: HarnessView
                         progress = { progress.fraction },
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    val (done1, total1) = com.abrah.nightmare.ui.progressSizes(progress.done, progress.total, inGb)
                     Text(
-                        stringResource(
-                            R.string.model_download_progress,
-                            progress.done shr 20, progress.total shr 20, progress.phase,
-                        ),
+                        stringResource(R.string.model_download_progress, done1, total1, phaseText(androidx.compose.ui.platform.LocalContext.current, progress.phase)),
                         style = MaterialTheme.typography.bodySmall,
                     )
                 } else if (!done) {

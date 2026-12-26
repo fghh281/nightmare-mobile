@@ -1,3 +1,8 @@
+---
+title: "Fix problems with AI models on Android"
+description: "A download that stops, a run that fails, an app that closes: common problems in Nightmare Mobile and what to do about each."
+---
+
 # Troubleshooting
 
 Find your symptom below. If it is not here, or the fix does not work, please
@@ -22,7 +27,8 @@ phone ran out of memory: close other apps, or pick a smaller canvas or a smaller
 It needs a newer chip than your phone has; the card says which (for example *"this flow needs
 v79 (Snapdragon 8 Elite+)"*). Text to video, Image to video and Motion
 transfer need an 8 Gen 2 or newer (experimental below the 8 Gen 3); Image edit needs an
-8 Gen 3 or newer; Character from one picture needs an 8 Elite.
+8 Gen 3 or newer; Character from one picture needs an
+8 Gen 2 or newer (experimental below the 8 Elite).
 Nothing can change this. The models are built for that generation of NPU.
 
 One exception: on an 8 Gen 1 or 8+ Gen 1, Text to video and Image to video open while
@@ -50,7 +56,7 @@ Same reason: the model family needs a newer chip. See the table on the
 - Check the generator node has a **Checkpoint** chosen, and that the model is installed
   (**Models**). A flow opened with a model you have since deleted needs a new one picked.
 - The first Run after choosing a model loads it; watch the run log above Run.
-- The first Run of FLUX.2, Z-Image or Qwen Image also downloads the 23 MB engine they share.
+- The DiT models (FLUX.2, Z-Image, Qwen Image, Anima DiT and the others) share a 23 MB engine that comes with the first one you download. After an app update a new one may still be downloading when you tap Run: a window shows its progress.
 
 ## The app closes (or restarts) during a render
 

@@ -8,6 +8,7 @@ import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
@@ -167,6 +168,35 @@ open class RecommendedScreenshotTest {
         }
     }
 
+    /** ⭐ GitHub #226: Qwen Image 2.1 under "Not for this phone" on an 8s Gen 3 names that chip, and says nothing of how it runs. */
+    @Test
+    @Config(qualifiers = "+h1500dp")
+    fun qwenOnAnSChipSaysItDoesNotRunThere() {
+        val s8 = DeviceProbe.Caps(73, 4, true, "SM8635", ramBytes = 11L shl 30)
+        try {
+            DeviceProbe.measuredForTest(s8)
+            val qwen = ModelCatalog.builtIn.filter { it.family == Family.QWEN21 }
+            assertEquals(2, qwen.size)
+            show {
+                LibraryScreen(tab = LibraryTab.MODELS, onTab = {}, flows = {}, models = {
+                    ModelsScreen(
+                        rows = qwen.map { ModelRow(it, it.buildFor(s8), false, false, noHmx = it.noHmxOn(s8), needsRam = it.ramNeeded(s8)) },
+                        busy = false, error = null,
+                        onInstall = {}, onCancel = {}, onDelete = {}, onSelect = {}, caps = s8,
+                    )
+                })
+            }
+            rule.onNodeWithText(text(R.string.mb_section_unsupported, 2)).performClick()
+            rule.waitForIdle()
+            assertEquals(2, count(text(R.string.not_on_chip, "8s Gen 3")))
+            assertEquals(0, count(text(R.string.dit_i8_hmx, "8s Gen 3")))
+            assertEquals(0, count("8 Gen 2+"))
+            capture("models-qwen-8s")
+        } finally {
+            DeviceProbe.measuredForTest(null)
+        }
+    }
+
     /** ⚠ With the 8-bit mode off the two cards said only "this device cannot run it": the reason was dropped. */
     @Test
     @Config(qualifiers = "+h1500dp")
@@ -250,7 +280,7 @@ open class RecommendedScreenshotTest {
         capture("dialog-start-model")
         assertEquals(1, count(text(R.string.start_model_picture_time, "512x512", 3)))
         rule.onNode(hasText(text(R.string.start_model_quality)) and hasClickAction()).performClick()
-        assertEquals("moss_image_4step", picked)
+        assertEquals(ModelCatalog.MOSS_FAST, picked)
     }
 }
 

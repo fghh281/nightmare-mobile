@@ -477,15 +477,18 @@ internal fun hiddenKnob(node: com.abrah.nightmare.Node, name: String): Boolean {
         )
     ) return true
     if (node.type in PAINTS && name == com.abrah.nightmare.MaskNode.OPS) return true
+    // ⭐ SnapRef's two are drawn together, and only with a picture wired ([SnapRefControls]).
+    if (name == com.abrah.nightmare.SnapRef.TAKES || name == com.abrah.nightmare.SnapRef.STRENGTH) return true
     // ⭐ Face edit's 14 sliders are its three category rows ([FaceSliders]), on the page and in the viewer.
     if (node.type == com.abrah.nightmare.portrait.FaceEditNode.name && name in com.abrah.nightmare.portrait.LivePortrait.SLIDERS) return true
     // ⭐ Motion transfer's window and video crop belong to its Video tab ([DrivingVideoPanel]).
     if (node.type == com.abrah.nightmare.npu.WanFunNode.name && name in com.abrah.nightmare.npu.WanFun.VIDEO_PARAMS) return true
     // ⭐ Set by the Text to video (14B) flow, never a switch on the page ([com.abrah.nightmare.npu.WanVideoNode.FOLLOW_PICTURE]).
     if (name == com.abrah.nightmare.npu.WanVideoNode.FOLLOW_PICTURE) return true
-    // ⭐ Part prompts and Keep colours mean nothing for a one-part clip ([com.abrah.nightmare.npu.WanParts]).
-    if (name in com.abrah.nightmare.npu.WanParts.FOLLOWERS &&
+    // ⭐ Part prompts mean nothing for a one-part clip, and Keep colours only where it acts ([com.abrah.nightmare.npu.WanParts.holds]).
+    if (name == com.abrah.nightmare.npu.WanParts.PART_PROMPTS &&
         com.abrah.nightmare.npu.WanParts.countOf(node.params) <= 1) return true
+    if (name == com.abrah.nightmare.npu.WanParts.KEEP_COLOURS && !com.abrah.nightmare.npu.WanParts.holds(node)) return true
     // ⭐ A one-frame still (Seconds 0) has no motion to smooth and no second part (review knob-parity-2).
     if (node.type in com.abrah.nightmare.WAN_TYPES &&
         (name == com.abrah.nightmare.npu.WanVideoNode.SMOOTH || name in com.abrah.nightmare.npu.WanParts.KNOBS) &&
@@ -645,12 +648,13 @@ internal fun videoModelChoices(
     val nd = com.abrah.nightmare.npu.VideoGate.VIDEO_TYPE
     // ⭐ Wan 2.2 14B: image to video only, so offered with a picture wired (text to video on the 14B is its own flow, `T2V14`).
     val a14Ok = hasImage &&
-        (!caps.known || caps.supportsArch(com.abrah.nightmare.ModelCatalog.WAN22_A14B_I2V.builds.minOf { it.minArch }))
+        // ⚠ [com.abrah.nightmare.ModelSpec.buildFor], not the arch alone: the 14B also needs the 12 GB class (2026-12-26).
+        (!caps.known || com.abrah.nightmare.ModelCatalog.WAN22_A14B_I2V.buildFor(caps) != null)
     // ⭐ NSFW Wan 1.3B: text to video only, so offered with NO picture wired.
     val nsfw13Ok = !hasImage && mature &&
-        (!caps.known || caps.supportsArch(com.abrah.nightmare.ModelCatalog.WAN21_NSFW13.builds.minOf { it.minArch }))
-    // ⭐ MiniMax H3: text or image to video with sound, on the 8 Gen 3 and up.
-    val h3Ok = !caps.known || caps.supportsArch(com.abrah.nightmare.ModelCatalog.MINIMAX_H3.builds.minOf { it.minArch })
+        (!caps.known || com.abrah.nightmare.ModelCatalog.WAN21_NSFW13.buildFor(caps) != null)
+    // ⭐ MiniMax H3: text or image to video with sound, on the 8 Gen 3 and up, and the 12 GB class as the 14B.
+    val h3Ok = !caps.known || com.abrah.nightmare.ModelCatalog.MINIMAX_H3.buildFor(caps) != null
     return listOfNotNull(
         com.abrah.nightmare.npu.WanVideoNode.name,
         a14.takeIf { a14Ok || nodeType == it },
@@ -1174,7 +1178,7 @@ internal fun SliderRow(
         )
         Slider(
             // ⭐ The thumb sits where the readout says, also for a number the run raises ([Widget.leastAboveZero]).
-            value = toTrack(if (isInt && widget.leastAboveZero != null) widget.raised(shown.roundToInt()).toFloat() else shown),
+            value = toTrack(if (isInt && (widget.leastAboveZero != null || widget.skips != null)) widget.raised(shown.roundToInt()).toFloat() else shown),
             onValueChange = { t ->
                 val v = fromTrack(t)
                 // ⭐ A [Widget.step] snaps to its grid from `min` — 512, 768, …

@@ -71,8 +71,7 @@ internal fun npuSpaceRefused(
         // taught 2.11 GiB, which then failed a 43 MB map one run later. An engine killed mid-render (or crashed) leaves the
         // NPU in doubt for the launch after it, so its first map failure is not this phone's ceiling: the engine is
         // restarted ([BackendProcess.takeCleanRestart]) and the Run repeats once by itself, and nothing is learned.
-        if (afterAbnormalEnd()) return "this phone's NPU could not map the model's weights right after the last run was " +
-            "stopped, which can leave the NPU busy for a moment. The engine was restarted: press Run again [${body.take(80)}]"
+        if (afterAbnormalEnd()) return busyAfterStop(body)
         // ⭐ Below v79 the phone learns its own ceiling (GitHub #97), so the next Run relaunches under it.
         learn()?.let { return "this phone's NPU could not map the model's weights. It now runs with a smaller budget ($it GiB), a little slower: press Run again [${body.take(80)}]" }
         return "this phone's NPU could not map the model's weights. Try a smaller canvas, and please " +
@@ -116,6 +115,10 @@ internal fun fp16Refused(body: String, log: Iterable<String>): String? {
 /** QNN's size for a context it found no PD for (GitHub #184: 2948582656). */
 private val PD_ESTIMATE = Regex("""Failed to find available PD for contextId \d+ .*context size estimate (\d+)""")
 
+/** ⭐ A map failure right after a stopped run: a picture's ([npuSpaceRefused]) and a clip's ([com.abrah.nightmare.npu.WanVideoNode]). */
+internal fun busyAfterStop(body: String): String = "this phone's NPU could not map the model's weights right after the last run was " +
+    "stopped, which can leave the NPU busy for a moment. The engine was restarted: press Run again [${body.take(80)}]"
+
 /** ggml's graph allocator could not get the step's working (compute) buffer on the NPU. */
 private val GALLOC_FAILED = Regex("""ggml_gallocr_reserve_n_impl: failed to allocate HTP0 buffer of size (\d+)""")
 
@@ -142,9 +145,30 @@ private fun fatalShortfall(mine: List<String>): MatchResult? {
     return NEED_OVER_BUDGET.find(last)
 }
 
-/** ⚠ Carries the backend's own words. Its error bodies name the real problem. */
-class OpFailure(op: String, val code: Int, val body: String) :
-    RuntimeException("$op failed http $code. ${explainOpFailure(code, body).take(200)}")
+/**
+ * ⚠ Carries the backend's own words. Its error bodies name the real problem.
+ * ⭐ [message] is what a person reads; [toString], which leads the error report's stack, keeps the op, the status and the body as it came.
+ */
+class OpFailure(private val op: String, val code: Int, val body: String) : RuntimeException(opFailureMessage(op, code, body)) {
+    override fun toString(): String = "OpFailure: $op failed http $code. ${body.ifBlank { "(empty body)" }}"
+}
+
+/** ⭐ The engine's own sentence stands alone; anything else keeps the op and the status in front of it. */
+internal fun opFailureMessage(op: String, code: Int, body: String): String {
+    val why = explainOpFailure(code, body)
+    return if (why == engineSays(body)) why.take(300) else "$op failed http $code. ${why.take(200)}"
+}
+
+/**
+ * ⚠ Pure: the sentence inside the backend's error body, `{"error":{"message":"Server Err: ...","type":"server_error"}}` (main.cpp and
+ * VideoEndpoint.hpp; one endpoint sends `{"error":"..."}`). Null when there is none: the caller then shows the body as it is.
+ */
+internal fun engineSays(body: String): String? {
+    if (!body.trimStart().startsWith("{")) return null
+    val error = runCatching { org.json.JSONObject(body).opt("error") }.getOrNull()
+    val said = (error as? org.json.JSONObject)?.opt("message") as? String ?: error as? String ?: return null
+    return said.trim().removePrefix("Server Err:").removePrefix("Invalid Arg:").trim().ifBlank { null }
+}
 
 /**
  * ⭐⭐⭐ **A backend that DIED, said as such** — rather than the exception the
@@ -167,8 +191,12 @@ class OpFailure(op: String, val code: Int, val body: String) :
  * offered as the first thing to try and not stated as the reason. When the
  * engine left a real error, that error leads.
  */
-internal fun explainOpFailure(code: Int, body: String): String {
+internal fun explainOpFailure(code: Int, raw: String): String {
+    // ⚠ Never blank: an answer without a word would leave the person an error with nothing after the colon.
+    val body = engineSays(raw) ?: raw.ifBlank { "The image engine gave no reason" }
     fp16Refused(body, BackendProcess.newestLaunch())?.let { return it }
+    // ⚠ Before [npuSpaceRefused]: a decode that could not map must not lower the whole model's budget.
+    if (BackendProcess.launchedNpuDecode) BackendProcess.npuDecodeFailed(died = code == -1)?.let { return it }
     npuSpaceRefused(
         body, BackendProcess.newestLaunch(), died = code == -1, lift = BackendProcess::liftDitMapCap,
         learn = BackendProcess::learnDitMapLimit, strike = BackendProcess::workingBufferStrike,

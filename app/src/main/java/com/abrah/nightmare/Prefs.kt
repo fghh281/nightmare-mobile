@@ -94,6 +94,7 @@ object Prefs {
         moreOptionsOpen = p.getBoolean(KEY_MORE_OPTIONS, false)
         samplingOpen = p.getBoolean(KEY_SAMPLING_OPEN, false)
         postOpen = p.getBoolean(KEY_POST_OPEN, false)
+        negativeOpen = p.getBoolean(KEY_NEGATIVE_OPEN, false)
         compareOriginal = p.getBoolean(KEY_COMPARE_ORIGINAL, false)
         wanStream = p.getBoolean(KEY_WAN_STREAM, false)
         heatPause = p.getBoolean(KEY_HEAT_PAUSE, false)
@@ -189,6 +190,18 @@ object Prefs {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(KEY_POST_OPEN, value).apply()
     }
 
+    /**
+     * ⭐ The Default view's Negative box, folded while it holds the model's own text (the owner, 2026-12-25): a first prompt page
+     * showed a block of words nobody had typed. True for good once a person opened it or wrote in it.
+     */
+    @Volatile var negativeOpen: Boolean = false
+        private set
+
+    fun setNegativeOpen(context: Context, value: Boolean) {
+        negativeOpen = value
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(KEY_NEGATIVE_OPEN, value).apply()
+    }
+
     /** ⭐ The output slider's other side: the look before (false) or the original. Compose state: the picture follows it at once. */
     var compareOriginal: Boolean by androidx.compose.runtime.mutableStateOf(false)
         private set
@@ -205,6 +218,7 @@ object Prefs {
     private const val KEY_HIDE_CHAT = "hide_chat"
     private const val KEY_MORE_OPTIONS = "more_options_open"
     private const val KEY_SAMPLING_OPEN = "sampling_open"
+    private const val KEY_NEGATIVE_OPEN = "negative_open"
     private const val KEY_POST_OPEN = "post_processing_open"
     private const val KEY_COMPARE_ORIGINAL = "compare_with_original"
 
@@ -529,7 +543,10 @@ object Prefs {
      */
     internal val GPU_FIRST_SOCS = setOf("SM8735", "SM8635")
 
-    /** ⚠ [KEY_DIT_GPU] held in memory: [DitGpu.wanted] is read with no Context. Loaded by [load], set by [setLowRam]. */
+    /**
+     * ⚠ [KEY_DIT_GPU] held in memory: [DitGpu.wanted] is read with no Context. Loaded by [load], set by [setLowRam].
+     * ⚠ Not the whole answer: where the switch stands is [DitGpu.switchOn], which adds a chip's own default.
+     */
     @Volatile var ditGpu: Boolean = false
         private set
 
@@ -697,7 +714,8 @@ object Prefs {
             heatPause = read(KEY_HEAT_PAUSE, false),
             runSound = read(KEY_RUN_SOUND, false),
             chipTemps = read(KEY_CHIP_TEMPS, false),
-            ditGpu = read(KEY_DIT_GPU, ditGpuDefault()),
+            // ⭐ The route's own answer, so the switch cannot read off on a phone whose Auto is on the GPU.
+            ditGpu = DitGpu.switchOn(),
             v69Npu = read(KEY_V69_NPU, true),
             ditTaesd = read(KEY_DIT_TAESD, true),
             ditSpectrum = read(KEY_DIT_SPECTRUM, false),
@@ -715,7 +733,8 @@ object Prefs {
             KEY_DIT_INT8_HMX -> ditInt8Hmx
             KEY_DIT_SPECTRUM -> ditSpectrum
             KEY_DIT_TAESD -> ditTaesd
-            KEY_DIT_GPU -> ditGpu
+            // ⚠ As it stood on screen: turned off where the chip's default had it on, the route moves too.
+            KEY_DIT_GPU -> DitGpu.switchOn()
             KEY_V69_NPU -> v69Npu
             else -> on
         }

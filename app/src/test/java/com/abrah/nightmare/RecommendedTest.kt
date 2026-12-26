@@ -42,9 +42,13 @@ class RecommendedTest {
     private val anime = Role.ANIME to "anima_turbo_1_2b"
     private val fastest = Role.FASTEST to V1_MODEL
     private val moss4 = Role.QUALITY to "moss_image_4step"
+    /** ⭐ The 8 Elite alone gets the merged file ([ModelSpec.fasterOf]). */
+    private val mossFast = Role.QUALITY to ModelCatalog.MOSS_FAST
 
     private val expected = mapOf(
-        listOf("SM8650", "SM8750", "SM8850", "SM8845", "SM8975") to
+        listOf("SM8750") to
+            listOf(mossFast, edit, anime, fastest, Role.SDXL to "sdxl_dreamshaper", Role.VIDEO to "wan22_ti2v_turbo"),
+        listOf("SM8650", "SM8850", "SM8845", "SM8975") to
             listOf(moss4, edit, anime, fastest, Role.SDXL to "sdxl_dreamshaper", Role.VIDEO to "wan22_ti2v_turbo"),
         listOf("SM8635", "SM8735") to listOf(moss4, edit, anime, fastest),
         // ⚠ MOSS is offered here, experimental, and never the pick before a real one has run it.
@@ -121,7 +125,7 @@ class RecommendedTest {
         // ⚠ Wan has none yet: its number was from an old version (2026-12-22).
         for (p in Recommended.picks(elite)) assertEquals(p.spec.id, p.spec.id != "wan22_ti2v_turbo", Recommended.timeOf(p.spec, elite) != null)
         // ⚠ These three were timed in INT8: it must be what the card's Auto takes, or the time is another route's.
-        for (id in listOf("moss_image_4step", "flux2_klein_4b", "anima_turbo_1_2b"))
+        for (id in listOf(ModelCatalog.MOSS_FAST, "moss_image_4step", "flux2_klein_4b", "anima_turbo_1_2b"))
             assertEquals(id, "NPU INT8", com.abrah.nightmare.ui.routeOf(ModelCatalog.byId(id)!!, elite, RunOn.AUTO))
         for (soc in listOf("SM8650", "SM8850", "SM8635", "SM8735", "SM8450", "SM8350")) {
             val c = caps(soc, DeviceProbe.SOC_TO_ARCH.getValue(soc), 12)
@@ -138,13 +142,13 @@ class RecommendedTest {
         }
         assertEquals(6, recommendedRows(picks, rows(emptySet())).size)
         val some = recommendedRows(picks, rows(setOf(V1_MODEL), loading = "flux2_klein_4b")).map { it.second.spec.id }
-        assertEquals(listOf("moss_image_4step", "anima_turbo_1_2b", "sdxl_dreamshaper", "wan22_ti2v_turbo"), some)
+        assertEquals(listOf(ModelCatalog.MOSS_FAST, "anima_turbo_1_2b", "sdxl_dreamshaper", "wan22_ti2v_turbo"), some)
         assertTrue(recommendedRows(picks, rows(picks.map { it.spec.id }.toSet())).isEmpty())
     }
 
     @Test
     fun theStartOffersTwoModelsOrNothing() {
-        assertEquals("moss_image_4step", Recommended.start(caps("SM8750", 79, 12))!!.quality.id)
+        assertEquals(ModelCatalog.MOSS_FAST, Recommended.start(caps("SM8750", 79, 12))!!.quality.id)
         assertEquals("z_image_turbo", Recommended.start(caps("SM8550", 73, 8))!!.quality.id)
         assertEquals(V1_MODEL, Recommended.start(caps("SM8450", 69, 8))!!.fastest.id)
         assertNull("the 888 has no second choice", Recommended.start(caps("SM8350", 68, 8)))
@@ -171,11 +175,13 @@ class RecommendedTest {
         assertFalse("settings from before", start(1000, 1000))
     }
 
-    /** ⭐ The pick becomes the selected model with Text to image open on it, and nothing downloads by itself. */
+    /** ⭐ The pick becomes the selected model with Text to image open on it and its download popup up; nothing downloads by itself. */
     @Test
     fun thePickIsSelectedAndItsFlowOpens() {
         file.edit().clear().commit(); installedAt(1000, 1000); Prefs.load(ctx)
         val before = SelectedModel.id
+        // ⚠ A chip that has a build of it: on an unknown one there is nothing to download, and no popup.
+        DeviceProbe.measuredForTest(caps("SM8650", 75, 12))
         val vm = HarnessViewModel(ctx)
         try {
             assertNull("the view is asked first", vm.startOffer)
@@ -184,8 +190,20 @@ class RecommendedTest {
             assertEquals(moss.id, SelectedModel.id)
             assertEquals("txt2img", vm.openedRecipeId)
             assertTrue(vm.canvas.workflow.graph.nodes.any { it.params["model"] == moss.id })
+            assertEquals(moss.id, (vm.missingModel as? HarnessViewModel.MissingModel.Checkpoint)?.offer?.id)
+            assertNull("only asked", vm.installing)
+            // ⭐ The notification question waits for the popup's answer: Download, whose popup stays up, or Not now.
+            vm.chooseDefaultView(MainView.NODES)
+            assertFalse("the popup is asking", vm.mayAskNotify)
+            vm.installing = moss.id
+            assertTrue("the download has begun", vm.missingModel != null && vm.mayAskNotify)
+            vm.installing = null
+            vm.dismissMissingModel() // Not now
+            assertTrue("not now", vm.mayAskNotify)
             assertNull(vm.missingModel)
+            assertNull(vm.runError)
+            assertEquals("txt2img", vm.openedRecipeId)
             assertFalse(Prefs.startModelAsk)
-        } finally { SelectedModel.set(ctx, before) }
+        } finally { SelectedModel.set(ctx, before); DeviceProbe.measuredForTest(null) }
     }
 }

@@ -34,7 +34,7 @@
          start outright. SPECIAL_USE is the honest type; this is a developer
          harness, not a media player or a data sync. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <!-- Keeps the CPU awake while a render runs with the screen off (RunWakeLock). -->
+    <!-- Keeps the CPU awake while a render or a download runs with the screen off (RunWakeLock). -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
@@ -81,8 +81,13 @@
          as soon as the node returns; streaming them into the encoder instead of
          holding all 49 is the real fix and is not built.
          docs/NEODRAGON.md -->
+    <!-- ⭐ android:name, NightmareApp: there for the app's own language (AppLanguage.kt).
+         Toasts and the run and download notifications are read from the Application,
+         and it hands them out in the language chosen in Settings. -->
     <application
+        android:name=".NightmareApp"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:largeHeap="true"
         android:label="@string/app_name"
         android:localeConfig="@xml/locales_config"
@@ -93,6 +98,12 @@
         tools:targetApi="31"
         xmlns:tools="http://schemas.android.com/tools"
         android:usesCleartextTraffic="true">
+        <!-- ⭐⭐ ONNX Runtime's package starts a sender of usage data to Microsoft here, at every app start. This app sends
+             none: without this provider theirs never starts (Onnx.kt, OnnxTelemetryTest). -->
+        <provider
+            android:name="ai.onnxruntime.TelemetryInitializer"
+            android:authorities="${applicationId}.onnxruntime_telemetry_initializer"
+            tools:node="remove" />
         <!-- ⚠⚠⚠ THE HEXAGON DSP IS REACHED THROUGH A VENDOR LIBRARY, AND FROM
              targetSdk 31 AN APP MUST NAME IT HERE.
 
@@ -158,9 +169,19 @@
              ⚠ And no double hyphen may appear in this comment: XML forbids it
              inside a comment, and the manifest merger reports it only as
              "Error parsing AndroidManifest.xml" with no line number. -->
+        <!-- ⭐ configChanges: the app draws its own language (LanguageActivity.kt), so a
+             change of language must not make Android restart the screen as well. With
+             these three handled Android tells the screen, and the screen restarts itself
+             once; a pick in Settings would otherwise restart it twice.
+             ⚠ screenLayout belongs to a language change: the first time an app gets a
+             language of its own, Android works that field out again too (read in
+             Android's source and reported by another app's developers on an emulator;
+             not measured on a phone here).
+             ⚠ Rotation and resizing still restart the screen: they change screenSize. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:configChanges="locale|layoutDirection|screenLayout"
             android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize"
             android:label="@string/app_name"

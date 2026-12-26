@@ -103,7 +103,14 @@ class UnknownChipGateTest {
             assertNull("$id: the DiT floor stays v73", moss.builds.firstOrNull { it.runsOn(gen2.copy(arch = 69, soc = "SM8450")) })
             assertNotNull("$id on the 8 Gen 3", moss.buildFor(gen2.copy(arch = 75, soc = "SM8650")))
         }
-        assertNull("Qwen Image 2.1 stays v75", ModelCatalog.byId("qwen_image_2_1")!!.buildFor(gen4s))
+        // ⭐ Qwen Turbo: the two with a right fp16 unit, and none of the others (their decode is minutes on the CPU)
+        val qwen = ModelCatalog.byId("qwen_image_2_1_turbo")!!
+        for (c in listOf(gen2, gen2.copy(soc = "SM7675"))) {
+            assertNotNull("Qwen Turbo on ${c.soc}", qwen.buildFor(c))
+            assertTrue("Qwen Turbo on ${c.soc} says experimental", qwen.v73ExperimentalOn(c))
+        }
+        for (c in listOf(gen3s, gen4s, gen2.copy(soc = "SM7750", vtcmMb = 4, measured = true))) assertNull("Qwen Turbo on ${c.soc}", qwen.buildFor(c))
+        assertNull("the Qwen Image 2.1 base stays v75", ModelCatalog.byId("qwen_image_2_1")!!.buildFor(gen4s))
     }
 
     /** ⚠ Anything that is not a Snapdragon part gets no guess at all. */
@@ -146,8 +153,8 @@ class UnknownChipGateTest {
         // A file at its exact size is kept; any other size (a 2.50 one) is fetched again.
         val dir = java.nio.file.Files.createTempDirectory("qnnrt").toFile()
         val stub = "libQnnHtpV79Stub.so"
-        java.io.RandomAccessFile(java.io.File(dir, stub), "rw").use { it.setLength(QnnPack.FILES.getValue(stub).first) }
-        java.io.RandomAccessFile(java.io.File(dir, "libQnnHtp.so"), "rw").use { it.setLength(3_978_976L) }
+        sparseFile(java.io.File(dir, stub), QnnPack.FILES.getValue(stub).first)
+        sparseFile(java.io.File(dir, "libQnnHtp.so"), 3_978_976L)
         assertEquals(QnnPack.FILES.getValue("libQnnHtp.so").first, QnnPack.missingBytes(dir, listOf(stub, "libQnnHtp.so")))
         dir.deleteRecursively()
     }
@@ -188,7 +195,7 @@ class UnknownChipGateTest {
      * ⭐⭐ GitHub #85: a MediaTek phone (MT6835) read as an unknown chip at the v68 floor, was offered every flow and
      * the `_min` builds, and failed every launch with `QnnDsp No Snapdragon SOC detected`. A chip KNOWN not to be a
      * Snapdragon now gets no NPU build and no NPU-only flow; a Snapdragon, or a chip that says nothing, is unaffected.
-     * ⚠ Text to image and Image to image stay open (Saved #7881-7883): an imported SDXL MNN or SD 1.5 CPU model renders
+     * ⚠ Text to image and Image to image stay open (Saved #7881-7883): an imported SDXL MNN model renders
      * them on the GPU or CPU on any chip. Dimming every flow was too wide. ⭐ Upscale runs on the GPU there, so it is open too.
      */
     @Test

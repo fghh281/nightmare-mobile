@@ -177,7 +177,7 @@ Three switches the same as LocalDream's, whose defaults are set **from your phon
 | switch | default | what it does |
 |---|---|---|
 | **SDXL low RAM mode** | on under 16 GB, off at 16 GB+ | Loads each part of an SDXL model on demand and frees it after use. Required under 16 GB, so there it is always on and cannot be turned off: without it SDXL fills the phone's memory and Android closes your apps. Disables the live preview while it renders |
-| **Anima low RAM mode** | on under 16 GB, off at 16 GB+ | The same, for Anima |
+| **Anima low RAM mode** | on under 16 GB, off at 16 GB+ | The same for the Anima models (not Anima DiT), but you can turn it off on any phone |
 | **Anima DiT sequential loading** | off | Only with Anima low RAM mode: never keeps both halves of Anima's model in memory at once. Turn it on if you have 12 GB and Anima still cannot run. Slower per step |
 | **Video: stream the model** | off | Wan reads its model from storage step by step instead of holding it in memory. About 30% slower. Turn it on if your videos come out as a coloured grid or noise. Some clips stream whichever way it is set, and the run log says so: clips too big to hold, every clip below an 8 Elite, Wan 2.2 14B and MiniMax H3 |
 
@@ -223,7 +223,7 @@ own kernels instead, a 40 MB download the first time (MOSS adds its 89 MB decode
 HexAnima's way, with the CPU as the fallback. Each model is converted once on the phone: Anima in about 20 seconds; MOSS
 in a few minutes, into a 12 GB copy kept beside its original files. With the switch on, MOSS-Image SFT can be downloaded
 on these phones (it is otherwise for the 8 Gen 3 and newer). MOSS on this route has no
-negative prompt or CFG and takes one LoRA. If a render fails, the app turns the switch off, says so, and the next Run
+negative prompt or CFG and takes one LoRA. It runs at up to 8 steps, but not at 7, which came out soft with a woven pattern: a saved 7 runs as 8. If a render fails, the app turns the switch off, says so, and the next Run
 uses the GPU or CPU. Being tested on these phones.
 
 Wan 2.2 Turbo is experimental here: tested on another phone set up to run like these, not on a real one yet.
@@ -241,8 +241,8 @@ at 1024 x 1024 takes about 4 minutes this way, slower than its NPU.
 
 | switch | default | what it does |
 |---|---|---|
-| **Use the GPU for DiT models** | off | FLUX.2 Klein 4B and NitroFusion 2 render on the GPU. On the 8s Gen 4 and 8s Gen 3 it is on by default, but Klein 4B uses the NPU there unless you pick the GPU under **⋮ → Run on**. A second engine (23 MB) and the Q4_0 model download the first time. Turned off again, the NPU runs that Q4_0 as it is, with nothing to download or repair. For the NPU's own faster build, delete the model and download it again with the switch off. Both engines stay on the phone, so switching back and forth downloads nothing after the first time. A Klein edit with reference pictures still runs on the NPU, where the GPU ran out of memory at 1024x1024 |
-| **Fast decoder** | on | Turns the finished picture into pixels with a tiny decoder (taef2, taef1, taew2_1) in under 30 seconds at 1024 x 1024. For models on the GPU, and Z-Image and Anima on the 8s Gen 3 and 8s Gen 4. Off uses the full decoder, which takes minutes there |
+| **Use the GPU for DiT models** | off | FLUX.2 Klein 4B and NitroFusion 2 render on the GPU. On the 8s Gen 4, 8s Gen 3 and 7 Gen 4 it is on by default, but Klein 4B uses the NPU there unless you pick the GPU under **⋮ → Run on**. A second engine (23 MB) and the Q4_0 model download the first time. Turned off again, the NPU runs that Q4_0 as it is, with nothing to download or repair. For the NPU's own faster build, delete the model and download it again with the switch off. Both engines stay on the phone, so switching back and forth downloads nothing after the first time. A Klein edit with reference pictures still runs on the NPU, where the GPU ran out of memory at 1024x1024 |
+| **Fast decoder** | on | Turns the finished picture into pixels with a tiny decoder (taef2, taef1, taew2_1) in under 30 seconds at 1024 x 1024. For models on the GPU, and Z-Image and Anima on the 8s Gen 3, 8s Gen 4 and 7 Gen 4. Off uses the full decoder, which takes minutes there |
 
 ### Keep rendering in the background
 

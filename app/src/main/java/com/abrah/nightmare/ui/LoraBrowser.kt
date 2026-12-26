@@ -53,6 +53,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
@@ -100,9 +101,9 @@ fun LoraBrowserContent(
     initialTarget: Target,
     /** File names in `_loras` — what "Added" is decided by. */
     installed: Set<String>,
-    /** The browser's download in flight: version id → progress. */
+    /** The browser's download in flight: its file's key ([Version.fetchKey]) → progress. */
     fetch: Pair<String, ModelInstaller.Progress>?,
-    /** Why the last download failed, by version id. */
+    /** Why the last download failed, by its file's key ([Version.fetchKey]). */
     fetchError: Pair<String, Throwable>?,
     /** Another download is running — every Download is disabled (one at a time, §8.1). */
     busy: Boolean,
@@ -119,6 +120,8 @@ fun LoraBrowserContent(
     onDownloadCheckpoint: (label: String, version: Version, target: Target) -> Unit = { _, _, _ -> },
     /** ⭐ Checkpoints downloaded whose import failed after it ([com.abrah.nightmare.CheckpointInstall.keptKeys]): Repair imports them. */
     kept: Set<String> = emptySet(),
+    /** ⭐ Delete in the ⋮ of a [kept] version's card, after its confirm: the download goes. */
+    onDeleteKept: (label: String, version: Version) -> Unit = { _, _ -> },
     /** ⭐ Checkpoints: the key link opens Settings on its CivitAI key ([SettingsFocus.CIVITAI_KEY]). */
     onOpenKeySettings: () -> Unit = {},
     search: suspend (Source, Target, String, Sort, String?) -> Page = { src, t, q, s, c ->
@@ -214,6 +217,7 @@ fun LoraBrowserContent(
         LoraDetail(
             shown, target, shownInstalled, fetch, fetchError, busy, civitaiKey, onSaveKey, download, onCancel,
             details = details, onBack = { selected = null }, sizeCap = sizeCap, kept = if (checkpoints) kept else emptySet(),
+            onDeleteKept = onDeleteKept,
         )
         return@Column
     }
@@ -393,9 +397,15 @@ private fun failureText(e: Throwable): String = when (e) {
     is LoraSources.Failure.NeedsKey -> stringResource(R.string.lb_err_key)
     is LoraSources.Failure.BadKey -> stringResource(R.string.lb_err_bad_key)
     is LoraSources.Failure.Gated -> stringResource(R.string.lb_err_gated)
+    is LoraSources.Failure.OtherFamily -> stringResource(R.string.lb_err_other_family, e.family)
     is LoraSources.Failure.EarlyAccess ->
         e.until?.let { stringResource(R.string.lb_early_access_until, it.substringBefore('T')) }
             ?: stringResource(R.string.lb_early_access)
+    // ⚠ Before [neverAnswered], which asks the causes: a download that dropped at 800 MB read "Could not reach the site".
+    is ModelInstaller.GaveUp -> {
+        val context = LocalContext.current
+        remember(e, context) { ModelInstaller.whyFailed(context, e) }
+    }
     // ⚠ Review round 2, network-clients-1: only a connection that never answered is "Could not reach the site". A full
     // phone, a damaged download, a refused import or an HTTP code came from a site that WAS reached: their own sentence.
     else -> if (neverAnswered(e)) stringResource(R.string.lb_err_network, e.message ?: e.javaClass.simpleName)
@@ -506,6 +516,7 @@ private fun ColumnScope.LoraDetail(
     onBack: () -> Unit,
     sizeCap: Long = LoraSources.MAX_LORA_BYTES,
     kept: Set<String> = emptySet(),
+    onDeleteKept: (String, Version) -> Unit = { _, _ -> },
 ) {
     val uri = LocalUriHandler.current
     val full by produceState<Result<Hit>?>(initialValue = if (hit.versions.isNotEmpty()) Result.success(hit) else null, hit) {
@@ -550,7 +561,7 @@ private fun ColumnScope.LoraDetail(
             // ⭐ Audit A13-7: none of its files is one the app reads; the page was empty and said nothing.
             result.getOrThrow().versions.isEmpty() -> item { Status(stringResource(R.string.lb_none_importable)) }
             else -> items(result.getOrThrow().versions, key = { it.id }) { v ->
-                VersionCard(hit, v, installed, fetch, fetchError, busy, civitaiKey, onSaveKey, onDownload, onCancel, sizeCap, kept)
+                VersionCard(hit, v, installed, fetch, fetchError, busy, civitaiKey, onSaveKey, onDownload, onCancel, sizeCap, kept, onDeleteKept)
             }
         }
     }
@@ -571,10 +582,12 @@ private fun VersionCard(
     onCancel: () -> Unit,
     sizeCap: Long = LoraSources.MAX_LORA_BYTES,
     kept: Set<String> = emptySet(),
+    onDeleteKept: (String, Version) -> Unit = { _, _ -> },
 ) {
     val file = v.file
     val here = com.abrah.nightmare.LoraInstall.isHere(file, installed)
-    val progress = fetch?.takeIf { it.first == v.id }?.second
+    // ⚠ By the file's own key ([Version.fetchKey]): a Hugging Face version id is the same in every repo.
+    val progress = fetch?.takeIf { it.first == v.fetchKey }?.second
     val tooLarge = file != null && file.bytes > sizeCap
     val size = file?.let { "${it.bytes shr 20} MB" }
     val waiting = com.abrah.nightmare.CheckpointInstall.keyOf(v) in kept
@@ -591,6 +604,8 @@ private fun VersionCard(
         v.baseModel.takeIf { it.isNotBlank() },
         v.trigger.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.lb_trigger, it.joinToString(", ")) },
     ).joinToString(" · ")
+    // ⭐ Delete on a kept download ASKS first, as every Delete on Models (`docs/UI.md` §8.2).
+    var deleting by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         DownloadCard(
             title = v.name,
@@ -602,13 +617,19 @@ private fun VersionCard(
             when {
                 progress != null -> StudioOutlinedButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }
                 here -> StudioOutlinedButton(onClick = {}, enabled = false) { Text(stringResource(R.string.lb_added)) }
-                else -> StudioButton(
-                    onClick = { onDownload(hit.name, v) },
-                    enabled = !busy && file != null && !tooLarge && !v.earlyAccess,
-                ) { Text(stringResource(if (waiting) R.string.repair else R.string.download)) }
+                // ⚠ ONE Row: the card lays its action out as a single child.
+                else -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    // ⭐ A kept download: the ⋮ with Delete of a stopped download's row ([AddonCard], [DeleteMenu]), then
+                    // Repair where Download is on its siblings. It went only with Settings, Clean temp files.
+                    if (waiting) DeleteMenu(busy = busy, onDelete = { deleting = true })
+                    StudioButton(
+                        onClick = { onDownload(hit.name, v) },
+                        enabled = !busy && file != null && !tooLarge && !v.earlyAccess,
+                    ) { Text(stringResource(if (waiting) R.string.repair else R.string.download)) }
+                }
             }
         }
-        val err = fetchError?.takeIf { it.first == v.id }?.second
+        val err = fetchError?.takeIf { it.first == v.fetchKey }?.second
         if (err != null) {
             // ⚠ The view model already `ErrorReport.record`s a non-site failure.
             ErrorNotice(failureText(err), Modifier.fillMaxWidth(), reportable = err !is LoraSources.Failure)
@@ -616,6 +637,18 @@ private fun VersionCard(
                 CivitaiKeyField(civitaiKey, onSaveKey)
             }
         }
+    }
+    if (deleting) {
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        // ⚠ The site's figure, as the card's status line has it; the file's own when the site lists none for the version now.
+        val mb = remember(v.id) { (file?.bytes ?: com.abrah.nightmare.CheckpointInstall.keptBytes(ctx, v)) shr 20 }
+        // ⭐ The title and the body of Mr.J's Delete (a download the phone holds whole): what it frees, what getting it back costs.
+        ConfirmDelete(
+            title = stringResource(R.string.models_delete_title, hit.name + " " + v.name),
+            body = stringResource(R.string.models_delete_downloaded_body, mb, mb),
+            onConfirm = { onDeleteKept(hit.name, v) },
+            onDismiss = { deleting = false },
+        )
     }
 }
 
@@ -697,12 +730,7 @@ private object ThumbCache {
     fun get(url: String): ImageBitmap? = cache.get(url)
 
     fun load(url: String): ImageBitmap? = runCatching {
-        val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
-            connectTimeout = 10_000
-            readTimeout = 15_000
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "NightmareMobile")
-        }
+        val conn = LoraSources.openThumb(url) ?: return@runCatching null
         try {
             if (conn.responseCode !in 200..299) return@runCatching null
             val bytes = conn.inputStream.use { thumbBytes(conn.contentType, conn.contentLengthLong, it) } ?: return@runCatching null

@@ -76,4 +76,38 @@ class StagedLibsTest {
         val want = music.FILES.associate { music.jniName(it.first) to it.third } + music.FLASH_FILES.associate { music.flashJniName(it.first) to it.third }
         assertEquals(want, StagedLibs.musicPins(source("music/MusicEngine.kt")))
     }
+
+    /** ⭐ Qwen Image 2.1's fused blocks are on in the engine and were checked in INT8 only: 16-bit must turn them off. */
+    @Test fun anEngineThatFusesQwenNeedsAnAppThatSaysNoFor16Bit() {
+        val on = """static const bool on = [] { const char* e = getenv("NM_QWEN21_FUSED"); return e == nullptr || strcmp(e, "0") != 0; }();"""
+        val key = """const val QWEN21_FUSED_KEY = "NM_QWEN21_FUSED""""
+        val off = """if (spec?.family == Family.QWEN21 && !int8) mapOf(QWEN21_FUSED_KEY to "0") else emptyMap()"""
+        val app = "$key\nunitEnv(spec) + qwenFusedEnv(spec, int8)\n$off"
+        assertEquals("an engine without them", emptyList<String>(), StagedLibs.fusedProblems("another patch", ""))
+        assertEquals(emptyList<String>(), StagedLibs.fusedProblems(on, app))
+        assertEquals("an app that knows nothing of it", 1, StagedLibs.fusedProblems(on, "").size)
+        assertEquals("written and never added to a launch", 1, StagedLibs.fusedProblems(on, "$key\n$off").size)
+    }
+
+    /** The pinned engines' own lists against this app, as the build checks them. */
+    @Test fun thePinnedEnginesFitThisApp() {
+        val root = listOf(File("."), File("..")).first { File(it, "backend-patches/dit/series").isFile }
+        val app = StagedLibs.kotlin(listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory })
+        assertTrue("the app's sources are read", "object BackendProcess" in app)
+        for (list in listOf("series", "series-gpu")) {
+            val patches = StagedLibs.listedPatches(root, File(root, "backend-patches/dit/$list"))
+            assertEquals(list, emptyList<String>(), StagedLibs.fusedProblems(patches, source("BackendProcess.kt")))
+            assertEquals(list, emptyList<String>(), StagedLibs.snapRefProblems(patches, app))
+        }
+    }
+
+    /** ⭐ An engine from before dit/193 ignores SnapRef's strength and Art style without a word. */
+    @Test fun snapRefStrengthNeedsAnEngineThatReadsIt() {
+        val app = """val env = mapOf("NM_SNAPREF_STRENGTH" to "0.5")"""
+        val engine = """+    const char* e = getenv("NM_SNAPREF_STRENGTH");"""
+        assertEquals("an app without them", emptyList<String>(), StagedLibs.snapRefProblems("", "SnapRef"))
+        assertEquals(emptyList<String>(), StagedLibs.snapRefProblems(engine, app))
+        assertEquals("an engine that reads only the older name", 1, StagedLibs.snapRefProblems("""+ env("NM_SNAPREF_MODE")""", app).size)
+        assertEquals("a patch that takes them out does not count", 1, StagedLibs.snapRefProblems(engine.replace("+ ", "- "), app).size)
+    }
 }

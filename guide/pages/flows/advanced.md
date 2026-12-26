@@ -1,3 +1,8 @@
+---
+title: "LoRA, ControlNet and IP-Adapter on Android"
+description: "Use LoRAs, ControlNet and an IP-Adapter reference picture with SD 1.5 and SDXL on the phone, chosen for each picture."
+---
+
 # Advanced: LoRA, ControlNet and IP-Adapter
 
 *Text to image and image to image on a **Swap** model (SD 1.5 or SDXL), with all three tools on
@@ -14,8 +19,8 @@ Pick a type (**canny**, **depth** or **openpose**) in the ControlNet tile. The p
 is **wired into the generator's `control` input** so you can see it on the canvas:
 
 - In **image to image**, the photo you are re-imagining is wired in. ControlNet follows it.
-- In **text to image**, a new **image** node appears, wired in; tap it (or **Choose** in the
-  tile) and pick the control picture.
+- In **text to image**, a new **image** node appears, wired in; tap it (or **Choose picture**
+  in the tile) and pick the control picture.
 
 To use a **different** control picture, tap **Replace** in the tile, or change the picture on
 its image node on the canvas. Replace puts the picture into the control's own image node. It
@@ -28,7 +33,7 @@ empties the control's image node and keeps it, so the next picture goes back int
 
 Pick **plus** (subject and style) or **face** in the IP-Adapter tile. A new **image** node is
 wired into the generator's `reference` input. Choose the reference picture there or with
-**Choose** in the tile. **none** switches it off again and removes that image node. While a
+**Choose picture** in the tile. **none** switches it off again and removes that image node. While a
 tile has no picture it shows a **+**.
 
 You can also wire pictures in on the canvas: dragging an image into the generator's

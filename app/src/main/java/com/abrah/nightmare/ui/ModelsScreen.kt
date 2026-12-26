@@ -81,33 +81,38 @@ data class ToolRow(
      * is installed ([com.abrah.nightmare.music.MusicNode.saysNotHere] is the rule).
      */
     val npuWrong: Boolean = false,
+    /** ⭐ On the processor here with no NPU to blame: the engine has no file for it ([com.abrah.nightmare.music.MusicNode.saysCpuOnly]). */
+    val cpuOnly: Boolean = false,
     /**
      * ⭐ downloads-5: a stopped download's bytes are here ([com.abrah.nightmare.ModelFiles.partial]): the card says
      * "Incomplete", its button Repair, and ⋮ has Delete, as a half-present catalogue model ([ModelRow.partial]).
      * [onDisk] is then what those bytes take.
      */
     val partial: Boolean = false,
+    /** ⭐ ACE-Step's Run on pick, null where there is no choice ([com.abrah.nightmare.music.MusicNode.runOnPick]). */
+    val runOn: com.abrah.nightmare.RunOn? = null,
 )
 
 /**
- * ⚠ Pure: the line a music card adds to its text, or null: it runs on the processor here ([ToolRow.onCpu]), or not at
+ * ⚠ Pure: the line a music card adds to its text, or null: it runs on the processor here ([ToolRow.onCpu], [ToolRow.cpuOnly]), or not at
  * all because this chip's NPU gets its sound wrong ([ToolRow.npuWrong]).
  */
-internal fun musicNoteRes(onCpu: Boolean, npuWrong: Boolean): Int? = when {
+internal fun musicNoteRes(onCpu: Boolean, npuWrong: Boolean, cpuOnly: Boolean = false): Int? = when {
     onCpu -> R.string.music_on_cpu
     npuWrong -> R.string.music_not_here
+    cpuOnly -> R.string.music_cpu_only
     else -> null
 }
 
 /** A music card's text, with that line ([musicNoteRes]). */
 @Composable
 internal fun musicDetail(@androidx.annotation.StringRes about: Int, row: ToolRow): String =
-    musicDetail(stringResource(about), row.onCpu, row.npuWrong)
+    musicDetail(stringResource(about), row.onCpu, row.npuWrong, row.cpuOnly)
 
 /** ...and for a card whose text is not one string by itself: an import's names its kind. */
 @Composable
-internal fun musicDetail(about: String, onCpu: Boolean, npuWrong: Boolean): String =
-    about + (musicNoteRes(onCpu, npuWrong)?.let { " " + stringResource(it) } ?: "")
+internal fun musicDetail(about: String, onCpu: Boolean, npuWrong: Boolean, cpuOnly: Boolean = false): String =
+    about + (musicNoteRes(onCpu, npuWrong, cpuOnly)?.let { " " + stringResource(it) } ?: "")
 
 /**
  * ⭐ What a music model's card offers besides Delete: the Download (or Repair) button, Use, or the line that says this
@@ -119,12 +124,12 @@ internal data class MusicCardOffer(val download: Boolean, val use: Boolean, val 
  * ⚠ Pure: [MusicCardOffer] for a model this chip [runs] or not ([ToolRow.supported], which the view model reads from
  * [com.abrah.nightmare.music.MusicNode.runsOn]) and that is [installed] or not. ONE rule for every music card
  * ([MusicModelCard], and an import's): a model the chip does not run offers no download and no Use, and says so while it
- * is not installed. ⚠ Each card wrote its own, and XL's, Flash's and an imported YuE2's kept Use on such a chip (a model
+ * is not installed, or while its text gives no reason of its own ([saysWhy]: an installed Flash below v79). ⚠ Each card wrote its own, and XL's, Flash's and an imported YuE2's kept Use on such a chip (a model
  * downloaded before the chip's NPU was found to get songs wrong, or before this phone's own self-test failed): the Music
  * node's Model list no longer had the model and the run refused it. A control that does nothing is not shown.
  */
-internal fun musicCardOffer(runs: Boolean, installed: Boolean): MusicCardOffer =
-    MusicCardOffer(download = runs && !installed, use = runs && installed, cannotRun = !runs && !installed)
+internal fun musicCardOffer(runs: Boolean, installed: Boolean, saysWhy: Boolean = true): MusicCardOffer =
+    MusicCardOffer(download = runs && !installed, use = runs && installed, cannotRun = !runs && (!installed || !saysWhy))
 
 /**
  * ⭐ The card of a music model that not every chip runs (XL, YuE2, Flash, YuE2's covers): [AddonCard] with what
@@ -140,7 +145,7 @@ private fun MusicModelCard(
     onDelete: () -> Unit,
     onUse: () -> Unit,
 ) {
-    val offer = musicCardOffer(row.supported, row.installed)
+    val offer = musicCardOffer(row.supported, row.installed, saysWhy = row.npuWrong)
     AddonCard(
         title = row.label,
         detail = detail,
@@ -305,6 +310,8 @@ fun ModelsScreen(
     onRename: (ModelSpec, String) -> Unit = { _, _ -> },
     /** ⭐ Run on for one DiT model ([RunOnDialog], [com.abrah.nightmare.DitRoute]). */
     onRunOn: (ModelSpec, com.abrah.nightmare.RunOn) -> Unit = { _, _ -> },
+    /** ⭐ The same for a music model, by its Model value. */
+    onRunOnMusic: (String, com.abrah.nightmare.RunOn) -> Unit = { _, _ -> },
     /** ⭐ ⋮ "Test the NPU" ([com.abrah.nightmare.HarnessViewModel.diagnoseBlank]), on a [ModelRow.noHmx] row. */
     onTestNpu: (ModelSpec) -> Unit = {},
     /** ⭐ ⋮ "8-step speed-up" on a MOSS import ([com.abrah.nightmare.HarnessViewModel.toggleMossSpeed]). */
@@ -429,6 +436,8 @@ fun ModelsScreen(
     /** ⭐ [com.abrah.nightmare.HarnessViewModel.mrjStale]. */
     mrjStale: Boolean = false,
     onLoadMrj: (Boolean) -> Unit = {},
+    /** ⭐ His tab left the screen ([com.abrah.nightmare.HarnessViewModel.leftMrjTab]): the "could not refresh" sentence goes with it. */
+    onLeaveMrj: () -> Unit = {},
     onInstallMrj: (com.abrah.nightmare.MrjCatalog.Entry) -> Unit = {},
     onDeleteMrj: (com.abrah.nightmare.MrjCatalog.Entry) -> Unit = {},
     onUseMrj: (com.abrah.nightmare.MrjCatalog.Entry) -> Unit = {},
@@ -531,6 +540,8 @@ fun ModelsScreen(
     var deleting by remember { mutableStateOf<ModelSpec?>(null) }
     // ⭐ The model whose Run on dialog is open ([RunOnDialog]).
     var runOnFor by remember { mutableStateOf<ModelSpec?>(null) }
+    // A music model's: its Model value, the name shown, the pick in force.
+    var musicRunOnFor by remember { mutableStateOf<Triple<String, String, com.abrah.nightmare.RunOn>?>(null) }
     var renaming by remember { mutableStateOf<ModelSpec?>(null) }
     // ⚠ The same pattern for the other catalogue: ONE owner of the confirm, so
     // there is exactly one place that can delete an upscaler. It shipped
@@ -587,7 +598,7 @@ fun ModelsScreen(
                         // ⚠ The PHASE, not a percentage: a zip's uncompressed
                         // size is unknown until it is read, so there is no
                         // honest percentage to show during the unpack.
-                        importProgress?.phase ?: stringResource(R.string.importing_working),
+                        importProgress?.let { com.abrah.nightmare.phaseText(androidx.compose.ui.platform.LocalContext.current, it.phase) } ?: stringResource(R.string.importing_working),
                         style = NoteTextStyle,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -805,6 +816,8 @@ fun ModelsScreen(
                                 onInstall = onInstallMusic,
                                 onDelete = { deletingMusic = true },
                                 onUse = { onUseMusic(com.abrah.nightmare.music.MusicNode.TURBO) },
+                                musicRunOn = music.runOn,
+                                onMusicRunOn = { musicRunOnFor = music.runOn?.let { Triple(com.abrah.nightmare.music.MusicNode.TURBO, music.label, it) } },
                             )
                         }
                     })
@@ -833,7 +846,7 @@ fun ModelsScreen(
                     if (musicFlash != null) add(ModelHit(musicFlash.label, MUSIC_WORDS, musicFlash.installed) {
                         item {
                             MusicModelCard(
-                                musicFlash, stringResource(R.string.music_flash_about), busy, onCancel,
+                                musicFlash, musicDetail(R.string.music_flash_about, musicFlash), busy, onCancel,
                                 onInstall = onInstallMusicFlash,
                                 onDelete = { deletingMusicFlash = true },
                                 onUse = { onUseMusic(com.abrah.nightmare.music.MusicNode.FLASH) },
@@ -855,7 +868,7 @@ fun ModelsScreen(
                         item(key = "music_import_" + row.name) {
                             AddonCard(
                                 title = row.name.removeSuffix(".gguf"),
-                                detail = musicDetail(stringResource(R.string.music_import_about, row.kindLabel), onCpu = false, npuWrong = row.npuWrong),
+                                detail = musicDetail(stringResource(R.string.music_import_about, row.kindLabel), row.onCpu, row.npuWrong, row.cpuOnly),
                                 installed = true,
                                 sizeBytes = row.bytes,
                                 busy = busy,
@@ -865,6 +878,8 @@ fun ModelsScreen(
                                 onDelete = { deletingMusicImport = row },
                                 // ⚠ An imported YuE2 where YuE2 does not run: no Use, as the shipped one's card ([musicCardOffer]).
                                 onUse = { onUseMusic(com.abrah.nightmare.music.MusicImports.idOf(row.name)) }.takeIf { musicCardOffer(row.runs, installed = true).use },
+                                musicRunOn = row.runOn,
+                                onMusicRunOn = { musicRunOnFor = row.runOn?.let { Triple(com.abrah.nightmare.music.MusicImports.idOf(row.name), row.name.removeSuffix(".gguf"), it) } },
                             )
                         }
                     })
@@ -906,6 +921,16 @@ fun ModelsScreen(
         // page, so a shared state opened Tools scrolled to row 25 of All, with its note off screen.
         // ⭐ Mr.J's list is read when his tab opens; a search needs it too.
         if (mrjRows != null && kind == ModelKind.ALL && query.isNotBlank()) androidx.compose.runtime.LaunchedEffect(Unit) { if (mrjRows.isEmpty()) onLoadMrj(false) }
+        // ⭐ His tab leaving the screen (another tab, a family or the Music page, Flows or Results, Models closed) is told
+        // once, here. ⚠ Not from the list's header item: that leaves composition each time it scrolls away, which is how
+        // the "could not refresh" sentence was lost (review round 3, second reading). ⚠ Not a rotation: the tab comes back.
+        if (fp == null && !musicPage && kind == ModelKind.MRJ && mrjRows != null) {
+            val leave by androidx.compose.runtime.rememberUpdatedState(onLeaveMrj)
+            val activity = activityOf(androidx.compose.ui.platform.LocalContext.current)
+            androidx.compose.runtime.DisposableEffect(Unit) {
+                onDispose { if (activity?.isChangingConfigurations != true) leave() }
+            }
+        }
         val upscalerNames = upscalers.associate { u -> u.spec.id to (u.spec.labelRes?.let { stringResource(it) } ?: u.spec.label) }
         val listState = remember(kind, fp, musicPage) { androidx.compose.foundation.lazy.LazyListState() }
         LazyColumn(
@@ -1480,6 +1505,7 @@ fun ModelsScreen(
         )
     }
     runOnFor?.let { spec -> RunOnDialog(spec, onPick = { onRunOn(spec, it) }, onDismiss = { runOnFor = null }) }
+    musicRunOnFor?.let { (model, label, pick) -> MusicRunOnDialog(label, pick, onPick = { onRunOnMusic(model, it) }, onDismiss = { musicRunOnFor = null }) }
     deleting?.let { spec ->
         val row = rows.firstOrNull { it.spec.id == spec.id } ?: wans.firstOrNull { it.spec.id == spec.id }
         // ⭐ TG-023: files another model reads by reference stay (they move to it); said before the Delete.
@@ -1616,7 +1642,7 @@ internal fun DownloadCard(
                         // §7.6) — never a figure of completed files, which froze
                         // at 295 MB for twenty minutes on the video row.
                         if (progress != null && progress.total > 0) {
-                            stringResource(R.string.mb_of_total, mb(progress.done), mb(progress.total))
+                            sizeOfTotal(progress.done, progress.total)
                         } else {
                             status
                         },
@@ -1661,7 +1687,7 @@ internal fun DownloadCard(
                     LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
                 }
                 // ⭐ The phase under the bar: which file, or "extracting".
-                Text(progress.phase, style = NoteTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(com.abrah.nightmare.phaseText(androidx.compose.ui.platform.LocalContext.current, progress.phase), style = NoteTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         }
@@ -1867,6 +1893,19 @@ internal fun ToolCard(
 }
 
 private fun mb(bytes: Long): Long = bytes shr 20
+
+/**
+ * ⚠ The activity a composable is drawn in, or null. Through a sheet too: Models is in its own window, whose context wraps
+ * the activity's. For telling a rotation (`isChangingConfigurations`, the screen comes back) from the screen being left.
+ */
+private fun activityOf(context: android.content.Context): android.app.Activity? {
+    var c: android.content.Context? = context
+    while (c is android.content.ContextWrapper) {
+        if (c is android.app.Activity) return c
+        c = c.baseContext
+    }
+    return null
+}
 
 /** ⚠ The SAME unit as [mb], one step up: `8198 MB` is `8.0 GB`, never `8.6`. */
 private fun gb(bytes: Long): String = String.format(java.util.Locale.ROOT, "%.1f", bytes / (1024.0 * 1024 * 1024))

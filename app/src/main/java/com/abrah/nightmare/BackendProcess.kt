@@ -86,13 +86,37 @@ object BackendProcess {
     const val W8A8_Q4_1_KEY = "GGML_HEXAGON_W8A8_Q4_1"
 
     /**
+     * ⭐ Engine `dit/240`: "0" builds Qwen Image 2.1's blocks from separate ops, as every engine before it did. INT8 needs the fused ones;
+     * 16-bit keeps the old graph, so an NPU pick draws the earlier picture at the same seed and a chip below v75 runs nothing new.
+     */
+    const val QWEN21_FUSED_KEY = "NM_QWEN21_FUSED"
+
+    /** ⭐ Engine `dit/285` and `dit/286`: "1" fuses FLUX.3's and Fibo 2.0's blocks, which INT8 wants. Off in the engine, so 16-bit keeps its pictures. */
+    const val FLUX3_FUSED_KEY = "NM_FLUX3_FUSED"
+    const val FIBO2_FUSED_KEY = "NM_FIBO2_FUSED"
+
+    /**
      * ⭐⭐ Pure: the matrix-unit half of a DiT launch's environment. Where the model runs without fp16 HMX
      * ([ModelSpec.noHmxOn]), the decode goes to the CPU (without fp16 HMX the VAE's HMX-repacked convolutions abort at
      * 1024², and on the S25 forced to v73 the INT8 launch's decode on the NPU took 85 s), and the DiT runs on INT8 HMX
      * where [ModelSpec.i8HmxOn] (`docs/ENGINE-PERF.md` §5a), else with HMX off. Empty everywhere else, but for INT8, Auto's or
      * the person's pick ([DitRoute.int8]).
      */
-    internal fun hmxEnv(spec: ModelSpec?, caps: DeviceProbe.Caps, tinyDecoder: String? = null): Map<String, String> = when {
+    internal fun hmxEnv(spec: ModelSpec?, caps: DeviceProbe.Caps, tinyDecoder: String? = null): Map<String, String> =
+        unitEnv(spec, caps, tinyDecoder) + qwenFusedEnv(spec, DitRoute.int8(spec, caps)) + fusedEnv(spec, DitRoute.int8(spec, caps))
+
+    /** ⭐ Pure: [QWEN21_FUSED_KEY] off for every Qwen Image 2.1 launch that does not run in [int8]; empty for the rest. */
+    internal fun qwenFusedEnv(spec: ModelSpec?, int8: Boolean): Map<String, String> =
+        if (spec?.family == Family.QWEN21 && !int8) mapOf(QWEN21_FUSED_KEY to "0") else emptyMap()
+
+    /** ⭐ Pure: the fused blocks of a [DitRoute.INT8_PICKS] model, on in [int8] alone. */
+    internal fun fusedEnv(spec: ModelSpec?, int8: Boolean): Map<String, String> = when {
+        !int8 || spec?.id !in DitRoute.INT8_PICKS -> emptyMap()
+        spec?.family == Family.FLUX3 -> mapOf(FLUX3_FUSED_KEY to "1")
+        else -> mapOf(FIBO2_FUSED_KEY to "1")
+    }
+
+    private fun unitEnv(spec: ModelSpec?, caps: DeviceProbe.Caps, tinyDecoder: String?): Map<String, String> = when {
         spec == null -> emptyMap()
         // Auto's or the person's pick: INT8 products, fp16 HMX for the rest. ⭐ Wan's Q4_1 weights go with them.
         DitRoute.int8(spec, caps) -> mapOf(W8A8_KEY to "1") + (if (spec.family == Family.WAN) mapOf(W8A8_Q4_1_KEY to "1") else emptyMap())
@@ -515,11 +539,15 @@ object BackendProcess {
         runtimeArch = null
     }
 
-    /** A per-arch QNN library (`libQnnHtpV85Stub.so`), as opposed to the shared pair. */
-    private val QNN_ARCH_FILE = Regex("""libQnnHtpV\d{2}(Skel|Stub)?\.so""")
+    /** A per-arch QNN library (`libQnnHtpV85Stub.so`) or the part of one, as opposed to the shared pair. */
+    private val QNN_ARCH_FILE = Regex("""libQnnHtpV\d{2}(Skel|Stub)?\.so(\.part)?""")
 
     @Synchronized
-    fun prepareRuntime(context: Context, onProgress: (ModelInstaller.Progress) -> Unit = {}): File {
+    fun prepareRuntime(
+        context: Context,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (ModelInstaller.Progress) -> Unit = {},
+    ): File {
         // ⚠⚠ Keyed on the arch, not "done once per process": the probe runs ON this runtime and can change the arch
         // under it. A v85 phone that had learned the v81 fallback (#61/#62) unpacked 2.50 + V81, then measured v85,
         // and the backend's 2.50 `libQnnHtp` asked for the V85 stub and found a 2.51 one left by an earlier overlay:
@@ -537,10 +565,10 @@ object BackendProcess {
         // dispatches to is the DEVICE's, so a stale stub of another SDK beside the wrong shared pair is the failure
         // above. Unlinking a mapped file is safe (the inode lives on for whoever has it open).
         dir.listFiles().orEmpty()
-            .filter { f -> QNN_ARCH_FILE.matches(f.name) && f.name !in names }
+            .filter { f -> QNN_ARCH_FILE.matches(f.name) && f.name.removeSuffix(".part") !in names }
             .forEach { f -> if (f.delete()) Log.i(TAG, "removed stale ${f.name}") }
         QnnPack.legacyDir(context).takeIf { it.exists() }?.deleteRecursively()
-        QnnPack.ensure(dir, names, onProgress)
+        QnnPack.ensure(dir, names, isCancelled, onProgress)
         // ⭐ The DiT engine's Hexagon skels (`libggml-htp-v79/v81.so`), beside
         // the QNN ones on the DSP search path — upstream's `ditlibs`. FastRPC
         // hands them to the DSP by bare name; nothing on the CPU loads them.
@@ -567,22 +595,16 @@ object BackendProcess {
         File(ModelStorage.root(context), "models")
 
     /**
-     * ⭐ The diagnostic override in `Download/nightmare-spillfill.txt` — a
-     * plain integer (bytes), or null when the file is absent or unreadable
-     * as one. See the note where it is read, in [start]'s `env`.
+     * ⭐ The diagnostic override in `nightmare-spillfill.txt`: a plain integer (bytes), or null when the file is
+     * absent or unreadable as one. See the note where it is read, in [start]'s `env`. ⚠ Read where every
+     * diagnostic file is ([readDiagnosticFile]): it was the one still read from the public Download folder alone.
      */
-    private fun readSpillFillOverride(context: Context): String? = runCatching {
-        File(
-            android.os.Environment.getExternalStoragePublicDirectory(
-                android.os.Environment.DIRECTORY_DOWNLOADS,
-            ),
-            "nightmare-spillfill.txt",
-        ).takeIf { it.isFile }?.readText()?.trim()?.takeIf { it.toLongOrNull() != null }
-    }.getOrNull()
+    private fun readSpillFillOverride(context: Context): String? =
+        readDiagnosticFile(context, "nightmare-spillfill.txt")?.takeIf { it.toLongOrNull() != null }
 
     /**
      * ⭐⭐ **DIAGNOSTIC: the DiT device spec**, from
-     * `Download/nightmare-dit-backend.txt` — e.g.
+     * `nightmare-dit-backend.txt` ([readDiagnosticFile]'s folder), e.g.
      * `diffusion=CPU,te=CPU,vae=CPU`. Absent (the normal case) leaves the
      * backend's own `diffusion=HTP0,te=HTP0,vae=HTP0`.
      *
@@ -593,8 +615,8 @@ object BackendProcess {
      * and the only way to tell them apart is to run the SAME build on the CPU
      * path (`docs/ROADMAP.md` §2f).
      *
-     * ⚠ Same shape as [readSpillFillOverride] deliberately — a file in
-     * Downloads, read at launch, no UI, nothing shipped enabled.
+     * ⚠ Same shape as [readSpillFillOverride] deliberately: a file in the app's own
+     * external files folder, read at launch, no UI, nothing shipped enabled.
      */
     private fun readDitBackendOverride(context: Context): String? =
         readDiagnosticFile(context, "nightmare-dit-backend.txt")?.takeIf { it.isNotEmpty() }
@@ -827,7 +849,21 @@ object BackendProcess {
      * picture, 180 s against 64. ⚠ Only a known v73-class chip: v75 and up decode it right, v69 runs all on the CPU.
      */
     internal fun v73CpuVae(spec: ModelSpec?, caps: DeviceProbe.Caps): Boolean =
-        spec?.family == Family.QWEN21 && caps.known && caps.arch in 73 until 75
+        QwenDecode.onCpu(spec, caps)
+
+    /** ⭐ This launch decodes Qwen on a v73 NPU ([QwenDecode]): only then is a failed or wrong picture held against it. */
+    @Volatile
+    var launchedNpuDecode = false
+        private set
+
+    /** ⭐ [QwenDecode.failed] for the launch that just failed. */
+    internal fun npuDecodeFailed(died: Boolean): String? =
+        QwenDecode.failed(launchedNpuDecode, died, if (died && awaitExit(1_500)) lastExit else null, newestLaunch(), doubt = launchAfterAbnormalEnd)
+
+    /** ⭐ …and this one runs Qwen on a v73 NPU at all, an import included, wherever it decodes. */
+    @Volatile
+    var launchedV73Qwen = false
+        private set
 
     internal fun lowArchOpFilter(arch: Int, int8Only: Boolean = false, family: Family? = null): String = when {
         int8Only -> if (arch < 75 && family != Family.ZIMAGE) "CONCAT|SWIGLU" else "CONCAT"
@@ -867,11 +903,17 @@ object BackendProcess {
 
     /**
      * ⭐ FLUX.1 Fill's distilled guidance (`NM_DIT_GUIDANCE`, engine `dit/114`): BFL's 30, where the backend sends 3.5 for
-     * every guidance-distilled model. S25 A/B (`docs/IMPORTS.md`): same time, 30 draws what the prompt says. Null for
-     * every other model. ⚠ An engine without 114 ignores it and renders at 3.5.
+     * every guidance-distilled model. S25 A/B (`docs/IMPORTS.md`): same time, 30 draws what the prompt says. FLUX.1 Krea
+     * dev has its own ([KREA1_GUIDANCE], GitHub #223). Null for every other model. ⚠ An engine without 114 ignores it and renders at 3.5.
      */
-    internal fun ditGuidance(spec: ModelSpec?): String? = if (spec?.fill == true) FILL_GUIDANCE else null
+    internal fun ditGuidance(spec: ModelSpec?): String? = when {
+        spec?.fill == true -> FILL_GUIDANCE
+        spec?.id == ModelCatalog.FLUX1_KREA -> KREA1_GUIDANCE
+        else -> null
+    }
     internal const val FILL_GUIDANCE = "30"
+    /** ⭐ FLUX.1 Krea dev's, from its model card. ⚠ An import of it runs at 3.5: its tensors are FLUX.1 dev's, name for name. */
+    internal const val KREA1_GUIDANCE = "4.5"
 
     /** ⚠ Moved to [DitMemoryPlan.importBudget] (the reasons live there); kept for its callers. */
     internal fun importBudget(spec: ModelSpec?, ditBytes: Long, ramBytes: Long, availBytes: Long): String? =
@@ -918,25 +960,16 @@ object BackendProcess {
      * v79 phone, which is how an 8 Gen 3 render is reproduced on the S25; `docs/DIT.md` §9e).
      */
     private fun readDitEnvOverride(context: Context): Map<String, String> =
-        readDiagnosticFile(context, "nightmare-dit-env.txt").orEmpty().lineSequence()
+        diagnosticEnvFile(context, "nightmare-dit-env.txt")
+
+    /** ⚠ Diagnostic: `nightmare-music-env.txt`, the same for the music engines (`GGML_HEXAGON_ARCH=73`: the S25 as an 8s chip, `docs/MUSIC.md` §13). */
+    internal fun readMusicEnvOverride(context: Context): Map<String, String> = diagnosticEnvFile(context, "nightmare-music-env.txt")
+
+    private fun diagnosticEnvFile(context: Context, name: String): Map<String, String> =
+        readDiagnosticFile(context, name).orEmpty().lineSequence()
             .mapNotNull { line -> line.trim().split('=', limit = 2).takeIf { it.size == 2 && it[0].isNotBlank() } }
             .associate { (k, v) -> k.trim() to v.trim() }
 
-    /**
-     * ⚠⚠⚠ **In the app's OWN external files dir, not `Download/`.** Under
-     * scoped storage this app can `stat` a file another app owns in Downloads
-     * but cannot READ it — `isFile` says true and `readText` throws, and a
-     * `runCatching` around both turns that into a silent null. Measured
-     * 2026-09-21: `nightmare-dit-lora-mode.txt` sat in Downloads, the app found
-     * it, and the backend never saw the variable. It is the same permission
-     * that makes the engine say `cannot register LoRA source` for a LoRA left
-     * there.
-     *
-     * ⚠ `Download/` is still read as a FALLBACK, because that is where the
-     * older `nightmare-spillfill.txt` note tells people to put one — it works
-     * when adb writes the file as the app's own uid, and costs nothing when it
-     * does not.
-     */
     /** ⚠ Diagnostic: `nightmare-gpu-families.txt`, family names ([Family.name]) tried on the GPU ([DitRoute.trialFamilies]). */
     internal fun readGpuFamilies(context: Context): Set<Family> =
         readDiagnosticFile(context, "nightmare-gpu-families.txt")?.split(',', ' ', '\n')
@@ -978,28 +1011,33 @@ object BackendProcess {
     internal fun launchedMode(where: String, env: Map<String, String>): String =
         RunFacts.modeName(where).let { if (it == "NPU INT8" && env[W8A8_KEY] != "1") "NPU" else it }
 
-    private fun readDiagnosticFile(context: Context, name: String): String? {
-        val places = listOf(
-            File(context.getExternalFilesDir(null), name),
-            File(
-                android.os.Environment.getExternalStoragePublicDirectory(
-                    android.os.Environment.DIRECTORY_DOWNLOADS,
-                ),
-                name,
-            ),
-        )
-        for (f in places) {
-            val v = runCatching {
-                f.takeIf { it.isFile }?.readText()?.trim()
-            }.getOrNull()
-            if (!v.isNullOrEmpty()) return v
-        }
-        return null
+    /**
+     * ⚠⚠⚠ **Every diagnostic file is read from the app's OWN external files folder
+     * (`Android/data/<package>/files/`), and from nowhere else.** Only this app and the shell (adb) can write there.
+     *
+     * ⚠⚠ Never the public `Download/` folder again (security review, 2026-12-24). It was read as a fallback, and with
+     * All files access (the models folder in `Download/Nightmare`) the app reads what ANY app or a browser download
+     * put there. `nightmare-dit-env.txt` goes whole into the engine's environment ([readDitEnvOverride]), and the
+     * engine starts the program an `NM_*_EXTERN` variable names (`backend-patches/dit/109`, `110`, `230`), as the
+     * loader loads what `LD_PRELOAD` names: an app with no permission at all could have run its own code as this
+     * app, with its files, its keys and its storage access. The other files only chose a route or a size, which is
+     * still a stranger slowing or breaking every render.
+     * ⚠ Without that access `Download/` never worked: the app can `stat` a file another app owns there and not read
+     * it (measured 2026-09-21 with `nightmare-dit-lora-mode.txt`).
+     */
+    private fun readDiagnosticFile(context: Context, name: String): String? =
+        diagnosticText(context.getExternalFilesDir(null), name)
+
+    /** ⭐ [name]'s text in [folder], trimmed; null when there is no folder, no such file, or nothing in it. */
+    internal fun diagnosticText(folder: File?, name: String): String? {
+        if (folder == null) return null
+        return runCatching { File(folder, name).takeIf { it.isFile }?.readText()?.trim() }
+            .getOrNull()?.takeIf { it.isNotEmpty() }
     }
 
     /**
      * ⭐⭐ **DIAGNOSTIC: how a LoRA is applied**, from
-     * `Download/nightmare-dit-lora-mode.txt` — `1` merges into the weights at
+     * `nightmare-dit-lora-mode.txt` ([readDiagnosticFile]'s folder): `1` merges into the weights at
      * load, `2` keeps the branches and applies them per pass. Absent leaves the
      * engine's own choice, which is what ships.
      *
@@ -1056,9 +1094,9 @@ object BackendProcess {
         is HexAnima.NoRoom -> Start.Failed(e.message ?: "not enough storage")
         // ⚠ Audit A04-1: a Cancel during the conversion is not the route failing.
         is HexAnima.ConversionCancelled, is ModelInstaller.Cancelled -> Start.Failed("cancelled")
-        is HexAnima.DownloadFailed -> Start.Failed(
-            "the 8 Gen 1 NPU route could not download its files (${e.message}). Check the connection and press Run again"
-        )
+        is HexAnima.DownloadFailed -> Start.Failed(ModelInstaller.whyFailed(
+            context, e, "the 8 Gen 1 NPU route could not download its files (${e.message}). Check the connection and press Run again",
+        ))
         // ⚠ [wan]: it has no other route on this chip, and Anima and MOSS did nothing wrong: their switch stays on.
         else -> if (wan != null) Start.Failed("${wan.label} could not start on this phone's NPU (${e.message}). Press Run to try again") else {
             Prefs.setLowRam(context, Prefs.KEY_V69_NPU, false)
@@ -1122,6 +1160,8 @@ object BackendProcess {
         plainStart: Boolean = false,
         /** ⭐ [ContextKey.snapRef]: the engine reads [SnapRef]'s adapter. */
         snapRef: Int = 0,
+        snapRefStrength: String? = null,
+        snapRefStyle: Boolean = false,
         /** ⭐ What a long preparation says in the run log while it works ([HexAnima.prepareWan]). */
         onPrepare: (String) -> Unit = {},
         /** ⭐ [ContextKey.ownEngine]: not HexAnima's route for this launch, whatever the switch. */
@@ -1140,6 +1180,8 @@ object BackendProcess {
             launchedI8Hmx = false
             launchedDitBudget = null
             launchedDitCeiling = null
+            launchedNpuDecode = false
+            launchedV73Qwen = false
             launchedDitModel = modelId.takeUnless { upscalerOnly }
             launchedHexAnima = false
             // ⭐ GitHub #154 on 1.6.369: the launch after a Cancel or a crash carries the doubt ([restartCleanInstead]).
@@ -1171,7 +1213,7 @@ object BackendProcess {
                     )
                 }
 
-                val runtime = prepareRuntime(context)
+                val runtime = prepareRuntime(context, { job?.isActive == false })
                 // ⚠⚠ The `--type` comes from the CATALOGUE, through the same
                 // function every node's `contextKey()` reads
                 // (`backendContextKey`). It was a literal here and in three node
@@ -1206,7 +1248,7 @@ object BackendProcess {
                     ditBytes = ditBytesOf(context, spec) + ownLoraBytesOf(context, spec),
                     gpuWhole = gpuWhole(spec),
                     gpu = dit && !npu && !diagnosing && DitGpu.runs(spec),
-                    snapRef = snapRef,
+                    snapRef = snapRef, snapRefStyle = snapRefStyle, snapRefWeighed = snapRefStrength != null,
                 )
                 // ⭐⭐ GitHub #105: Klein 9B on the GPU route only when free RAM holds its streamed footprint now; short of it
                 // this launch takes the NPU route, as every launch did before ([DitMemoryPlan.gpuRouteFits]).
@@ -1224,6 +1266,10 @@ object BackendProcess {
                     maxVramOverride = readDitMaxVramOverride(context),
                 ) else null
                 launchedKeptBytes = if (memPlan?.keepDit == true) DitMemoryPlan.keptDitBytes(ditReq) else 0L
+                launchedDropsParts = memPlan?.dropsParts == true
+                launchedKeepNeeds = memPlan?.keepNeeds?.takeIf { !memPlan.keepDit }
+                launchedNotKept = launchedKeepNeeds?.let { Residency.whyNotKept(ditDevice.availBytes, it) }
+                if (launchedKeptBytes > 0L) askedToKeep = false
                 if (launchedKeptBytes > 0L) say("the model stays loaded between pictures (${"%.1f".format(ditDevice.availBytes / 1e9)} GB free)")
                 launchedDitCeiling = if (dit) DeviceProbe.caps().let { c ->
                     DitMemoryPlan.lowArchDitBudget(spec, c.arch).takeIf { c.known && c.arch < ModelCatalog.DIT_MIN_ARCH && spec?.family != Family.WAN }
@@ -1255,6 +1301,7 @@ object BackendProcess {
                         val cancelled = { job?.isActive == false }
                         HexAnima.install(context, wan = hexWan, onSay = { say(it); onPrepare(it) }, isCancelled = cancelled)
                         if (hexWan) HexAnima.prepareWan(context, model, cancelled = cancelled) { say(it.trim()); onPrepare(it) }
+                            .also { HexAnima.ensureWanVae(context, cancelled = cancelled) { l -> say(l); onPrepare(l) } }
                         else if (HexAnima.wantsMossSpec(spec)) HexAnima.prepareMoss(context, model, cancelled = cancelled) { Log.i(TAG, "mossconv: $it") }
                         else HexAnima.prepareAnima(context, model, cancelled = cancelled) { Log.i(TAG, "animaconv: $it") }
                             .also { HexAnima.ensureAnimaVae(context, cancelled = cancelled) }
@@ -1316,8 +1363,13 @@ object BackendProcess {
                 }
                 // ⭐⭐ A model reading shared parts ([SharedFiles], TG-023) launches from an app-private folder of links (the
                 // models folder is FUSE: no links there); every part path below reads through it. Without a `.ref`, [model].
-                val look = if (!upscalerOnly && spec?.isDit == true) runCatching { SharedFiles.launchDir(context, model) }
+                // ⭐ So does every model in Download/, whatever its kind: its caches are then written where only this app reads.
+                val look = if (!upscalerOnly) runCatching { SharedFiles.launchDir(context, model) }
                     .onFailure { android.util.Log.w(TAG, "shared parts: no link folder for ${model.name}", it) }.getOrDefault(model) else model
+                // ⭐ An import from before the import refused it: the same sentence, not the engine's "get sd version" (Saved #9849).
+                if (!upscalerOnly && spec?.isCustom == true && spec.isDit && CustomModels.importedEncoder(look)) return@withContext Start.Failed(
+                    context.getString(R.string.import_is_text_encoder)
+                )
                 if (!upscalerOnly && spec?.family?.dit == true && spec.family != Family.WAN) {
                     val te = File(look, "llm.gguf")
                     val bad = if (te.isFile && !shipsThisEncoder(spec, te.length())) GgufHeader.unrunnableBlockTypes(te) else emptySet()
@@ -1377,7 +1429,9 @@ object BackendProcess {
                     if (!upscalerOnly && spec?.family?.dit == true) {
                         // ⭐ A memory budget only evicts with `all=disk`; below v79 and Z-Image like Krea 2 too ([DitMemoryPlan.launch]).
                         // ⭐ …and on the HexAnima route, where the DiT is never computed here, so never staged ([HexAnima]).
-                        (readDitParamsOverride(context) ?: "all=disk".takeIf { memPlan?.allDisk == true || hexTiles != null })
+                        // ⭐ …and a Wan 5B held whole lets its DiT go before the decode ([DitMemoryPlan.Plan.releaseDit]).
+                        (readDitParamsOverride(context) ?: "all=disk".takeIf { memPlan?.allDisk == true || hexTiles != null }
+                            ?: "diffusion=disk".takeIf { memPlan?.releaseDit == true })
                             ?.let { add("--dit_params_backend"); add(it) }
                     }
                     // ⭐ Only meaningful WITH --lowram, as upstream passes it.
@@ -1420,6 +1474,7 @@ object BackendProcess {
                         // ⭐ 1.6.394: INT8 HMX instead where [ModelSpec.i8HmxOn] ([hmxEnv]); its self-test is read by [say].
                         val hc = hmxCaps(context, DeviceProbe.caps())
                         if (!diagnosing) putAll(hmxEnv(spec, hc, DitGpu.launchTinyDecoder(context, spec, hc)))
+                        else putAll(qwenFusedEnv(spec, int8 = false))  // Diagnose's NPU legs get no INT8 switch, so they are 16-bit
                         launchedI8Hmx = !diagnosing && spec?.i8HmxOn(hc) == true
                         launchedInt8Pick = !diagnosing && DitRoute.int8(spec, hc)
                         // ⭐ GitHub #219: what a relaunch after a failed self-test is compared with ([hmxRoute]).
@@ -1434,7 +1489,7 @@ object BackendProcess {
                         if (ditOnCpu(DeviceProbe.caps()) && !diagnosing) put("NM_DIT_BACKEND", BlankDiagnosis.CPU_ALL)
                         // ⭐ GitHub #143: Qwen 2.1's decode on a v73 NPU (8 Gen 2, 8s Gen 3, 8s Gen 4) stacks the picture
                         // into copies, full-frame or tiled. On the CPU it is the v79 picture ([v73CpuVae], `docs/DEVICES.md` §3b).
-                        if (v73CpuVae(spec, DeviceProbe.caps()) && !diagnosing) put("NM_DIT_BACKEND", BlankDiagnosis.CPU_VAE)
+                        if (v73CpuVae(spec, hc) && !diagnosing) put("NM_DIT_BACKEND", BlankDiagnosis.CPU_VAE)
                         // ⭐ The NPU's HVX thread count: video's 4 ([hvxEnv]). The v69 trial's 3 is Diagnose-only since the
                         // HexAnima route took [Prefs.v69Npu] (GitHub #104). ⚠ Before the diagnostic file, which still beats it.
                         putAll(hvxEnv(spec?.family, false))
@@ -1501,7 +1556,7 @@ object BackendProcess {
                         // ⚠ Not for its image to image ([ContextKey.plainStart]).
                         if (spec?.family == Family.FLUX3 || (spec?.family == Family.H3IMAGE && !plainStart)) put("NM_DIT_NATIVE_EDIT", "1")
                         // ⭐ SnapRef on Anima (`dit/190`, [ContextKey.snapRef]): the adapter, and the backend's leave to pass a reference.
-                        if (snapRef > 0) putAll(SnapRef.env(context, snapRef))
+                        if (snapRef > 0) putAll(SnapRef.env(context, snapRef, snapRefStrength, snapRefStyle, hc.arch))
                         // ⭐⭐ Anima, on ANY chip: every fusion but `MUL_MAT_ADD` (ggml-hexagon's bit 8;
                         // 246 = the other six). That fusion computes Anima's adds wrong and the picture
                         // comes back black. ⚠ It replaced `OPFILTER=ADD` (1.6.141–145), which was right
@@ -1541,6 +1596,10 @@ object BackendProcess {
                         putAll(readDitEnvOverride(context))
                         // ⭐ Last, so a Diagnose leg wins over everything above ([BlankDiagnosis]).
                         putAll(diagnosticEnv - BlankDiagnosis.OPFILTER_ADD)
+                        // ⚠ Read back from what the engine really gets: a CPU pick and the diagnostic files come after [v73CpuVae].
+                        val runsOn = get("NM_DIT_BACKEND")
+                        launchedV73Qwen = QwenDecode.applies(spec, hc) && !diagnosing && runsOn != BlankDiagnosis.CPU_ALL
+                        launchedNpuDecode = launchedV73Qwen && QwenDecode.vaeOnNpu(runsOn)
                         // ⭐ GitHub #104: the HexAnima skel's folder first on the route. ⚠ FastRPC reads DSP_LIBRARY_PATH before
                         // ADSP_LIBRARY_PATH, and the runners inherit it: without it `mega_open` failed 0x80000406 (S25, 1.6.372).
                         val dsp = (listOfNotNull(hexTiles?.let { HexAnima.skelDir(context, HexAnima.skelFamily(spec), DeviceProbe.caps()).absolutePath }) + listOf(
@@ -1559,10 +1618,12 @@ object BackendProcess {
                     // override, unconditionally, but nothing ever SET it.
                     // Reported 2026-09-18 (GitHub #2): `unet_part2` fails to
                     // init on a v75 (SM8650) device -- plausibly because that
-                    // arch needs a different size. `adb shell "echo
-                    // <bytes> > /sdcard/Download/nightmare-spillfill.txt"`
+                    // arch needs a different size. `adb shell "echo <bytes> >
+                    // /sdcard/Android/data/<package>/files/nightmare-spillfill.txt"`
                     // lets someone try a different value with no APK change;
                     // absent, this is a no-op and nothing here changes.
+                    // ⚠ In the app's own folder since the security review of 2026-12-24
+                    // ([readDiagnosticFile]); it was read from the public Download folder.
                     // ⭐⭐ The size this checkpoint's own QNN error asked for, learned
                     // on an earlier launch ([SpillFill]), or `0` when its group could
                     // not be made at all. Before the diagnostic file, so a hand-set
@@ -1615,7 +1676,7 @@ object BackendProcess {
                 // ⚠ Null for an upscale-only process: it holds no checkpoint, so
                 // there is no context key and nothing for the readout to name.
                 launchedKey = if (upscalerOnly) null else ContextKey(
-                    ModelCatalog.backendTypeOf(modelId), modelId, res.width, res.height, memoryBudget, npu, flowShift, plainStart, snapRef, ownEngine,
+                    ModelCatalog.backendTypeOf(modelId), modelId, res.width, res.height, memoryBudget, npu, flowShift, plainStart, snapRef, snapRefStrength, snapRefStyle, ownEngine,
                 )
                 upscalerServer = upscalerOnly
                 appContext = context.applicationContext
@@ -1627,7 +1688,7 @@ object BackendProcess {
                 Start.Ok
             } catch (e: Exception) {
                 Log.e(TAG, "start failed", e)
-                Start.Failed("${e.javaClass.simpleName}: ${e.message}")
+                Start.Failed(ModelInstaller.whyFailed(context, e, "${e.javaClass.simpleName}: ${e.message}"))
             }
         } }.also { lastRefusal = (it as? Start.Failed)?.why }
 
@@ -1852,6 +1913,34 @@ object BackendProcess {
     var launchedKeptBytes = 0L
         private set
 
+    /** ⭐ This launch holds no part of its model between pictures ([DitMemoryPlan.dropsParts]), unless [launchedKeptBytes] says so. */
+    @Volatile
+    var launchedDropsParts = false
+        private set
+
+    /** ⭐ What must be free for a launch to keep the model this one does not ([DitMemoryPlan.Plan.keepNeeds]); null where it keeps it or never would. */
+    @Volatile
+    var launchedKeepNeeds: Long? = null
+        private set
+
+    /** ⚠ The engine was stopped once to keep its model ([Residency.keepAgain]); false again when a launch does keep one. */
+    @Volatile
+    var askedToKeep = false
+
+    /** ⭐ Why this launch does not keep a model it could have kept ([Residency.whyNotKept]), for the run log; else null. */
+    @Volatile
+    var launchedNotKept: String? = null
+        private set
+
+    @Volatile
+    private var notKeptSaid = false
+
+    /** ⭐ [launchedNotKept] as the launch says it… */
+    fun notKeptAtLaunch(): String? = launchedNotKept.also { notKeptSaid = it != null }
+
+    /** ⭐ …and for each later picture of the same engine, which are the ones that pay for it; null right after the launch said it. */
+    fun notKeptForPicture(): String? = if (notKeptSaid) null.also { notKeptSaid = false } else launchedNotKept
+
     /**
      * ⭐ Pure: the running DiT backend was launched on a different INT8 HMX route than [spec] would get now ([hmxEnv]),
      * because [Prefs.ditInt8Hmx] changed (Settings, `spillfill dit_int8_hmx`) or a self-test taught [DeviceProbe.hmxI8Bad].
@@ -1891,7 +1980,33 @@ object BackendProcess {
         val ctx = appContext ?: return null
         val caps = DeviceProbe.caps()
         if (!caps.known || caps.arch >= ModelCatalog.DIT_MIN_ARCH) return null
-        return DeviceProbe.learnDitMapLimit(ctx, launchedDitModel, launchedDitBudget)
+        val clip = ModelCatalog.video.any { it.id == launchedDitModel }
+        if (clip && clipHeld) return null
+        return DeviceProbe.learnDitMapLimit(ctx, launchedDitModel, launchedDitBudget, clip)?.also { if (clip) clipLearned = true }
+    }
+
+    /** ⭐ This press of Run taught a clip's budget already. */
+    @Volatile
+    private var clipLearned = false
+
+    /** ⭐ The app is repeating a Run that taught one: a second refusal takes no second step. */
+    @Volatile
+    private var clipHeld = false
+
+    /**
+     * ⭐ A Run starts, [repeat] = the app's own repeat of the one before. One press takes a clip's budget down ONE step at most:
+     * refused and refused again in the repeat, an 8 Gen 2 went from 2.0 to 1.25 GiB at once. [runEnded] opens it again.
+     */
+    fun runStarts(repeat: Boolean) {
+        clipHeld = repeat && clipLearned
+        clipLearned = false
+    }
+
+    fun runEnded() { clipHeld = false }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun launchedForTest(context: Context?, model: String?, budget: String?) {
+        appContext = context; launchedDitModel = model; launchedDitBudget = budget
     }
 
     /**
@@ -1943,6 +2058,7 @@ object BackendProcess {
         launchAfterAbnormalEnd = false
         abnormalEndPending = false
         val ctx = appContext ?: return
+        QwenDecode.rendered(launchedV73Qwen, launchedNpuDecode) { QwenDecode.save(ctx) }
         // ⭐ GitHub #104: MOSS's first good render on the HexAnima route frees its originals ([HexAnima.slimMoss]), only
         // once [HexAnima.SLIM_MOSS] is on: OFF until a tester confirms a clean MOSS picture (the user, 2026-12-13).
         if (HexAnima.SLIM_MOSS && launchedHexAnima && launchedDitModel == HexAnima.MOSS_ID) {

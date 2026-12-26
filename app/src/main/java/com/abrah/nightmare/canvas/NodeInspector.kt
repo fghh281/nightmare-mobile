@@ -1689,11 +1689,13 @@ internal fun NodeInspectorBody(
                     else com.abrah.nightmare.LoraSpec.parse(p[com.abrah.nightmare.SdSampler.LORAS]).size
                 val size = "${shown.first}x${shown.second}"
                 val prof = wan.profileOf(node.type, if (caps.known) caps.arch else 0)
-                if (!wan.fitsPhone(shown.first, shown.second, frames, loras, caps.ramBytes, caps.arch, prof)) {
+                // ⭐ …at the budget this phone has learned for the model, which the run gets too.
+                val learned = if (prof.sound) null else com.abrah.nightmare.DeviceProbe.ownDitMapCap(wan.specOf(node)?.id)
+                if (!wan.fitsPhone(shown.first, shown.second, frames, loras, caps.ramBytes, caps.arch, prof, learned)) {
                     // ⭐ MiniMax H3 in its own lengths ([com.abrah.nightmare.npu.H3Node.LENGTHS]), Wan in whole seconds.
                     val h3 = com.abrah.nightmare.npu.H3Node
                     val fit = if (prof.sound) h3.lengthThatFits(shown.first, shown.second, caps.ramBytes, caps.arch)
-                        else wan.secondsThatFit(shown.first, shown.second, loras, caps.ramBytes, caps.arch, prof).takeIf { it > 0 }?.toString()
+                        else wan.secondsThatFit(shown.first, shown.second, loras, caps.ramBytes, caps.arch, prof, learned).takeIf { it > 0 }?.toString()
                     val now = if (prof.sound) h3.label(frames) else (frames / prof.fps).toString()
                     Text(
                         if (fit != null) stringResource(R.string.wan_too_big_seconds, size, now, fit)
@@ -2151,23 +2153,8 @@ internal fun NodeInspectorBody(
                 DrivingVideoPanel(node, live, drivingVideo, clipW, clipH) { onSetParams(nodeId, it) }
             }
         }
-        // ⭐ Anima's character picture: one character or two. The wire IS the choice ([com.abrah.nightmare.SnapRef.characters]), so
-        // it calls what the References row calls: Two wires a second image node in, One takes it out again.
-        val characters = (type as? com.abrah.nightmare.SdSampler)?.let { com.abrah.nightmare.SnapRef.characters(it.family, it.inpaint, node) } ?: 0
-        if (characters > 0 && onAddReference != null && onRemoveReference != null) {
-            val one = stringResource(R.string.snapref_one)
-            val two = stringResource(R.string.snapref_two)
-            Chooser(
-                label = stringResource(R.string.snapref_characters),
-                hint = stringResource(if (characters > 1) R.string.snapref_two_hint else R.string.snapref_one_hint),
-                options = listOf(one, two),
-                current = if (characters > 1) two else one,
-                onPick = {
-                    if (it == two && characters == 1) onAddReference("")
-                    else if (it == one && characters > 1) onRemoveReference(com.abrah.nightmare.SnapRef.SECOND)
-                },
-            )
-        }
+        // ⭐ What Anima takes from its picture, how many characters, how strongly ([SnapRefControls]).
+        SnapRefControls(node, type, { k, v -> onSetParam(nodeId, k, v) }, onAddReference, onRemoveReference)
         // ⭐ The Default view's References row on a DiT edit (images 2 to 4); Advanced wires them ([ReferencesRow]).
         if (!nodeActions && references != null && onAddReference != null && onRemoveReference != null) {
             ReferencesRow(
@@ -2566,6 +2553,13 @@ internal fun NodeInspectorBody(
         var moreOpen by remember(isOutput) {
             mutableStateOf(if (isOutput) com.abrah.nightmare.Prefs.postOpen else com.abrah.nightmare.Prefs.moreOptionsOpen)
         }
+        var negativeOpen by remember { mutableStateOf(com.abrah.nightmare.Prefs.negativeOpen) }
+        val keepNegativeOpen = {
+            if (!negativeOpen) {
+                negativeOpen = true
+                com.abrah.nightmare.Prefs.setNegativeOpen(prefsContext, true)
+            }
+        }
         for (pass in 0..2) {
         if (pass == 1) {
             if (samplingWidgets.none { !hiddenKnob(node, it.name) }) continue
@@ -2917,6 +2911,12 @@ internal fun NodeInspectorBody(
                 }
                 continue
             }
+            // ⭐ The model's own negative, folded in the Default view ([foldsNegative]). ⚠ Drawing only: the text stays in the
+            // node and is sent as it is.
+            if (!nodeActions && !negativeOpen && why == null && focusField != w.name && foldsNegative(node, w.name, prefixModel)) {
+                MoreOptionsHeader(open = false, on = emptyList(), onToggle = keepNegativeOpen, title = R.string.knob_negative, minHeight = 48.dp)
+                continue
+            }
             // ⚠⚠⚠ **The toggle belongs to the KNOB, not to the control drawn
             // for it.** It was added to the slider branch and the dropdown
             // branch and NOT to this one — so `seed`, which declares no min/max
@@ -2968,21 +2968,34 @@ internal fun NodeInspectorBody(
                 LaunchedEffect(nodeId, w.name) { fieldFocus.requestFocus() }
             }
             if (wanted || isProse) {
+                // ⚠⚠ The box must NOT be drawn again when nothing of it changed (GitHub #225). Compose's text field
+                // scrolls to the START of the selection when it is given the selection it already has
+                // (`TextFieldScrollerPosition.getOffsetToFollow`, the same in 1.12.1): a page redrawn while a handle
+                // was dragged threw a long prompt back to its first line. ⇒ What it is given stays the same object,
+                // so Compose skips it, and a selection that moved writes no param: the text is the same.
+                val setParam = androidx.compose.runtime.rememberUpdatedState(onSetParam)
+                val locked = androidx.compose.runtime.rememberUpdatedState(why != null)
+                val typed = remember(nodeId, w) {
+                    { v: TextFieldValue ->
+                        val before = seeded.value.text
+                        seeded.value = v
+                        if (v.text != before) {
+                            if (isProse) {
+                                history.record(before, System.currentTimeMillis(), coalesce = true)
+                                historyTick++
+                            }
+                            // ⚠ Written in without having been unfolded (a flow with words of its own): it does not fold later.
+                            if (w.name == "negative" && !nodeActions) keepNegativeOpen()
+                            if (!locked.value) setParam.value(nodeId, w.name, if (v.text.isBlank() && w.numeric) w.default.orEmpty() else v.text)
+                        }
+                    }
+                }
+                val place = remember(nodeId, w.name) {
+                    Modifier.fillMaxWidth().focusRequester(fieldFocus).onFocusChanged { proseFocused = it.isFocused }
+                }
                 OutlinedTextField(
                     value = seeded.value,
-                    onValueChange = { v ->
-                        if (isProse && v.text != seeded.value.text) {
-                            history.record(seeded.value.text, System.currentTimeMillis(), coalesce = true)
-                            historyTick++
-                        }
-                        seeded.value = v
-                        if (why == null) {
-                            onSetParam(
-                                nodeId, w.name,
-                                if (v.text.isBlank() && w.numeric) w.default.orEmpty() else v.text,
-                            )
-                        }
-                    },
+                    onValueChange = typed,
                     readOnly = why != null,
                     enabled = why == null,
                     label = { ProseLabel(w.name, why, if (isProse) com.abrah.nightmare.PromptTokens.count(if (wanted) seeded.value.text else current, promptBudget) else null) },
@@ -3005,7 +3018,7 @@ internal fun NodeInspectorBody(
                             val jump: (String?) -> Unit = { text ->
                                 if (text != null) {
                                     historyTick++
-                                    seeded.value = TextFieldValue(text, TextRange(text.length))
+                                    seeded.value = TextFieldValue(text, TextRange(com.abrah.nightmare.PromptTags.caretAfter(seeded.value.text, text)))
                                     onSetParam(nodeId, w.name, text)
                                 }
                             }
@@ -3058,8 +3071,7 @@ internal fun NodeInspectorBody(
                     keyboardOptions = KeyboardOptions(
                         keyboardType = if (w.numeric) KeyboardType.Number else KeyboardType.Text,
                     ),
-                    modifier = Modifier.fillMaxWidth().focusRequester(fieldFocus)
-                        .onFocusChanged { proseFocused = it.isFocused },
+                    modifier = place,
                 )
             } else {
             // ⭐ A seed of 0 ("a new one each run") EMPTIES when the box is pressed, with 0 greyed in
@@ -3137,7 +3149,10 @@ internal fun NodeInspectorBody(
                     seeded.value = TextFieldValue(text, TextRange(text.length))
                 }
                 Row(Modifier.align(Alignment.TopEnd)) {
-                PromptExpandButton(name.localizedKnobLabel(), current) { text -> onSetParam(nodeId, name, text); show(text) }
+                // ⚠ Keyed: what it saves over a restart must not open on another node's box.
+                androidx.compose.runtime.key(nodeId, name) {
+                    PromptExpandButton(name.localizedKnobLabel(), current) { text -> onSetParam(nodeId, name, text); show(text) }
+                }
                 // ⭐ A prompt batch's toggle (#137) on the border too: beside the box it narrowed the prompt against the negative.
                 if (batchable && com.abrah.nightmare.BatchParams.isList(name)) {
                     BorderBatchToggle(armed = com.abrah.nightmare.BatchParams.armed(node, name), onClick = { batching = w })
@@ -3234,6 +3249,11 @@ internal fun NodeInspectorBody(
         )
     }
 }
+
+/** ⭐ Pure: whether prompt [node]'s [knob] is a negative that is [model]'s own text to the letter: nobody typed it. An empty one is not. */
+internal fun foldsNegative(node: com.abrah.nightmare.Node, knob: String, model: com.abrah.nightmare.ModelSpec?): Boolean =
+    knob == "negative" && node.type == com.abrah.nightmare.PromptNode.name && model != null &&
+        node.params[knob].orEmpty().let { it.isNotBlank() && it == model.starterNegative }
 
 /** ⭐ Pure: the single picture model prompt node [nodeId] feeds ([com.abrah.nightmare.PromptPrefix] is applied there), or null. */
 internal fun prefixModelFor(graph: com.abrah.nightmare.Graph, nodeId: String): com.abrah.nightmare.ModelSpec? =

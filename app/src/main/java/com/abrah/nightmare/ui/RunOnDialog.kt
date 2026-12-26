@@ -47,16 +47,22 @@ internal fun runOnWhyNot(no: DitRoute.No): String = stringResource(
         DitRoute.No.INT8_CHIP -> R.string.run_on_int8_chip
         DitRoute.No.INT8_WEIGHTS -> R.string.run_on_int8_weights
         DitRoute.No.INT8_ALWAYS -> R.string.run_on_int8_always
+        DitRoute.No.INT8_FAILED -> R.string.run_on_int8_failed
     },
 )
 
 /** ⭐ ⋮ → Run on, with the pick in force: a picture model's menu and a video model's ([AddonCard]) both show this row. */
 @Composable
 internal fun RunOnMenuItem(spec: ModelSpec, enabled: Boolean, onClick: () -> Unit) {
-    val pick = DitRoute.choice(spec.id)
+    RunOnMenuItem(DitRoute.choice(spec.id), routeOf(spec, DeviceProbe.caps()), enabled, onClick)
+}
+
+/** ...and a music model's: [autoRoute] is where Auto runs it here. */
+@Composable
+internal fun RunOnMenuItem(pick: RunOn, autoRoute: String, enabled: Boolean, onClick: () -> Unit) {
     androidx.compose.material3.DropdownMenuItem(
         text = {
-            Text(stringResource(R.string.run_on_menu, if (pick == RunOn.AUTO) runOnLabel(pick) + " (" + routeOf(spec, DeviceProbe.caps()) + ")" else runOnLabel(pick)))
+            Text(stringResource(R.string.run_on_menu, if (pick == RunOn.AUTO) runOnLabel(pick) + " (" + autoRoute + ")" else runOnLabel(pick)))
         },
         enabled = enabled,
         onClick = onClick,
@@ -99,15 +105,17 @@ internal fun RunOnContent(
     val autoRoute = autoRouteOf(spec, caps)
     // ⭐ Where Auto is INT8, the popup says so and names the way back to 16-bit; the NPU row says it is the 16-bit one.
     val autoInt8 = DitRoute.autoInt8(spec, caps)
+    // ⭐ A video model's rows say clip.
+    val video = spec.family == com.abrah.nightmare.Family.WAN
     Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         for (on in DitRoute.rows(spec)) {
             val no = DitRoute.whyNot(spec, on, caps)
             val detail = no?.let {
                 if (it == DitRoute.No.CHIP_BLOCKED && spec.fp16Refused(caps)) stringResource(R.string.video_fp16_blocked, spec.label) else runOnWhyNot(it)
             } ?: when (on) {
-                RunOn.AUTO -> stringResource(if (autoInt8) R.string.run_on_auto_int8_detail else R.string.run_on_auto_detail, autoRoute)
-                RunOn.NPU -> stringResource(if (autoInt8) R.string.run_on_npu_16bit_detail else R.string.run_on_npu_detail)
-                RunOn.NPU_INT8 -> stringResource(if (spec.family == com.abrah.nightmare.Family.WAN) R.string.run_on_int8_video_detail else R.string.run_on_int8_detail)
+                RunOn.AUTO -> stringResource(if (!autoInt8) R.string.run_on_auto_detail else if (video) R.string.run_on_auto_int8_video_detail else R.string.run_on_auto_int8_detail, autoRoute)
+                RunOn.NPU -> stringResource(if (!autoInt8) R.string.run_on_npu_detail else if (video) R.string.run_on_npu_16bit_video_detail else R.string.run_on_npu_16bit_detail)
+                RunOn.NPU_INT8 -> stringResource(if (video) R.string.run_on_int8_video_detail else R.string.run_on_int8_detail)
                 RunOn.GPU -> stringResource(R.string.run_on_gpu_detail)
                 RunOn.CPU -> stringResource(R.string.run_on_cpu_detail)
             }
@@ -119,6 +127,33 @@ internal fun RunOnContent(
                 enabled = enabled,
             ) { onPick(on) }
         }
+    }
+}
+
+/** ⭐ Auto's word on a music model's Run on, where it has one ([com.abrah.nightmare.music.MusicNode.runOnPick]). */
+internal const val MUSIC_AUTO = "NPU INT8"
+
+/** ⭐ **Run on** for an ACE-Step model: [RunOnDialog]'s two rows that differ there, Auto and CPU. */
+@Composable
+internal fun MusicRunOnDialog(label: String, current: RunOn, onPick: (RunOn) -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.run_on_title, label)) },
+        text = { MusicRunOnContent(current) { onDismiss(); onPick(it) } },
+        confirmButton = {},
+        dismissButton = { StudioOutlinedButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
+}
+
+/** ⭐ Its rows, apart from the window as [RunOnContent]. */
+@Composable
+internal fun MusicRunOnContent(current: RunOn, modifier: Modifier = Modifier, onPick: (RunOn) -> Unit) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        RadioChoice(
+            current != RunOn.CPU, runOnLabel(RunOn.AUTO) + " " + stringResource(R.string.run_on_recommended),
+            stringResource(R.string.run_on_auto_detail, MUSIC_AUTO),
+        ) { onPick(RunOn.AUTO) }
+        RadioChoice(current == RunOn.CPU, runOnLabel(RunOn.CPU), stringResource(R.string.run_on_cpu_detail)) { onPick(RunOn.CPU) }
     }
 }
 

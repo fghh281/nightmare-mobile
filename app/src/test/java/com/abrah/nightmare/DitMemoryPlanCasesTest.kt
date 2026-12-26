@@ -2,6 +2,7 @@ package com.abrah.nightmare
 
 import com.abrah.nightmare.npu.WanVideoNode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -234,6 +235,28 @@ class DitMemoryPlanCasesTest {
         return null
     }
 
+    /** ⭐ 1.6.486: which launches hold nothing of their model between pictures ([DitMemoryPlan.dropsParts]). Our MOSS on the NPU only. */
+    @Test
+    fun onlyOurMossDropsEveryPart() {
+        fun p(model: String, avail: Long, arch: Int = 79, ram: Long = gb12, import: Long = 0L, gpu: Boolean = false) =
+            planOf(Case("drops", arch, ram, avail, model, 512, 512, importBytes = import, gpu = gpu, expect = ""))
+        for (m in listOf("moss_image", "moss_image_4step", "moss_image_4step_fast")) {
+            val low = p(m, 4_500_000_000L)
+            assertTrue(m, low.dropsParts && !low.keepDit)
+            assertEquals("$m needs its DiT and the room", 5_717_359_072L, low.keepNeeds)
+            assertTrue("$m at exactly that is kept", p(m, 5_717_359_072L).keepDit)
+            assertFalse("$m one byte under is not", p(m, 5_717_359_071L).keepDit)
+        }
+        assertFalse("below v79 it streams", p("moss_image_4step", 4_500_000_000L, arch = 75).dropsParts)
+        assertFalse("the GPU route was not measured", p("moss_image_4step", 4_500_000_000L, gpu = true).dropsParts)
+        assertFalse("an import keeps the count by its files", p("moss_image", 4_500_000_000L, import = 3_300_000_000L).dropsParts)
+        for (m in listOf("qwen_image_2_1_turbo", "krea2_turbo", "flux2_klein_4b", "flux2_klein_9b", "z_image_turbo", "anima_turbo_1_1", "iris_3b_turbo")) {
+            val other = p(m, 4_500_000_000L)
+            assertFalse("$m: not measured, counted as before", other.dropsParts)
+            assertEquals("$m has no sentence either", null, other.keepNeeds)
+        }
+    }
+
     @Test
     fun everyReportedCaseStillHolds() {
         assertTrue("the table seeds about 25 reports", cases.size >= 25)
@@ -357,5 +380,30 @@ class DitMemoryPlanCasesTest {
             }
         }
         assertTrue(failures.joinToString("\n"), failures.isEmpty())
+    }
+
+    /** ⭐ 2026-12-26: which clips let their DiT go before the decode ([DitMemoryPlan.Plan.releaseDit]): the 5B, held whole, under 16 GB. */
+    @Test
+    fun aFiveBillionClipHeldWholeLetsItsDitGoBeforeTheDecode() {
+        val wan = com.abrah.nightmare.npu.WanVideoNode
+        fun p(spec: ModelSpec, w: Int, h: Int, frames: Int, arch: Int = 79, ram: Long = 11L shl 30, prof: com.abrah.nightmare.npu.WanVideoNode.WanProfile = wan.TURBO, stream: Boolean = false, max: String? = null) =
+            DitMemoryPlan.plan(
+                DitMemoryPlan.Request(spec, clip = DitMemoryPlan.Clip(wan.pinnedBytes(w, h, frames, prof), prof, stream)),
+                DitMemoryPlan.Device(arch, true, ram), maxVramOverride = max,
+            )
+        listOf(ModelCatalog.WAN22, ModelCatalog.WAN22_FUN).forEach { m ->
+            p(m, 832, 480, 121).let { assertTrue(m.id, it.releaseDit && it.budget == null && !it.allDisk) }
+            assertTrue("a launch serves short clips too", p(m, 832, 480, 25).releaseDit)
+            assertFalse("16 GB holds both", p(m, 832, 480, 121, ram = 15L shl 30).releaseDit)
+            // ⚠ Streamed: `all=disk` lets it go anyway, and the launch passes one of the two.
+            listOf(p(m, 1280, 704, 121), p(m, 832, 480, 49, stream = true), p(m, 832, 480, 49, arch = 75), p(m, 832, 480, 49, arch = 73))
+                .forEach { assertTrue("${m.id} streams", it.allDisk && !it.releaseDit) }
+            assertFalse("a diagnostic budget is left as it is", p(m, 832, 480, 49, max = "3").releaseDit)
+        }
+        assertFalse("1.4 GB, its own decoder", p(ModelCatalog.WAN21_NSFW13, 832, 480, 33, prof = wan.NSFW13).releaseDit)
+        assertFalse("always streamed", p(ModelCatalog.WAN22_A14B, 832, 480, 49, prof = wan.A14B).releaseDit)
+        ModelCatalog.builtIn.filter { it.isDit && it.family != Family.WAN }.forEach {
+            assertFalse(it.id, DitMemoryPlan.plan(DitMemoryPlan.Request(it, width = 1024, height = 1024), DitMemoryPlan.Device(79, true, 11L shl 30, 8_000_000_000L)).releaseDit)
+        }
     }
 }

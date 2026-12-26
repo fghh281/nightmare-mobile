@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.job
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -96,8 +97,12 @@ class PostLooksTest {
     }
 
     /** The colours are worked out off the main thread. */
+    /**
+     * ⚠ And the job that made it is OVER. The app does all of this on one thread; here a look lands on a worker thread,
+     * and a setting changed while it was still landing was written over by it.
+     */
     private fun until(what: String, ok: () -> Boolean) {
-        repeat(400) { if (ok()) return; Thread.sleep(5) }
+        repeat(400) { if (scope.coroutineContext.job.children.none() && ok()) return; Thread.sleep(5) }
         throw AssertionError("never: $what. ${post.looks}")
     }
 
@@ -306,6 +311,40 @@ class PostLooksTest {
         until("both") { count("a") == 2 }
         assertEquals("true", post.of("oa")!!.current.params[auto])
         assertEquals(1, phone.upscales)
+    }
+
+    /**
+     * ⚠ An Output that names no upscaler, and another one installed while its picture is being enlarged: that enlargement goes
+     * on, and is not made again when it lands. ⭐ A new scale is another enlargement, by the one the page names now.
+     */
+    @Test
+    fun anUpscalerInstalledWhileItEnlargesDoesNotStartItAgain() {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        fun install(id: String) {
+            File(BackendProcess.modelsDir(ctx), id).apply { mkdirs() }.resolve("upscaler.bin").writeBytes(ByteArray(16) { 1 })
+            UpscalerCatalog.refresh(ctx)
+        }
+        fun by() = post.of("oa")!!.current.params[MediaOutputNode.UPSCALER]
+        try {
+            DeviceProbe.measuredForTest(DeviceProbe.Caps(arch = 79, vtcmMb = 8, measured = true, soc = "SM8750"))
+            install("upscaler_realistic")
+            phone.ran("a", "base")
+            phone.gate = CompletableDeferred()
+            set("a", up to "true")
+            install("upscaler_anime"); post.syncAll()
+            assertEquals("the same enlargement", 1, phone.upscales)
+            phone.gate!!.complete(Unit)
+            until("enlarged") { count("a") == 2 }
+            assertEquals("upscaler_realistic", by())
+            post.syncAll()
+            assertEquals(1, phone.upscales)
+            set("a", MediaOutputNode.SCALE to "2x"); until("another scale") { count("a") == 3 }
+            assertEquals("upscaler_anime", by())
+        } finally {
+            BackendProcess.modelsDir(ctx).deleteRecursively()
+            UpscalerCatalog.refresh(ctx)
+            DeviceProbe.measuredForTest(null)
+        }
     }
 
     @Test

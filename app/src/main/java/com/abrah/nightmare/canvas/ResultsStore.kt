@@ -2,6 +2,7 @@ package com.abrah.nightmare.canvas
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import com.abrah.nightmare.Graph
 import com.abrah.nightmare.NodeType
 import org.json.JSONObject
 import java.io.File
@@ -304,6 +305,12 @@ class ResultsStore(
             synchronized(KEEP_LOCK) {
                 // ⚠ Asked again: starred while it was being encoded.
                 val j = now() ?: return null
+                // ⭐ A node renamed since it was kept: what the item holds by that name goes to the one [flow] has ([named]).
+                read(id)?.let { r -> named(r, flow.graph).takeIf { it !== r } }?.let { r ->
+                    j.put("times", JSONObject(r.times as Map<*, *>)).put("ranOn", JSONObject(r.ranOn as Map<*, *>))
+                        .put("fixedPrompts", JSONObject(r.fixedPrompts as Map<*, *>))
+                    r.lookBase?.let { j.put("lookBase", lookBaseJson(it.first, it.second)) }
+                }
                 move(fresh, nextPng(id))
                 step("look")
                 j.put("imageId", imageId).put("width", bitmap.width).put("height", bitmap.height).put("flow", flow.toJson(types))
@@ -321,6 +328,22 @@ class ResultsStore(
         } finally {
             fresh.delete()
         }
+    }
+
+    /**
+     * ⭐ [r] with its times, route and fixed prompts under the names its nodes have [now], in the same flow with a node renamed
+     * since ([renamedSince]). ⚠⚠ An item whose flow took the new name and whose times kept the old one said in its Info that the
+     * sampler was "cached", and no longer where it ran. ⚠ [r] itself when no name changed; its file is read only when one did.
+     */
+    fun named(r: Result, now: Graph): Result {
+        val ids = r.times.keys + r.fixedPrompts.keys - com.abrah.nightmare.ui.ResultFilter.TOTAL_MS_KEY
+        if (ids.all { it in now.byId }) return r
+        val names = flow(r.id)?.let { renamedSince(it.workflow.graph, now) }.orEmpty()
+        if (names.isEmpty()) return r
+        return r.copy(
+            times = r.times.underNames(names), ranOn = r.ranOn.underNames(names), fixedPrompts = r.fixedPrompts.underNames(names),
+            lookBase = r.lookBase?.let { (original, took) -> original to took.underNames(names) },
+        )
     }
 
     private fun longs(t: JSONObject?): Map<String, Long> = t?.let { it.keys().asSequence().associateWith { k -> it.optLong(k) } }.orEmpty()
@@ -790,6 +813,37 @@ class ResultsStore(
         dir.listFiles().orEmpty().filter { it.isFile }.sumOf { it.length() }
 }
 
-/** ⭐ Pure: the Info rows for where each of [samplers] (id to name) ran: "Ran on" for one, named when there are several. */
-internal fun ranOnRows(samplers: List<Pair<String, String>>, ranOn: Map<String, String>): List<Pair<String, String>> =
-    samplers.mapNotNull { (id, name) -> ranOn[id]?.let { (if (samplers.size > 1) "Ran on · $name" else "Ran on") to it } }
+/**
+ * ⚠ Pure: the nodes that have another name in [after] than in [before], old name to new. Empty when it is not the same flow: as
+ * many nodes, of the same kinds in the same order, wired the same. ⚠ Their settings are not compared: the Output's change with
+ * every look.
+ */
+internal fun renamedSince(before: Graph, after: Graph): Map<String, String> {
+    if (before.nodes.size != after.nodes.size) return emptyMap()
+    val pairs = before.nodes.zip(after.nodes)
+    val names = pairs.associate { (old, new) -> old.id to new.id }
+    val same = pairs.all { (old, new) ->
+        old.type == new.type && new.inputs == old.inputs.mapValues { (_, src) -> src.copy(node = names[src.node] ?: src.node) }
+    }
+    return if (same) names.filter { (old, new) -> old != new } else emptyMap()
+}
+
+/**
+ * ⚠ Pure: what a picture keeps by node name ([Result.times], [Result.ranOn], [Result.fixedPrompts]) with the nodes in [names], old
+ * name to new, under their new ones. A sampler's marks ([com.abrah.nightmare.HexMossKnobs.mark],
+ * [com.abrah.nightmare.npu.WanParts.mark]) go with it.
+ */
+internal fun <V> Map<String, V>.underNames(names: Map<String, String>): Map<String, V> {
+    val marks = listOf(com.abrah.nightmare.HexMossKnobs::mark, com.abrah.nightmare.npu.WanParts::mark)
+        .flatMap { mark -> names.map { (old, new) -> mark(old) to mark(new) } }.toMap()
+    return mapKeys { (k, _) -> names[k] ?: marks[k] ?: k }
+}
+
+/**
+ * ⭐ Pure: the Info rows for where each of [samplers] (id to name) ran: "Ran on" for one, named when there are several. [label] and
+ * [shown] are the person's language; what is stored stays English.
+ */
+internal fun ranOnRows(
+    samplers: List<Pair<String, String>>, ranOn: Map<String, String>, label: String = "Ran on", shown: (String) -> String = { it },
+): List<Pair<String, String>> =
+    samplers.mapNotNull { (id, name) -> ranOn[id]?.let { (if (samplers.size > 1) "$label · $name" else label) to shown(it) } }

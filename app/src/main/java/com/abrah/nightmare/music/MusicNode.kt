@@ -141,14 +141,38 @@ object MusicNode : NodeType {
      * - YuE2, its covers and an imported YuE2 wherever they do not run, [installed] or not ([MusicModel.yueRuns]).
      * - XL once it is installed (review round four): its card has no Use there and said nothing. Not installed, it keeps
      *   "this device cannot run it" alone. [MusicModel.xlRuns] refuses a known chip for that NPU and nothing else.
-     * ⚠ Never Flash: it is also refused below v79 and on a chip nobody knows ([MusicModel.flashRuns]), where the sentence
-     * would not be true. ACE-Step 1.5 and an imported one run everywhere.
+     * - Flash once it is installed, and only where that NPU is wrong. ⚠ It is also refused below v79 and on a chip nobody knows
+     *   ([MusicModel.flashRuns]), where the sentence would not be true: there its card says "this device cannot run it".
+     * ACE-Step 1.5 and an imported one run everywhere.
      */
     fun saysNotHere(model: String?, caps: DeviceProbe.Caps, installed: Boolean): Boolean = when {
         runsOn(model, caps) -> false
         isYue(model) -> true
         model == XL -> installed
+        isFlash(model) -> installed && MusicModel.npuWrong(caps.arch, caps.musicNpuWrong)
         else -> false
+    }
+
+    /**
+     * ⚠ Pure: whether [model] runs on the processor here because this chip's NPU gets the sound wrong (`music_on_cpu`): ACE-Step 1.5
+     * and an imported one, on a chip whose fp16 is wrong AND whose INT8 route is off ([Route.INT8]). ⭐ The 8s chips and the 7 Gen 4
+     * said so until their songs moved to INT8.
+     */
+    fun saysOnCpu(model: String?, caps: DeviceProbe.Caps): Boolean =
+        runsOn(model, caps) && routeOf(model, caps) == Route.CPU && routeKey(caps).isNotEmpty()
+
+    /**
+     * ⭐ ...and because the engine has no file for this NPU (`music_cpu_only`): the 8 Elite Gen 6 (v85), the 8 Gen 1, a chip nobody
+     * knows. ⚠ That NPU is not wrong, so the sentence does not say so. Such a phone was told "on the NPU" and nothing else (2026-12-26).
+     */
+    fun saysCpuOnly(model: String?, caps: DeviceProbe.Caps): Boolean =
+        runsOn(model, caps) && chipDevice(caps) == "CPU" && routeKey(caps).isEmpty()
+
+    /** ⚠ Pure: the run log's line about it, or null where the song is made on the NPU, in INT8 ([route]) too. */
+    internal fun cpuLine(caps: DeviceProbe.Caps?, route: Route = chipRoute(caps)): String? = when {
+        route != Route.CPU -> null
+        routeKey(caps).isNotEmpty() -> ON_CPU
+        else -> CPU_ONLY
     }
 
     /**
@@ -280,12 +304,83 @@ object MusicNode : NodeType {
     internal fun chipDevice(caps: DeviceProbe.Caps?): String =
         if (caps == null || !caps.known) "CPU" else deviceFor(caps.arch, caps.musicNpuWrong)
 
+    /** ⭐ How a song is made: on the NPU as it is, on the NPU's INT8 matrix unit alone ([INT8_ENV]), or on the processor. */
+    internal enum class Route { NPU, INT8, CPU }
+
+    /** ⚠ Pure: the route of a model without an INT8 one (XL, YuE2, its covers): [chipDevice]. */
+    internal fun chipRoute(caps: DeviceProbe.Caps?): Route = if (chipDevice(caps) == "CPU") Route.CPU else Route.NPU
+
+    /**
+     * ⭐⭐ Pure: ACE-Step 1.5's route here, an imported one's too: [chipRoute], but INT8 on a chip whose fp16 is wrong and whose INT8 unit
+     * is not ([DeviceProbe.Caps.musicInt8], `docs/MUSIC.md` §13). A real 8s Gen 3 took 15 minutes for a 90 s song on the processor.
+     */
+    internal fun aceRoute(caps: DeviceProbe.Caps?): Route =
+        if (caps != null && caps.known && caps.musicInt8) Route.INT8 else chipRoute(caps)
+
+    /** ⚠ Pure: [model]'s route (a Model value): [aceRoute] for ACE-Step 1.5 and an imported one, else [chipRoute]. */
+    internal fun routeOf(model: String?, caps: DeviceProbe.Caps?): Route =
+        if (isFlash(model) || isYue(model) || model == XL) chipRoute(caps) else aceRoute(caps)
+
+    /** ⭐ [DitRoute]'s key for a music model's **Run on** pick; its own prefix, so no picture model can share it. */
+    internal fun runOnId(model: String): String = "music:$model"
+
+    /**
+     * ⭐ Run on in ⋮ of [model]'s card, the pick in force or null where there is no choice. Only where Auto is the INT8 route: the one place a
+     * song could come from the NPU or, as these phones made it before, from the processor.
+     */
+    internal fun runOnPick(model: String, caps: DeviceProbe.Caps?): com.abrah.nightmare.RunOn? =
+        if (routeOf(model, caps) != Route.INT8) null
+        else com.abrah.nightmare.RunOn.CPU.takeIf { com.abrah.nightmare.DitRoute.choice(runOnId(model)) == it } ?: com.abrah.nightmare.RunOn.AUTO
+
+    /** Said when the person picked the processor ([runOnPick]). */
+    internal const val PICKED_CPU = "Run on: CPU, so the song is made on the processor"
+
+    /**
+     * ⭐ What an INT8 launch adds, and nothing else does: matmul, attention and convolution on the INT8 matrix unit, and nothing at all on
+     * the fp16 one. The engine tests that unit at each start by itself ([wrongUnit] reads its line).
+     */
+    internal val INT8_ENV = mapOf(BackendProcess.I8ONLY_KEY to "1")
+
+    /** ⚠ Pure: what a launch's route adds to the engine's environment: nothing but in INT8, so every other chip's song stays as it was. */
+    internal fun routeEnv(int8: Boolean): Map<String, String> = if (int8) INT8_ENV else emptyMap()
+
+    /** A launch stopped because the engine's own self-test said the matrix unit it was about to use is wrong. ⚠ Not an IllegalStateException: no catch for a crash may take it. */
+    internal class UnitWrong(val int8: Boolean, val verdict: String, val remember: Boolean) : Exception(verdict)
+
+    /**
+     * ⚠ Pure: what an engine line says against this launch, or null. In [int8] every verdict but "ok" and "skipped" stops it, and only one that
+     * says the unit computes wrongly is remembered: "no buffer" or "FAILED" may be this moment's memory. Outside INT8 only a WRONG fp16 unit
+     * counts (a chip on no list): a test that could not run leaves the launch as it always was.
+     */
+    internal fun wrongUnit(line: String, int8: Boolean): UnitWrong? {
+        val (kind, verdict) = BackendProcess.engineNpuLine(line) ?: return null
+        val wrong = "self-test WRONG" in verdict
+        return when {
+            int8 && kind == "hmx8" && DeviceProbe.hmxI8SelfTestFailed(verdict) -> UnitWrong(true, verdict, wrong || "NOT ROUTED" in verdict)
+            !int8 && kind == "hmx" && wrong -> UnitWrong(false, verdict, true)
+            else -> null
+        }
+    }
+
+    /**
+     * ⚠ Pure: whether a song whose INT8 run stopped with [message] is made on the processor instead, as these phones made it before. ⚠ Not
+     * after Android ended it for memory (exit 137): the processor needs as much.
+     */
+    internal fun cpuRetry(route: Route, message: String): Boolean = route == Route.INT8 && "exit 137" !in message
+
+    /** Said when an INT8 run stopped and the song starts again on the processor. */
+    internal const val INT8_STOPPED = "the NPU stopped, so this song is made on the processor (CPU), which is slower"
+
     /**
      * ⚠ Pure: what a kept song's or score's key gets besides its request. Only a phone whose NPU makes songs wrong has any: its
      * noise from before 1.6.438 is kept under the plain key, and the same request would play it again.
      */
-    internal fun routeKey(caps: DeviceProbe.Caps?): String =
-        if (caps != null && caps.known && MusicModel.npuWrong(caps.arch, caps.musicNpuWrong)) "\u0000cpu" else ""
+    internal fun routeKey(caps: DeviceProbe.Caps?, route: Route = Route.CPU): String = when {
+        caps == null || !caps.known || !MusicModel.npuWrong(caps.arch, caps.musicNpuWrong) -> ""
+        // ⭐ Another performance of the same request than the processor's, so another file.
+        route == Route.INT8 -> "\u0000int8"
+        else -> "\u0000cpu"
+    }
 
     /**
      * ⚠ Pure: the most threads an engine run may take. 8, as ever, but [CPU_THREADS] where a whole song runs on the CPU because the
@@ -299,6 +394,9 @@ object MusicNode : NodeType {
 
     /** Said once a run on a phone [MusicModel.npuWrong] keeps off its NPU. */
     internal const val ON_CPU = "this chip's NPU gets music wrong, so the song is made on the processor (CPU), which is slower"
+
+    /** ...and where the engine has no file for this NPU ([saysCpuOnly]). */
+    internal const val CPU_ONLY = "the song is made on the processor (CPU) on this phone, which is slower"
 
     /** The cores this process may run on now (its cpuset, `Cpus_allowed_list`), which a child inherits; 4 when unreadable. */
     private fun allowedCpus(): Int = runCatching {
@@ -336,6 +434,8 @@ object MusicNode : NodeType {
         lmSeq: Int = 0,
         /** ⭐ Flash's whole command line after the executable ([MusicAudio.flashArgs]); null for the other engines. */
         flashArgs: List<String>? = null,
+        /** ⭐ On the NPU's INT8 unit alone ([Route.INT8]); a self-test against it ends the run with [UnitWrong]. */
+        int8: Boolean = false,
         /** ⭐ Every line the engine prints, as it comes. */
         onLine: (String) -> Unit = {},
     ) = coroutineScope {
@@ -425,7 +525,11 @@ object MusicNode : NodeType {
                 // and not the launcher or the app.
                 environment()["AUDIOCPP_OOM_SCORE_ADJ"] = "1000"
             }
+            environment().putAll(routeEnv(int8))
+            // ⚠ Last: a diagnostic file beats every line above, as the picture engine's does.
+            environment().putAll(BackendProcess.readMusicEnvOverride(context))
         }.start()
+        val unitWrong = java.util.concurrent.atomic.AtomicReference<UnitWrong?>(null)
         val tail = ArrayDeque<String>()
         // ⭐ The live log's lines for this engine: one per stage as it ends, and the plan's tempo and key ([MusicLog]).
         val clock = MusicLog.StageClock(say = say)
@@ -441,6 +545,7 @@ object MusicNode : NodeType {
                     RunFacts.engineLine(line)
                     onLine(line)
                     if (finishedLine(exeName, line)) finished.set(true)
+                    if (device != "CPU") wrongUnit(line, int8)?.let { unitWrong.compareAndSet(null, it) }
                     val stage = MusicAudio.stageOf(line)
                     if (stage != null) clock.on(stage)
                     MusicLog.planLine(line)?.let { if (planLines.add(it)) say(it) }
@@ -468,6 +573,7 @@ object MusicNode : NodeType {
         try {
             while (!p.waitFor(250, TimeUnit.MILLISECONDS)) {
                 ensureActive()
+                if (unitWrong.get() != null) break
                 if (System.currentTimeMillis() - ramAt >= 1_000) { ramAt = System.currentTimeMillis(); ramLow = minOf(ramLow, freeRam(context)) }
                 if (preview != null) MusicPreview.grew(preview.length())
             }
@@ -478,7 +584,14 @@ object MusicNode : NodeType {
             expect.delete()
             throw e
         }
+        // ⭐ Before a note is made: the test is the engine's first line on the NPU. The caller takes the next route ([routed]).
+        if (unitWrong.get() != null && p.isAlive) com.abrah.nightmare.BackendProcess.end(p, graceMs = 2_000)
         reader.join(2_000)
+        unitWrong.get()?.let {
+            if (preview != null) MusicPreview.end(cancelled = true)
+            expect.delete()
+            throw it
+        }
         val exit = p.exitValue()
         // ⚠ Review music-3: only a kept song ends the preview as done; a failed engine stops it as a cancel does, so the
         // row never says the song is in Results while the run throws.
@@ -573,7 +686,31 @@ object MusicNode : NodeType {
         images: ImageStore,
         say: (String) -> Unit,
         onProgress: (Ops.Progress) -> Unit,
-    ): Value.Video = making { renderSong(context, r, images, say, onProgress) }
+    ): Value.Video = making {
+        SongHold.during(context) {
+            routed({ e ->
+                Log.w(TAG, "${e.verdict}: the song takes the next route")
+                if (e.remember) DeviceProbe.recordMusicSelfTest(context, e.int8, e.verdict)
+            }) { forceCpu -> renderSong(context, r, images, say, onProgress, forceCpu) }
+        }
+    }
+
+    /**
+     * ⭐⭐ [song], and again on the next route when the engine's own self-test speaks against the one it was launched on ([wrong] is told first
+     * and remembers it): fp16 wrong on a chip no list names, then INT8 ([aceRoute]); INT8 wrong, then the processor. At most three launches.
+     */
+    internal suspend fun <T> routed(wrong: (UnitWrong) -> Unit, song: suspend (forceCpu: Boolean) -> T): T {
+        var forceCpu = false
+        repeat(2) {
+            try {
+                return song(forceCpu)
+            } catch (e: UnitWrong) {
+                wrong(e)
+                forceCpu = e.int8
+            }
+        }
+        return song(true)
+    }
 
     private val songs = java.util.concurrent.atomic.AtomicInteger()
 
@@ -592,6 +729,8 @@ object MusicNode : NodeType {
         images: ImageStore,
         say: (String) -> Unit,
         onProgress: (Ops.Progress) -> Unit,
+        /** ⭐ ACE-Step on the processor whatever its route: the INT8 one just failed. */
+        forceCpu: Boolean = false,
     ): Value.Video = withContext(Dispatchers.IO) {
         if (!MusicEngine.inThisBuild) throw IllegalStateException("Music is not in this build")
         if (!MusicEngine.isInstalled(context)) throw IllegalStateException("the music engine is missing from this build")
@@ -620,8 +759,10 @@ object MusicNode : NodeType {
                 "Music XL needs ${MusicModel.XL_LABEL} (${MusicModel.xlBytesNeeded(context) / 1_000_000} MB): download it in Models, Music",
             )
         }
+        val picked = runOnPick(r.imported?.let { MusicImports.idOf(it) } ?: if (r.xl) XL else TURBO, caps) == com.abrah.nightmare.RunOn.CPU
+        val route = if (forceCpu || picked) Route.CPU else routeOf(if (r.xl) XL else TURBO, caps)
         val json = MusicAudio.requestJson(r, r.imported ?: if (r.xl) MusicModel.XL_DIT else MusicModel.DIT, MusicModel.PLANNER.takeIf { planned })
-        val key = sha(json + "\u0000" + MusicEngine.BUILD + "\u0000" + version + (importFile?.let { "\u0000${it.name}:${it.length()}" } ?: "") + routeKey(caps))
+        val key = sha(json + "\u0000" + MusicEngine.BUILD + "\u0000" + version + (importFile?.let { "\u0000${it.name}:${it.length()}" } ?: "") + routeKey(caps, route))
         val dir = File(context.cacheDir, "music").apply { mkdirs() }
         val out = File(dir, "music_$key.mp4")
         val frames = MusicAudio.frames(r.seconds.toDouble(), FPS)
@@ -636,16 +777,17 @@ object MusicNode : NodeType {
         // ⭐ `ace-lm` writes the request with its codes beside the one it read, `<name>0.json`; `ace-synth` writes `<name>0.wav`.
         val synthReq = if (planned) File(dir, "req_${key}0.json").apply { delete() } else reqFile
         val wav = File(dir, synthReq.nameWithoutExtension + if (r.mp3) "0.mp3" else "0.wav").apply { delete() }
-        val device = deviceOverride ?: chipDevice(caps)
-        if (deviceOverride == null && routeKey(caps).isNotEmpty()) say(ON_CPU)
+        val device = deviceOverride ?: if (route == Route.CPU) "CPU" else "HTP0"
+        val int8 = route == Route.INT8 && device != "CPU"
+        if (deviceOverride == null && !forceCpu) (if (picked) PICKED_CPU else cpuLine(caps, route))?.let { say(it) }
         // ⭐ The planner on HTP0 too since engine patch 009 (a 3 min plan in 31 s against 85 s on the CPU, S25): the NPU's
         // 8-bit matmul had rounded its scales in fp16, which ended plans early (`docs/MUSIC.md` §8).
         val lmDevice = lmDeviceOverride ?: device
         say(RunFacts.add(RunFacts.Part(
             model = r.imported ?: if (r.xl) MusicModel.XL_LABEL else MusicModel.LABEL,
-            where = MusicLog.where(device),
+            where = MusicLog.where(device, int8),
             params = MusicLog.params(
-                r, if (planned) "planner on ${MusicLog.where(lmDevice)}" else if (MusicAudio.needsPlanner(r.copy(planner = true))) "no planner" else "instrumental",
+                r, if (planned) "planner on ${MusicLog.where(lmDevice, int8)}" else if (MusicAudio.needsPlanner(r.copy(planner = true))) "no planner" else "instrumental",
             ),
             engine = MusicEngine.BUILD,
         )))
@@ -662,11 +804,12 @@ object MusicNode : NodeType {
             }
         }
         val t0 = System.currentTimeMillis()
+        var retry = false
         try {
             if (planned) {
                 val lmSeq = MusicAudio.plannerSeq(r)
                 try {
-                    runEngine(context, MusicEngine.LM, reqFile, lmDevice, dir, synthReq, say, onProgress, modelsDir = importedDit, lmSeq = lmSeq)
+                    runEngine(context, MusicEngine.LM, reqFile, lmDevice, dir, synthReq, say, onProgress, modelsDir = importedDit, lmSeq = lmSeq, int8 = int8 && lmDevice != "CPU")
                 } catch (e: CancellationException) {
                     // ⚠ Also an IllegalStateException: a cancelled song must not be planned again below.
                     throw e
@@ -678,16 +821,23 @@ object MusicNode : NodeType {
                     runEngine(context, MusicEngine.LM, reqFile, "CPU", dir, synthReq, say, onProgress, modelsDir = importedDit, lmSeq = lmSeq)
                 }
             }
-            runEngine(context, MusicEngine.MAIN, synthReq, device, dir, wav, say, onProgress, File(dir, "preview.pcm"), adapters, modelsDir = importedDit)
+            runEngine(context, MusicEngine.MAIN, synthReq, device, dir, wav, say, onProgress, File(dir, "preview.pcm"), adapters, modelsDir = importedDit, int8 = int8)
         } catch (e: CancellationException) {
             wav.delete()
             throw e
+        } catch (e: IllegalStateException) {
+            // ⭐ These phones made this song on the processor before the INT8 route: a crash on it must not cost them the song.
+            if (!int8 || !cpuRetry(route, e.message.orEmpty())) throw e
+            say(INT8_STOPPED)
+            wav.delete()
+            retry = true
         } finally {
             adapters?.deleteRecursively()
             importedDit?.deleteRecursively()
         }
         reqFile.delete()
         synthReq.delete()
+        if (retry) return@withContext renderSong(context, r, images, say, onProgress, forceCpu = true)
         clipOf(context, r, key, dir, out, wav, t0, images, say, onProgress)
     }
 
@@ -798,6 +948,7 @@ object MusicNode : NodeType {
         val reqFile = File(dir, "yue_$key.json").apply { writeText(json) }
         val wav = File(dir, "yue_$key" + if (r.mp3) ".mp3" else ".wav").apply { delete() }
         val device = deviceOverride ?: chipDevice(caps)
+        if (deviceOverride == null) cpuLine(caps)?.let { say(it) }
         // ⭐ The sung score carries the lyrics, so no report may ([RunFacts.keepPrivate]).
         RunFacts.keepPrivate(r.score)
         say(RunFacts.add(RunFacts.Part(

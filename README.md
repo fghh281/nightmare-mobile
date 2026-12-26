@@ -1,8 +1,8 @@
 # Nightmare Mobile
 
-**ComfyUI-style image and video generation on an Android phone, running on the Snapdragon NPU.**
-FLUX.2, Z-Image, Qwen Image, SDXL, Ideogram 4, Wan 2.2 video and over 50 more models, as a node graph made for
-touch. No server, no account, no cloud.
+**A free Android app that makes AI pictures, video and music on the phone itself.** Download a model once, then it
+works offline: no server, no account, no cloud. ComfyUI-style nodes made for touch, running on the Snapdragon NPU, with
+FLUX.2, Z-Image, Qwen Image, SDXL, Ideogram 4, Wan 2.2 video and over 50 more models.
 
 **[Download the APK](https://github.com/AbrahamPaulJ/nightmare-mobile/releases/latest)** ·
 **[Demo video](https://abrahampaulj.github.io/nightmare-mobile/demo/)** ·
@@ -12,14 +12,14 @@ touch. No server, no account, no cloud.
 **[Report a problem](https://github.com/AbrahamPaulJ/nightmare-mobile/issues)**
 
 <p align="center">
-  <a href="https://abrahampaulj.github.io/nightmare-mobile/demo/"><img src="media/demo-race.jpg" alt="21 text to image models racing on one Galaxy S25 Ultra, from Anything V5 in 3 seconds to Qwen Image 2.1 in 4 minutes 48; links to the 65 second demo video"></a>
+  <a href="https://abrahampaulj.github.io/nightmare-mobile/demo/"><img src="media/demo-race.jpg" alt="15 text to image models racing on one Galaxy S25 Ultra, from Anything V5 in 3 seconds to Krea 2 Turbo in 1 minute 54; links to the 65 second demo video"></a>
 </p>
 
 ## Why it is worth a look
 
-- **21 models, one phone, real times** (a Galaxy S25 Ultra, above): SD 1.5 in 3 to 7 s, SDXL at 1024x1024 in
-  6 to 47 s, NitroFusion 2 and FLUX.2 Klein 4B in under 25 s, Z-Image Turbo in under 2 min, Qwen Image 2.1 and
-  Ideogram 4 (readable text in pictures) in under 5.
+- **15 models, one phone, real times** (a Galaxy S25 Ultra, above): SD 1.5 in 3 to 7 s, SDXL at 1024x1024 in
+  6 to 47 s, FLUX.2 Klein 4B and NitroFusion 2 in under 25 s, MOSS-Image in 29 s (4 steps) or 46 s (8 steps),
+  Z-Image Turbo and Qwen Image 2.1 Turbo in about a minute, Krea 2 Turbo in under 2.
 - **Video too**: Wan 2.2 makes a 5 s clip at 832x480 in under 3 minutes, MiniMax H3 makes clips with speech,
   sound and music, and Motion transfer moves your picture the way a video you pick moves.
 - **Music**: a sung song from a description and your lyrics with ACE-Step 1.5 (or its XL, YuE2, or ACE-Music V1 Flash,
@@ -52,7 +52,7 @@ Z-Image). The rest is Nightmare's own work: the server's source is in [`backend/
 is public in [`backend-patches/`](backend-patches/):
 
 - **Most of the models, brought to the phone here**: Qwen Image 2.1, Krea 2, Anima, MOSS-Image, Iris, Ideogram 4,
-  FLUX.3 Klein, Fibo 2.0 Edit and Dev, FLUX.1 dev and Fill, and MiniMax H3 Image, and all of the video: Wan 2.2 5B and 14B, motion transfer (Wan 2.2
+  FLUX.3 Klein, Fibo 2.0 Edit and Dev, FLUX.1 dev, Krea dev and Fill, and MiniMax H3 Image, and all of the video: Wan 2.2 5B and 14B, motion transfer (Wan 2.2
   Fun Control) and MiniMax H3 with sound. Where the engine lacked a model or ran it wrong on the NPU, we ported or
   fixed it: more than 180 patches to stable-diffusion.cpp and ggml's Hexagon backend.
 - **A 14B video model on a 12 GB phone**: Wan 2.2 14B's two experts stream from storage instead of sitting in RAM.
@@ -64,7 +64,10 @@ is public in [`backend-patches/`](backend-patches/):
   those chips use its 8-bit mode instead; it is checked at every start, and if that is wrong too they run with it off.
 - **A faster 8-bit mode**: FLUX.2 Klein, Z-Image, MOSS-Image, Krea 2 and Anima run their big matrix products
   in INT8 on the 8 Gen 3, 8 Elite and 8 Elite Gen 5 (MOSS-Image at 8 steps, 1024x1024, Galaxy S25: 62 to 46 seconds; FLUX.2 Klein 9B, Z-Image and Krea 2 too).
-  It is the default there; pick NPU in **Run on** for 16-bit.
+  FLUX.3 Klein and Fibo 2.0 Edit Turbo do so on the 8 Elite, almost twice as fast (the steps of FLUX.3 Klein at 1024x1024: 117 to 152 seconds before, 67 to 77 now).
+  It is the default there; pick NPU in **Run on** for 16-bit. Qwen Image 2.1 Turbo has it as the default on the 8 Elite
+  and, experimental, on the 8 Gen 2, 7+ Gen 3 and 8 Gen 3 (tested on another chip set to their limits); on the 8 Elite Gen 5 pick NPU INT8 for it.
+  Wan 2.2 Turbo has it as the default on the 8 Elite (25 frames at 1280x704: 89 to 70 seconds).
 - **Drop-in fine-tunes**: a CivitAI DiT checkpoint imports as it is; int8, int8 ConvRot, fp8 and mxfp8 files, and 16-bit
   MOSS-Image and Anima ones, become Q8_0 on the phone, INT4 ConvRot files become Q4_0, and a self-made GGUF the engine cannot read is repaired on import.
 - **LoRA, ControlNet and IP-Adapter chosen per render** on SD 1.5 and SDXL, on an NPU whose models are compiled
@@ -83,13 +86,13 @@ pick it, and the app shows which ones your phone can run.
 |---|---|
 | Snapdragon 888 and newer | SD 1.5 |
 | 8 Gen 1, 8+ Gen 1 | Anima, MOSS-Image and short Wan 2.2 Turbo clips on the NPU through HexAnima's kernels (being tested; Wan is experimental); FLUX.2 Klein 4B and NitroFusion 2 on the GPU |
-| 8 Gen 2, 8s Gen 3, 8s Gen 4 | Z-Image Turbo, NitroFusion 2, FLUX.2 Klein 4B and 9B, Anima Turbo, Iris (not on the 8s chips), MOSS-Image (slower than on an 8 Gen 3; experimental on the 8 Gen 2), Wan 2.2 video (experimental) |
+| 8 Gen 2, 8s Gen 3, 8s Gen 4 | Z-Image Turbo, NitroFusion 2, FLUX.2 Klein 4B and 9B, Anima Turbo, Iris (not on the 8s chips), MOSS-Image (slower than on an 8 Gen 3; experimental on the 8 Gen 2), Wan 2.2 video (experimental); on the 8 Gen 2 and 7+ Gen 3 also Qwen Image 2.1 Turbo (experimental) |
 | 8 Gen 3 and newer | SDXL, Qwen Image 2.1, MOSS-Image, FLUX.3 Klein, Wan 2.2 video; Krea 2, Fibo 2.0 Edit and Dev, MiniMax H3 and MiniMax H3 Image with 12 GB of RAM |
-| 8 Elite and newer | all of the above, plus Ideogram 4 (12 GB), FLUX.1 dev and Fill, and Neodragon video |
+| 8 Elite and newer | all of the above, plus Ideogram 4, FLUX.1 dev, Krea dev and Fill with 12 GB of RAM, and Neodragon video |
 | 8 Elite Gen 6 | the DiT models, and since 1.6.424 SD 1.5, SDXL and the other NPU models too (not yet confirmed on one: please report) |
 
 Without a Snapdragon (MediaTek Dimensity, Exynos, Google Tensor) Text to image and Image to image still run with
-an imported SDXL MNN or SD 1.5 CPU model, on the GPU or CPU. The [full table](https://abrahampaulj.github.io/nightmare-mobile/features/#what-your-phone-needs)
+an imported SDXL MNN model, on the GPU or CPU. The [full table](https://abrahampaulj.github.io/nightmare-mobile/features/#what-your-phone-needs)
 has every model and caveat.
 
 ## Credits
@@ -138,9 +141,3 @@ behind them.
 - **[Buy Me a Coffee](https://buymeacoffee.com/abrahampaulj)**
 - **[Afdian (爱发电)](https://afdian.com/a/abrahampj)**, for supporters in China and anyone else who prefers it.
   中国用户可以通过爱发电支持。
-
-<sub>**Keywords:** on device AI, offline Stable Diffusion, ComfyUI for Android, mobile Stable
-Diffusion, local image generation, on device video generation, node editor, Qualcomm Hexagon NPU,
-Snapdragon, QNN, FLUX.2, Z-Image, Qwen Image, Krea 2, Iris, MOSS-Image, Ideogram 4, SDXL, Anima, Illustrious, ControlNet,
-IP-Adapter, LoRA, img2img, inpainting, outpainting, Segment Anything, npuforge, image to prompt,
-Danbooru tags, no cloud, private.</sub>

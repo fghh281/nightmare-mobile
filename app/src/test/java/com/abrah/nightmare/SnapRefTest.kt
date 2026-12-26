@@ -133,10 +133,11 @@ class SnapRefTest {
     }
 
     @Test
-    fun `an 8 Elite or newer, and never HexAnima's route`() {
+    fun `an 8 Gen 2 or newer, and never HexAnima's route`() {
         fun caps(arch: Int, soc: String = "SM8750") = DeviceProbe.Caps(arch = arch, vtcmMb = 8, measured = true, soc = soc)
         assertTrue(SnapRef.runsOn(caps(79)) && SnapRef.runsOn(caps(81)))
-        assertFalse(SnapRef.runsOn(caps(75)))
+        assertTrue("an 8 Gen 3 and an 8 Gen 2", SnapRef.runsOn(caps(75, "SM8650")) && SnapRef.runsOn(caps(73, "SM8550")))
+        assertFalse("an 8 Gen 1", SnapRef.runsOn(caps(69, "SM8450")))
         assertFalse("not a Snapdragon", SnapRef.runsOn(caps(79).copy(qualcomm = false)))
         assertFalse(SnapRef.runsOn(caps(79), hexAnima = true))
     }
@@ -160,6 +161,92 @@ class SnapRefTest {
         assertEquals("duo", SnapRef.env(app, 2)["NM_SNAPREF_MODE"])
     }
 
+    private val anima = SdSampler.ANIMA_DIT
+    private fun wired(vararg params: Pair<String, String>, second: Boolean = false) = Node(
+        "a", anima.name, params = mapOf("model" to "anima_turbo_1_1", "width" to "832", "height" to "1216", *params),
+        inputs = if (second) sources("reference" to "pic", "reference_2" to "pic_2") else sources("reference" to "pic"),
+    )
+
+    @Test
+    fun `a strength is another launch, and the trained one is the launch it always was`() {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+        val as1 = anima.contextKey(wired())!!
+        for (same in listOf("1.0", "1", "", "x", "0", "-1", "3")) assertEquals(same, as1, anima.contextKey(wired("ref_strength" to same)))
+        assertEquals(as1.copy(snapRefStrength = "0.5"), anima.contextKey(wired("ref_strength" to "0.5")))
+        assertEquals("0.5", SnapRef.env(app, 1, "0.5")["NM_SNAPREF_STRENGTH"])
+        assertEquals("both characters together", "2", SnapRef.env(app, 2, "2")["NM_SNAPREF_STRENGTH"])
+        // ⚠ The v85 library is older than engine dit/271: without the mask it would leave the strength out.
+        assertEquals("v85 by the mask", "1", SnapRef.env(app, 1, "0.5", arch = 85)["NM_SNAPREF_MASK"])
+        assertEquals("v85 at the trained strength: nothing more", SnapRef.env(app, 1).keys, SnapRef.env(app, 1, arch = 85).keys)
+        for (a in listOf(73, 75, 79, 81)) assertEquals("v$a without it", null, SnapRef.env(app, 1, "0.5", arch = a)["NM_SNAPREF_MASK"])
+        // ⚠ With no picture there is nothing to weigh: plain Anima never relaunches for it.
+        val plain = wired("ref_strength" to "0.5", "ref_takes" to "style").copy(inputs = emptyMap())
+        assertEquals(anima.contextKey(plain.copy(params = plain.params - "ref_strength" - "ref_takes")), anima.contextKey(plain))
+    }
+
+    @Test
+    fun `a style reads one picture, whatever is still wired`() {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+        val one = wired("ref_takes" to "style")
+        val key = anima.contextKey(one)!!
+        assertEquals(anima.contextKey(wired())!!.copy(snapRefStyle = true), key)
+        assertEquals("style", SnapRef.env(app, 1, style = true)["NM_SNAPREF_MODE"])
+        val two = wired("ref_takes" to "style", second = true)
+        assertEquals(1, SnapRef.characters(Family.ANIMA_DIT, false, two))
+        assertEquals(key, anima.contextKey(two))
+        // The second port goes; a wire already in it stays visible.
+        fun shows(n: Node) = anima.inputsFor(n).any { it.name == "reference_2" }
+        assertFalse(shows(one))
+        assertTrue(shows(two) && shows(wired()))
+    }
+
+    @Test
+    fun `without a picture the two settings are nowhere, and a style takes no second one`() {
+        val plain = wired().copy(inputs = emptyMap())
+        assertTrue(SnapRef.unread(plain, "ref_strength") && SnapRef.unread(plain, "ref_takes"))
+        assertFalse(SnapRef.unread(wired(), "ref_strength") || SnapRef.unread(plain, "ref_x"))
+        // Two photos picked at once on a style's image: the second is a node of its own, never a wire that is not read.
+        val s = com.abrah.nightmare.canvas.CanvasState(com.abrah.nightmare.canvas.snapRefWorkflow())
+        fun second(c: com.abrah.nightmare.canvas.CanvasState) =
+            c.placePictures("image", listOf("/a.png", "/b.png"), NODE_TYPES).workflow.graph.byId.getValue("character").inputs["reference_2"]
+        assertNotNull(second(s))
+        assertNull(second(s.setParam("character", "ref_takes", "style")))
+        // …and choosing it with two wired takes the second out, as the control does.
+        val chosen = s.addReference("character", "/b.png", NODE_TYPES).setParam("character", "ref_takes", "style").removeReference("character", "reference_2", NODE_TYPES)
+        assertEquals(setOf("prompt", "reference"), chosen.workflow.graph.byId.getValue("character").inputs.keys)
+    }
+
+    @Test
+    fun `a style and a strength ask for the memory they add`() {
+        val spec = ModelCatalog.byId("anima_turbo_1_1")!!
+        fun whole(style: Boolean = false, weighed: Boolean = false, n: Int = 1) = DitMemoryPlan.launch(
+            null, DitMemoryPlan.Request(spec, width = 1024, height = 1024, snapRef = n, snapRefStyle = style, snapRefWeighed = weighed),
+            DitMemoryPlan.Device(79, true, 12L shl 30, 20L shl 30),
+        ).wholeNeeds!!
+        assertEquals(162_000_000L, whole(style = true) - whole())
+        assertEquals(4L * 4096 * (4096 + 1536), whole(weighed = true) - whole())
+        assertEquals(4L * 4096 * (4096 + 2 * 1536), whole(weighed = true, n = 2) - whole(n = 2))
+    }
+
+    @Test
+    fun `a style asks for the whole file, which the released one-character file is not`() {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+        val dir = SnapRef.dir(app).apply { mkdirs() }
+        fun here(n: Node) = SnapRef.isInstalledFor(app, Family.ANIMA_DIT, false, n)
+        try {
+            sparseFile(File(dir, "snapref_v3_char.safetensors"), 381_840_280L)
+            File(dir, ".rev").writeText("1")
+            assertTrue(here(wired()))
+            assertFalse(here(wired("ref_takes" to "style")))
+            assertFalse(here(wired(second = true)))
+            sparseFile(File(dir, SnapRef.FILE), SnapRef.FILE_BYTES)
+            File(dir, ".rev").writeText(SnapRef.REVISION.toString())
+            assertTrue(here(wired("ref_takes" to "style")) && here(wired(second = true)))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test
     fun `the released one-character file keeps one character, and two ask for the download`() {
         val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
@@ -167,12 +254,12 @@ class SnapRefTest {
         try {
             assertFalse(SnapRef.isInstalled(app))
             val old = File(dir, "snapref_v3_char.safetensors")
-            java.io.RandomAccessFile(old, "rw").use { it.setLength(381_840_280L) }
+            sparseFile(old, 381_840_280L)
             File(dir, ".rev").writeText("1")
             assertTrue(SnapRef.isInstalled(app))
             assertFalse(SnapRef.isInstalled(app, 2))
             assertEquals(old.absolutePath, SnapRef.env(app, 1)["NM_SNAPREF"])
-            java.io.RandomAccessFile(File(dir, SnapRef.FILE), "rw").use { it.setLength(SnapRef.FILE_BYTES) }
+            sparseFile(File(dir, SnapRef.FILE), SnapRef.FILE_BYTES)
             File(dir, ".rev").writeText(SnapRef.REVISION.toString())
             assertTrue(SnapRef.isInstalled(app, 2))
             assertEquals(File(dir, SnapRef.FILE).absolutePath, SnapRef.env(app, 1)["NM_SNAPREF"])
@@ -201,7 +288,8 @@ class SnapRefTest {
         assertTrue(asks())
         assertFalse(asks(installed = true))
         assertFalse(asks(node = n.copy(inputs = n.inputs - "reference")))
-        assertFalse("an 8 Gen 3 is told why instead", asks(caps = elite.copy(arch = 75, soc = "SM8650")))
+        assertTrue("an 8 Gen 2 is asked too", asks(caps = elite.copy(arch = 73, soc = "SM8550")))
+        assertFalse("an 8 Gen 1 is told why instead", asks(caps = elite.copy(arch = 69, soc = "SM8450")))
         // The popup's own row: its name, its size and the download it starts.
         val tool = HarnessViewModel.MissingModel.Tool(NeedsDownload.SNAPREF, SnapRef.LABEL)
         assertEquals("snapref-tool", tool.installId)
@@ -209,13 +297,13 @@ class SnapRefTest {
     }
 
     @Test
-    fun `its flow comes after the 8 Gen 3 edits, refuses an older chip and wires the picture as the reference`() {
+    fun `its flow comes after the edits, refuses an 8 Gen 1 and wires the picture as the reference`() {
         val ids = RECIPES.map { it.id }
         assertTrue(ids.indexOf(SNAPREF) > maxOf(ids.indexOf("flux_edit"), ids.indexOf("remove_bg")))
         val r = RECIPES.single { it.id == SNAPREF }
-        val gen3 = DeviceProbe.Caps(arch = 75, vtcmMb = 8, measured = true, soc = "SM8650")
-        assertFalse("an 8 Gen 3 sees it dimmed", r.runsOnDevice(gen3))
-        assertTrue(r.runsOnDevice(gen3.copy(arch = 79, soc = "SM8750")))
+        val gen2 = DeviceProbe.Caps(arch = 73, vtcmMb = 8, measured = true, soc = "SM8550")
+        assertFalse("an 8 Gen 1 sees it dimmed", r.runsOnDevice(gen2.copy(arch = 69, soc = "SM8450")))
+        assertTrue(r.runsOnDevice(gen2) && r.runsOnDevice(gen2.copy(arch = 75, soc = "SM8650")) && r.runsOnDevice(gen2.copy(arch = 79, soc = "SM8750")))
         val s = r.build().graph.nodes.single { NODE_TYPES[it.type] is SdSampler }
         assertEquals(SdSampler.ANIMA_DIT.name, s.type)
         assertNotNull(s.inputs["reference"])

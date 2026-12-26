@@ -1,10 +1,13 @@
 package com.abrah.nightmare
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
@@ -82,6 +85,33 @@ class LoraBrowserFailuresTest {
         rule.onNodeWithText(app.getString(R.string.lb_err_network, "civitai.com")).assertIsDisplayed()
     }
 
+    /** ⭐ A download that gave up has a sentence of its own. One that dropped at 800 MB read "Could not reach the site". */
+    @Test
+    fun aDownloadThatDroppedIsNotASiteOutOfReach() {
+        val said = "the download stopped short. 800 of 1007 MB arrived (x.safetensors). Download again to resume."
+        show { throw ModelInstaller.GaveUp(said, java.net.SocketException("Connection reset")) }
+        rule.waitForIdle()
+        rule.onNodeWithText(said).assertIsDisplayed()
+    }
+
+    /** ⭐ …and Hugging Face out of reach is the sentence that names the mirror setting, as on the Models screen. */
+    @Test
+    fun aDownloadThatNeverReachedHuggingFaceNamesTheMirrorSetting() {
+        show { throw ModelInstaller.NoAnswer("huggingface.co", false, "no answer", java.net.UnknownHostException("huggingface.co")) }
+        rule.waitForIdle()
+        rule.onNodeWithText(app.getString(R.string.download_hf_no_answer)).assertIsDisplayed()
+    }
+
+    /** ⚠ …but not on a phone with no network at all. */
+    @Test
+    fun aDownloadOnAPhoneWithNoNetworkSaysToCheckTheConnection() {
+        org.robolectric.Shadows.shadowOf(app.getSystemService(android.net.ConnectivityManager::class.java)).setDefaultNetworkActive(false)
+        val said = "huggingface.co did not answer (x.safetensors). Check the connection, then download again."
+        show { throw ModelInstaller.NoAnswer("huggingface.co", false, said, java.net.UnknownHostException("huggingface.co")) }
+        rule.waitForIdle()
+        rule.onNodeWithText("huggingface.co did not answer. Check the connection, then download again.").assertIsDisplayed()
+    }
+
     @Test
     fun onlyConnectionFailuresCountAsNeverAnswered() {
         org.junit.Assert.assertTrue(com.abrah.nightmare.ui.neverAnswered(java.net.SocketTimeoutException("read timed out")))
@@ -110,20 +140,29 @@ class LoraBrowserFailuresTest {
         rule.onNodeWithText(app.getString(R.string.lb_err_gated)).assertIsDisplayed()
     }
 
-    /** ⭐ A checkpoint downloaded whose import failed after it: its version offers Repair, the others Download. */
+    /** ⭐ A pasted link to another family's LoRA names the family, in place of "No LoRAs found". */
     @Test
-    fun aKeptCheckpointOffersRepair() {
-        fun version(id: String) = LoraSources.Version(
-            id, "version $id", "Anima", emptyList(), LoraSources.LoraFile("$id.safetensors", 3L shl 30, null, "https://example.com/$id"),
-        )
-        val asked = mutableListOf<String>()
+    fun aLinkToAnotherFamilysLoraNamesTheFamily() {
+        show { throw LoraSources.Failure.OtherFamily("Z-Image") }
+        rule.waitForIdle()
+        rule.onNodeWithText(app.getString(R.string.lb_err_other_family, "Z-Image")).assertIsDisplayed()
+        rule.onNodeWithText(app.getString(R.string.lb_no_results)).assertDoesNotExist()
+    }
+
+    private fun version(id: String) = LoraSources.Version(
+        id, "version $id", "Anima", emptyList(), LoraSources.LoraFile("$id.safetensors", 3L shl 30, null, "https://example.com/$id"),
+    )
+
+    /** Model 1's page in Get checkpoints: version 42 is a download kept after an import that failed, version 43 is not here. */
+    private fun keptPage(repair: (String) -> Unit = {}, delete: (String, String) -> Unit = { _, _ -> }) {
         rule.setContent {
             NightmareTheme {
                 Column {
                     LoraBrowserContent(
                         kind = LoraSources.Kind.CHECKPOINT, initialTarget = LoraSources.Target.ANIMA, installed = emptySet(), fetch = null,
                         fetchError = null, busy = false, civitaiKey = "k", mature = false, onSaveKey = {}, onDownload = { _, _ -> },
-                        onDownloadCheckpoint = { _, v, _ -> asked += v.id }, kept = setOf("42"),
+                        onDownloadCheckpoint = { _, v, _ -> repair(v.id) }, kept = setOf("42"),
+                        onDeleteKept = { label, v -> delete(label, v.id) },
                         onCancel = {}, details = { h, _ -> h },
                         search = { _, _, _, _, _ -> LoraSources.Page(listOf(hit(1).copy(versions = listOf(version("42"), version("43")))), null) },
                     )
@@ -134,10 +173,46 @@ class LoraBrowserFailuresTest {
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Model 1"))
         rule.onNodeWithText("Model 1").performClick()
         rule.waitForIdle()
+    }
+
+    /** ⭐ A checkpoint downloaded whose import failed after it: its version offers Repair, the others Download. */
+    @Test
+    fun aKeptCheckpointOffersRepair() {
+        val asked = mutableListOf<String>()
+        keptPage(repair = { asked += it })
         rule.onNodeWithText(app.getString(R.string.mb_status_incomplete), substring = true).assertIsDisplayed()
         rule.onNodeWithText(app.getString(R.string.download)).assertIsDisplayed()
         rule.onNodeWithText(app.getString(R.string.repair)).performClick()
         org.junit.Assert.assertEquals(listOf("42"), asked)
+    }
+
+    /**
+     * ⭐ Review round 3, second reading: a kept download (gigabytes) had only Repair, and went only with Settings, Clean temp
+     * files. Its card has the ⋮ with Delete of a stopped download's row, and it asks first, as every Delete on Models does.
+     */
+    @Test
+    fun aKeptCheckpointHasDeleteInItsMenuAndItAsksFirst() {
+        val deleted = mutableListOf<Pair<String, String>>()
+        keptPage(delete = { label, id -> deleted += label to id })
+        val more = app.getString(R.string.mb_more)
+        val delete = app.getString(R.string.delete)
+        val title = app.getString(R.string.models_delete_title, "Model 1 version 42")
+        // ⭐ One ⋮, the kept version's: the version that is not here has only Download.
+        rule.onAllNodesWithContentDescription(more).assertCountEquals(1)
+        rule.onNodeWithContentDescription(more).performClick()
+        rule.onNodeWithText(delete).performClick()
+        org.junit.Assert.assertEquals("Delete must ask, not delete", emptyList<Pair<String, String>>(), deleted)
+        rule.onNodeWithText(title).assertExists()
+        // ⭐ The cost, in the words of every downloaded model's Delete: 3 GB to free, 3 GB to fetch again.
+        rule.onNodeWithText(app.getString(R.string.models_delete_downloaded_body, 3072L, 3072L)).assertExists()
+        rule.onNodeWithText(app.getString(R.string.cancel)).performClick()
+        rule.onNodeWithText(title).assertDoesNotExist()
+        org.junit.Assert.assertEquals(emptyList<Pair<String, String>>(), deleted)
+        // ⭐ Asked again and confirmed: once, with the name on the card and the version it is.
+        rule.onNodeWithContentDescription(more).performClick()
+        rule.onNodeWithText(delete).performClick()
+        rule.onNodeWithText(delete).performClick()
+        org.junit.Assert.assertEquals(listOf("Model 1" to "42"), deleted)
     }
 
     @Test

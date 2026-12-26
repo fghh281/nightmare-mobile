@@ -110,7 +110,8 @@ class ApiCore(internal val ctx: Context, val ops: HarnessOps, private val holder
     /** ⭐ A flow's nodes with every widget's schema — `/flows/<id>` and the agent's `get_canvas`. */
     fun schemaOf(id: String, wf: Workflow, types: Map<String, NodeType>): JSONObject {
         val nodes = JSONArray()
-        for (n in wf.graph.nodes) {
+        // ⭐ As a run takes it: a kept 7 steps is told as the 8 that run (GitHub #222).
+        for (n in HexMossKnobs.settled(wf.graph).nodes) {
             val t = types[n.type]
             nodes.put(
                 JSONObject()
@@ -163,7 +164,7 @@ class ApiCore(internal val ctx: Context, val ops: HarnessOps, private val holder
                 throw ApiError(400, "graph: ${e.message}")
             }
         } else workflowFor(req.flow!!)
-        val spec = req.model?.let { id ->
+        val spec = req.model?.let { ModelCatalog.hereInstead(ctx, it) ?: it }?.let { id ->
             ModelCatalog.byId(id)?.takeIf { it.installed(ctx) }
                 ?: throw ApiError(409, "model \"$id\" is not installed. List_models / GET /models lists what is")
         }
@@ -186,8 +187,10 @@ class ApiCore(internal val ctx: Context, val ops: HarnessOps, private val holder
                 android.graphics.BitmapFactory.decodeFile(uri.removePrefix("file://"), o)
                 (o.outWidth to o.outHeight).takeIf { o.outWidth > 0 && o.outHeight > 0 }
             }
+            // ⭐ As the canvas does before a Run ([ModelCatalog.hereInstead]).
+            for (n in graph.nodes) n.params["model"]?.let { ModelCatalog.hereInstead(ctx, it) }?.let { graph = graph.withParam(n.id, "model", it) }
             modelsMissing(graph, types)?.let { throw ApiError(409, it) }
-            return Prepared(runId, base.copy(graph = graph))
+            return Prepared(runId, base.copy(graph = HexMossKnobs.settled(graph)))
         } catch (e: Throwable) {
             File(uploadsDir, runId).deleteRecursively()
             throw e
@@ -290,8 +293,8 @@ class ApiCore(internal val ctx: Context, val ops: HarnessOps, private val holder
             val spec = ModelCatalog.byId(id)
             if (spec == null || !spec.installed(ctx)) return "node \"${n.id}\" needs model \"$id\", which is not installed"
             if (spec.isDit && !DitEngine.isInstalled(ctx)) return "${spec.label} needs the DiT engine. Download it in the app first"
-            if (com.abrah.nightmare.SnapRef.wired(t.family, t.inpaint, n) && !com.abrah.nightmare.SnapRef.isInstalled(ctx, com.abrah.nightmare.SnapRef.characters(t.family, t.inpaint, n))) {
-                return "node \"${n.id}\" reads a character with ${com.abrah.nightmare.SnapRef.LABEL}, which is not installed. Run the flow once in the app to download it, or unwire its reference"
+            if (com.abrah.nightmare.SnapRef.wired(t.family, t.inpaint, n) && !com.abrah.nightmare.SnapRef.isInstalledFor(ctx, t.family, t.inpaint, n)) {
+                return "node \"${n.id}\" reads a picture with ${com.abrah.nightmare.SnapRef.LABEL}, which is not installed. Run the flow once in the app to download it, or unwire its reference"
             }
         }
         // ⭐ Wan names no `model` param: its node is its model, as in `modelsPresentOrAsk`.

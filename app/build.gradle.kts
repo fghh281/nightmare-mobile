@@ -57,8 +57,8 @@ android {
         // a minor bump per push, which is what the rule exists to stop. The
         // minor moves only when a release is called a release. âš  versionCode
         // stays a plain incrementing integer; Android requires that.
-        versionCode = 792
-        versionName = "1.6.485"
+        versionCode = 807
+        versionName = "1.6.487"
         // ⭐ Which build the logs name ([com.abrah.nightmare.ErrorReport.storeName]). ⚠ The other build flavour sets its own over this one.
         buildConfigField("boolean", "PLAY", "false")
         ndk { abiFilters += "arm64-v8a" }
@@ -276,7 +276,13 @@ val checkStagedLibs = tasks.register("checkStagedLibs") {
             else nightmare.StagedLibs.coreProblems(corePin.readText(), tree, File(jni, "libstable_diffusion_core.so"))
         val dit = nightmare.StagedLibs.ditProblems(File(kt, "DitEngine.kt").readText(), ditlibs, ours)
         val music = nightmare.StagedLibs.musicProblems(File(kt, "music/MusicEngine.kt").readText(), jni, ours)
+        val fused = listOf("series", "series-gpu").flatMap {
+            val patches = nightmare.StagedLibs.listedPatches(root, File(root, "backend-patches/dit/$it"))
+            nightmare.StagedLibs.fusedProblems(patches, File(kt, "BackendProcess.kt").readText()) +
+                nightmare.StagedLibs.snapRefProblems(patches, nightmare.StagedLibs.kotlin(kt))
+        }.distinct()
         val msg = buildString {
+            if (fused.isNotEmpty()) append("\nThis engine and this app do not fit:\n  ${fused.joinToString("\n  ")}\n")
             if (dit.isNotEmpty()) append("\n$ditlibs does not match DitEngine.SKELS:\n  ${dit.joinToString("\n  ")}\n")
                 .append("Fix: pwsh tools/stage_backend.ps1 (it copies them from LocalDream/dit-engine-<pin>/assets/ditlibs), or bash tools/fetch_prebuilt_assets.sh\n")
                 .append("A NEW engine pin? Update DitEngine.SKELS in the same commit, and upload the six files beside the engine, under the name in DitEngine.SKELS_ZIP.\n")
@@ -290,6 +296,24 @@ val checkStagedLibs = tasks.register("checkStagedLibs") {
     }
 }
 tasks.matching { it.name == "preDevBuild" || it.name == "preReleaseBuild" }.configureEach { dependsOn(checkStagedLibs) }
+
+// ⭐ No APK or bundle with ONNX Runtime's own start-up component in it (Onnx.kt): read from the MERGED manifest, where a
+// library's parts end up. The unit test reads the debug one; this reads the one that ships.
+androidComponents.onVariants { v ->
+    val cap = v.name.replaceFirstChar { it.uppercase() }
+    val merged = v.artifacts.get(com.android.build.api.artifact.SingleArtifact.MERGED_MANIFEST)
+    // ⚠ Not "check…Manifest": the Android plugin has a task of that name, and the whole build then fails to configure.
+    val check = tasks.register("refuseLibraryStartupIn$cap") {
+        inputs.file(merged)
+        doLast {
+            val text = merged.get().asFile.readText()
+            if ("ai.onnxruntime" in text || "onnxruntime_telemetry" in text) {
+                throw GradleException("The merged manifest of ${v.name} holds a component of ONNX Runtime: its telemetry would start with the app. See Onnx.kt and the provider entry in AndroidManifest.xml.")
+            }
+        }
+    }
+    tasks.matching { it.name == "assemble$cap" || it.name == "bundle$cap" || it.name == "package$cap" }.configureEach { dependsOn(check) }
+}
 
 // ⚠ lintVital runs on every non-debuggable variant, and `dev` is one (the release
 // config minus R8). It is the RELEASE gate, not the push gate.
@@ -327,6 +351,13 @@ tasks.withType<Test>().configureEach {
 afterEvaluate {
     val base = tasks.named<Test>("testDebugUnitTest")
     base.configure { filter { excludeTestsMatching("*ResultsFullscreenTest") } }
+
+    // ⭐ The jars before the four class folders (2026-12-25): a Robolectric sandbox looks up every one of its thousands of
+    // library classes on this path itself, and asked Windows for a file in each folder first.
+    base.configure {
+        val given = classpath
+        classpath = files(given.filter { it.name.endsWith(".jar") }, given.filter { !it.name.endsWith(".jar") })
+    }
 
     // ⭐⭐ The ORDER the classes reach the test JVMs (2026-12-17). Gradle gives class number k to worker (k mod 3), fixed in
     // advance, not to whichever worker is free: in the alphabetical order one worker was left with the heavy Compose

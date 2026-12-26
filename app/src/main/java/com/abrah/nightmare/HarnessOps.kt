@@ -257,8 +257,14 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
                 // ⚠ `full=1` runs every leg past a clean control: proves no leg aborts, on a phone that renders clean.
                 val full = fault["full"] == "1"
                 val env = fault - "full"
-                if (env.isNotEmpty()) say("diagnose: injected on every leg: $env")
-                say(diagnoseBlank(model, inject = env, stopWhenClean = !full).report(ModelCatalog.byId(model)?.label ?: model))
+                // ⚠ A switch only, never the loader's variables or a file ([injectable]).
+                val refused = env.filterNot { (k, v) -> injectable(k, v) }.keys
+                if (refused.isNotEmpty()) {
+                    say("diagnose: $refused cannot be injected: a fault is a switch (a number or a word), not a file", bad = true)
+                } else {
+                    if (env.isNotEmpty()) say("diagnose: injected on every leg: $env")
+                    say(diagnoseBlank(model, inject = env, stopWhenClean = !full).report(ModelCatalog.byId(model)?.label ?: model))
+                }
             }
             // ⭐ Diagnose one kept picture headless (`--es arg <result id>`): its flow per leg, pictures to
             // `files/diagnose_picture/<n>.png`, the report to the log. What a picture's ⓘ → Diagnose runs.
@@ -376,6 +382,11 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             }
             "filter_install" -> filterInstall()
             "filter_score" -> filterScore(arg)
+            // ⭐ The app's language with no tap ([AppLanguage], the card on Settings' first page): `language en` (or ru,
+            // zh, ja, ko, phone) sets it as the card does. `language app:en` stores it WITHOUT writing the phone's App
+            // languages page: the state of a phone that does not hand the per-app language to a restarted screen.
+            // No arg only reports. ⚠ An open screen restarts once, in place; nothing is brought to the front.
+            "language" -> languageOp(arg)
             // ⭐ Models / Settings, Free space, headless: `dup_clean` lists, `dup_clean go` replaces the copies with
             // references ([SharedFiles], by content: size, ends, SHA-256).
             "dup_clean" -> {
@@ -1303,6 +1314,12 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             kv["posephoto"]?.let {
                 add(Triple("pose_photo", knight, mapOf(SdSampler.CONTROLNET to "openpose", SdSampler.CONTROL_IMAGE to it)))
             }
+            // ⭐ The same photo read by DWPose (`posewhole`): body, hands and face (#214).
+            kv["posewhole"]?.let {
+                add(Triple("pose_whole", knight, mapOf(
+                    SdSampler.CONTROLNET to "openpose", SdSampler.CONTROL_IMAGE to it, SdSampler.POSE_DETECTOR to SwapInputs.POSE_WHOLE,
+                )))
+            }
             // ⭐ depth: a ready-made map as it is, and a photo through the estimator.
             kv["depth"]?.let {
                 add(Triple("depth_map", knight, mapOf(SdSampler.CONTROLNET to "depth", SdSampler.CONTROL_IMAGE to it)))
@@ -1471,7 +1488,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         ) } finally { BackendIdle.end(); RunWakeLock.end() }
         val ms = System.currentTimeMillis() - t0
         when (r) {
-            is Ops.Result.Err -> say("dit_bench ${spec.id} $mode,$steps FAILED after $ms ms. Http ${r.code} ${r.body.take(200)}", bad = true)
+            is Ops.Result.Err -> say("dit_bench ${spec.id} $mode,$steps FAILED after $ms ms. Http ${r.code} ${explainOpFailure(r.code, r.body).take(200)}", bad = true)
             is Ops.Result.Ok -> {
                 java.io.File(dir, "${spec.id}_${mode}_$steps.png").writeBytes(r.value.png)
                 say("dit_bench ${spec.id} $mode,$steps ${res.width}x${res.height}  $ms ms")
@@ -1792,7 +1809,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         BackendProcess.stop()
         val klein = ModelCatalog.byId("flux2_klein_4b")
         say(
-            "dit_gpu: pref=${Prefs.ditGpu} taesd=${Prefs.ditTaesd} openCl=${DitGpu.hasOpenCl} wanted=${DitGpu.wanted()} " +
+            "dit_gpu: pref=${Prefs.ditGpu} switch=${DitGpu.switchOn()} taesd=${Prefs.ditTaesd} openCl=${DitGpu.hasOpenCl} wanted=${DitGpu.wanted()} " +
                 "engine=${DitEngine.URL.substringAfterLast('/')} installed=${DitEngine.isInstalled(ctx)} " +
                 "taes=${DitGpu.taesPresent(ctx)} klein build=${klein?.buildFor(DeviceProbe.caps())?.bytes}",
         )
@@ -1815,7 +1832,10 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             // ⭐ The runners' own logs, which live in the app's private cache: `--es arg log`.
             a == "log" -> HexAnima.runnerLogs(ctx).forEach { say(it) }
             a.startsWith("sideload") -> {
-                val f = java.io.File(ctx.getExternalFilesDir(null), a.substringAfter(':', "hexanima-test.zip").ifBlank { "hexanima-test.zip" })
+                // ⚠ A plain name in the app's own folder ([sideloadName]): this installs programs the engine starts.
+                val name = sideloadName(a.substringAfter(':', ""), "hexanima-test.zip")
+                    ?: return say("hexanima sideload: name a file in ${ctx.getExternalFilesDir(null)}, with no folder", bad = true)
+                val f = java.io.File(ctx.getExternalFilesDir(null), name)
                 val tae = java.io.File(ctx.getExternalFilesDir(null), HexAnima.TAEW21.file)
                 try {
                     BackendProcess.stop()
@@ -1835,7 +1855,9 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
     }
 
     private fun engineSideload(arg: String?) {
-        val f = java.io.File(ctx.getExternalFilesDir(null), arg?.takeIf { it.isNotBlank() } ?: "dit-engine-test.zip")
+        val name = sideloadName(arg, "dit-engine-test.zip")
+            ?: return say("engine_sideload: name a file in ${ctx.getExternalFilesDir(null)}, with no folder", bad = true)
+        val f = java.io.File(ctx.getExternalFilesDir(null), name)
         if (!f.isFile) return say("engine_sideload: no ${f.absolutePath}", bad = true)
         try {
             BackendProcess.stop()
@@ -1907,7 +1929,8 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         val tag = job.getOrNull(0)?.trim().orEmpty().ifEmpty { "run" }
         val seed = job.getOrNull(1)?.trim()?.toLongOrNull() ?: 12345L
         // ⭐ Optional lines before the prompt: `@size=896x1152`, `@steps=6`, `@loras=<name>@1.0,…` ([SdSampler.LORAS]),
-        // `@reference=<file>` (a character on Anima, [SnapRef]; `<file>+<file>` for two), `@crop2=x,y,w,h` (the part of the second).
+        // `@reference=<file>` (a character on Anima, [SnapRef]; `<file>+<file>` for two), `@crop2=x,y,w,h` (the part of the second),
+        // `@strength=0.5` and `@takes=style` ([SnapRef.STRENGTH], [SnapRef.TAKES]).
         val opts = job.drop(2).takeWhile { it.startsWith("@") }.associate { it.drop(1).substringBefore('=').trim() to it.substringAfter('=').trim() }
         val size = opts["size"]?.let { Res.fromLabel(it) ?: return say("bench: no size in \"$it\"", bad = true) }
         val prompt = job.drop(2).dropWhile { it.startsWith("@") }.joinToString("\n").trim()
@@ -1942,6 +1965,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
                                 "height" to (size ?: spec.bornAt).height.toString(),
                             ) + listOfNotNull(
                                 opts["steps"]?.let { s -> "steps" to s },
+                                opts["strength"]?.let { s -> SnapRef.STRENGTH to s }, opts["takes"]?.let { s -> SnapRef.TAKES to s },
                                 *SnapRef.CROP2.zip(opts["crop2"]?.split(',').orEmpty()).toTypedArray(), opts["loras"]?.let { l -> com.abrah.nightmare.SdSampler.LORAS to l },
                             ),
                         )
@@ -2608,6 +2632,8 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         val t0 = System.nanoTime()
         var lastPct = -1
         val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+        // ⭐ The CPU stays awake as it does for a download the app starts ([HarnessViewModel.installing]).
+        RunWakeLock.begin(ctx)
         try {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 ModelInstaller.install(ctx, spec, build, isCancelled = { job?.isActive == false }, onProgress = { p ->
@@ -2622,8 +2648,13 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             }
             val secs = (System.nanoTime() - t0) / 1_000_000_000
             say("  ok   ${spec.id} installed in ${secs}s, ${spec.bytesOnDisk(ctx) shr 20} MB on disk")
+        } catch (e: ModelInstaller.NotOnServer) {
+            val older = ModelCatalog.olderInstead(spec)
+            say("  install FAILED. ${e.message}" + (older?.let { ". Install ${it.id} instead" } ?: ""), bad = true)
         } catch (e: Exception) {
             say("  install FAILED. ${e.message}", bad = true)
+        } finally {
+            RunWakeLock.end()
         }
     }
 
@@ -2929,10 +2960,13 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         // is called from viewModelScope.
         // ⚠ [beginUse]: a cancel landing as that hop returns must not leak the use (no `end`).
         beginUse()
+        var finished = false
         try {
-            return runRolled(workflow, onNode, onProgress, onStart, onLog, onWarn, onPhase, pinned, onValue, onPreview, freshNextTime)
+            // ⭐ GitHub #222, for the ways in that are not the canvas's Run: the API, the agent, a harness op.
+            return runRolled(workflow.copy(graph = HexMossKnobs.settled(workflow.graph)), onNode, onProgress, onStart, onLog, onWarn, onPhase, pinned, onValue, onPreview, freshNextTime)
+                .also { finished = it.error == null && it.failed == 0 }
         } finally {
-            try { releaseBackendIfTooBig() } finally { BackendIdle.end(); RunWakeLock.end() }
+            try { releaseBackendIfTooBig(finished) } finally { BackendIdle.end(); RunWakeLock.end() }
         }
     }
 
@@ -2980,7 +3014,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
      * must be released, and an upscale-only process has no key and holds no
      * checkpoint, so it is left alone.
      */
-    private suspend fun releaseBackendIfTooBig() {
+    private suspend fun releaseBackendIfTooBig(finished: Boolean) {
         val model = BackendProcess.launchedKey?.model ?: return
         val spec = ModelCatalog.byId(model) ?: return
         val am = ctx.getSystemService(android.content.Context.ACTIVITY_SERVICE)
@@ -2991,13 +3025,22 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         // the directory's size: an imported checkpoint has no `files` list, and
         // an imported DiT keeps 2.6 GB of what it loads in the shared directory
         // ([ModelSpec.loadedBytes]). It is the number the run bar shows too.
-        val bytes = Residency.heldBytes(spec.loadedBytes(ctx), BackendProcess.launchedKeptBytes)
+        // ⚠ [finished]: a launch that drops its parts holds nothing only BETWEEN pictures. After a Cancel or an error the engine can
+        // still be inside a stage with the text encoder loaded, so there its files count and it stops at once.
+        val bytes = Residency.heldBytes(spec.loadedBytes(ctx), BackendProcess.launchedKeptBytes, BackendProcess.launchedDropsParts && finished)
         val tooBig = Residency.releaseAfterRun(bytes, mi.totalMem)
         // ⭐ …or the phone itself was left too little to draw with ([Residency.phoneStarved]).
         val starved = !tooBig && Residency.phoneStarved(mi.availMem, mi.totalMem)
-        if (!tooBig && !starved) return
+        // ⭐ …or a model this launch does not keep would be kept now ([Residency.keepAgain]).
+        val again = !tooBig && !starved && finished && Residency.keepAgain(ErrorReport.availableRamBytes(), BackendProcess.launchedKeepNeeds, BackendProcess.askedToKeep)
+        if (!tooBig && !starved && !again) return
+        if (again) BackendProcess.askedToKeep = true
         kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-            say(if (tooBig) Residency.why(spec.label, bytes, mi.totalMem) else Residency.whyStarved(spec.label, mi.availMem))
+            say(when {
+                tooBig -> Residency.why(spec.label, bytes, mi.totalMem)
+                starved -> Residency.whyStarved(spec.label, mi.availMem)
+                else -> Residency.whyKeepAgain(spec.label)
+            })
             stopBackend()
         }
     }
@@ -4913,9 +4956,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         say("parse_probe: ${photo.width}x${photo.height}, ${model.name} ${model.length()} B")
 
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            val env = ai.onnxruntime.OrtEnvironment.getEnvironment(
-                ai.onnxruntime.OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR, "nightmare-parse",
-            )
+            val env = Onnx.env("nightmare-parse")
             var t = System.nanoTime()
             val session = try {
                 env.createSession(
@@ -6245,6 +6286,25 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         say("thermal: status ${pm.currentThermalStatus}, headroom in 10 s ${pm.getThermalHeadroom(10)}")
     }
 
+    /** ⭐ The `language` op ([AppLanguage]): sets the app's language, or with no arg only reports it. */
+    private fun languageOp(arg: String?) {
+        val pick = arg?.trim().orEmpty()
+        if (pick.isNotEmpty()) {
+            val tag = pick.removePrefix("app:")
+            AppLanguage.choose(ctx, if (tag == "phone") "" else tag, tellPhone = !pick.startsWith("app:"))
+        }
+        val page = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            ctx.getSystemService(android.app.LocaleManager::class.java)?.applicationLocales?.toLanguageTags()
+        } else {
+            null
+        }
+        // ⚠ The last part is a text as THIS context reads it (the service's, with no screen): the proof in one line.
+        say(
+            "language: app \"${AppLanguage.current(ctx)}\", phone's page ${page?.let { "\"$it\"" } ?: "none"}, " +
+                "default locale ${java.util.Locale.getDefault().toLanguageTag()}, Settings reads \"${ctx.getString(R.string.settings)}\"",
+        )
+    }
+
     private fun spillFillOp(arg: String?) {
         val (k, v) = arg.orEmpty().split('=', limit = 2).let { it[0] to it.getOrNull(1) }
         when {
@@ -6363,6 +6423,8 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         hmxFailed = BackendProcess.takeHmxFailure() or BackendProcess.takeFp16Wrong(),
         i8Stale = BackendProcess.i8HmxStale(ctx, ModelCatalog.byId(target.model)),
     )
+        // ⭐ Qwen's decode moved to the CPU after a bad one ([QwenDecode]): that is bound at launch too.
+        ?: if (QwenDecode.staleLaunch(BackendProcess.launchedNpuDecode)) "Qwen's decode failed on the NPU. Relaunching with it on the CPU" else null
 
     /** Up to 45 s for the launched backend to answer; false when it did not, or exited. */
     private suspend fun awaitServing(): Boolean {
@@ -6393,6 +6455,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             ctx, modelId = modelId, port = Backend.PORT, res = res,
             upscalerOnly = upscalerOnly, memoryBudget = want?.memoryBudget, npu = want?.npu == true,
             flowShift = want?.flowShift, plainStart = want?.plainStart == true, snapRef = want?.snapRef ?: 0,
+            snapRefStrength = want?.snapRefStrength, snapRefStyle = want?.snapRefStyle == true,
             onPrepare = { say(it) },
             ownEngine = want?.ownEngine == true,
         )) {
@@ -6418,7 +6481,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
                         bad = true,
                     )
                     drainBackendLog()
-                }
+                } else BackendProcess.notKeptAtLaunch()?.let { say(it) }
                 return up
             }
         }
@@ -6448,6 +6511,33 @@ internal enum class Silent { LAUNCH, WAIT, REPLACE }
 
 /** ⭐ What a launch does once its self-tests are read ([afterSelfTest], [HarnessOps.launchBackend]). */
 internal enum class AfterSelfTest { KEEP, RELAUNCH, REFUSED, STOP }
+
+/**
+ * ⭐ Pure: whether `dit_diagnose` may add [name]=[value] to the engine's launch. A fault for a control is a switch: a
+ * number or a word. ⚠⚠ Refused: the loader's own variables (`LD_PRELOAD`, `LD_LIBRARY_PATH`) and every value with a
+ * path in it, which is what names a program the engine starts (`NM_ANIMA_EXTERN`, `NM_MOSS_EXTERN`, `NM_WAN_EXTERN`),
+ * a folder it loads libraries from, or a file it writes. The op's argument comes from whoever may start the harness,
+ * any app the phone's owner gave the DUMP permission included, and the engine runs as this app: such an app could
+ * have had its own library loaded into it (security review, 2026-12-24). ⚠ `nightmare-dit-env.txt` is not narrowed:
+ * it is read from the app's own folder, which takes files from this app and the shell only.
+ */
+internal fun injectable(name: String, value: String): Boolean =
+    SWITCH_NAME.matches(name) && !name.startsWith("LD_") && '/' !in value
+
+private val SWITCH_NAME = Regex("[A-Z][A-Z0-9_]*")
+
+/**
+ * ⭐ Pure: the file a sideload op installs from, by name: [arg], or [fallback] when it names none. Null when [arg] has a
+ * folder in it. ⚠⚠ A sideload installs native code (the DiT engine, the 8 Gen 1 route's runners, which are not checked
+ * against a hash), and the op's argument comes from whoever may start the harness: the shell, and any app the phone's
+ * owner gave the DUMP permission. With `../` in it the zip was read from wherever this app can read, the public
+ * Download and Pictures folders included, where any app can put a file. The app's own external files folder takes
+ * files from this app and the shell only (security review, 2026-12-24).
+ */
+internal fun sideloadName(arg: String?, fallback: String): String? {
+    val name = arg?.trim().orEmpty().ifEmpty { fallback }
+    return name.takeIf { it != "." && it != ".." && it.none { c -> c == '/' || c == '\\' || c == '\u0000' } }
+}
 
 /**
  * ⚠ Pure, GitHub #219: [learned] = a verdict new on this phone ([BackendProcess.takeHmxFailure]), [fp16Wrong] = this launch's fp16

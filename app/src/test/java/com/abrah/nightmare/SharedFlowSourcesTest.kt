@@ -40,7 +40,7 @@ class SharedFlowSourcesTest {
         val flow = Workflow(
             Graph(
                 listOf(
-                    Node("photo", LoadImageNode.name, params = mapOf("uri" to address)),
+                    Node("photo", LoadImageNode.name, params = mapOf("uri" to address, LoadImageNode.DRAWING to address)),
                     Node("clip", LoadVideoNode.name, params = mapOf("uri" to address)),
                     Node("song", MusicNode.name, params = mapOf(MusicNode.COVER to address, MusicNode.MODEL to MusicNode.YUE)),
                     Node(
@@ -58,6 +58,7 @@ class SharedFlowSourcesTest {
         assertFalse("no folder or file name: $out", "beach" in out || "Holiday" in out || "content:" in out)
         val back = workflowFromJson(out).workflow.graph
         assertEquals("the picture node opens empty", "", back.byId.getValue("photo").params["uri"])
+        assertEquals("nor its drawing", "", back.byId.getValue("photo").params[LoadImageNode.DRAWING])
         assertEquals("everything else goes along", "9", back.byId.getValue("gen").params["steps"])
         assertEquals(MusicNode.YUE, back.byId.getValue("song").params[MusicNode.MODEL])
         val placed = AddObjects.decode(back.byId.getValue("gen").params[AddObjects.PARAM]).single()
@@ -117,5 +118,41 @@ class SharedFlowSourcesTest {
             val songInfo = vm.resultPngInfo(song.id, always = true)!!
             assertFalse("a song's text", "beach" in songInfo.parameters || "beach" in songInfo.json)
         } finally { vm.viewModelScope.cancel() }
+    }
+
+    /** ⭐ Security review 0c-3: a flow somebody else wrote could name a file inside this app, and it opened with it. */
+    @Test
+    fun anImportedFlowOpensWithoutTheFileAddressesItCarries() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val inside = "file:///data/user/0/com.abrah.nightmare/files/results/x.png"
+        val sampler = NODE_TYPES.keys.first { it in IMAGE_SAMPLER_TYPES }
+        val json = Workflow(
+            Graph(listOf(
+                Node("photo", LoadImageNode.name, params = mapOf("uri" to inside)),
+                Node("gen", sampler, params = mapOf("steps" to "9", SdSampler.CONTROL_IMAGE to inside)),
+            )),
+            emptyMap(),
+        ).toJson(NODE_TYPES)
+        assertTrue("the file names it", "results" in json)
+        val vm = HarnessViewModel(app)
+        try {
+            val uri = android.net.Uri.parse("content://flows/theirs.json")
+            shadowOf(app.contentResolver).registerInputStreamSupplier(uri) { json.byteInputStream() }
+            vm.importWorkflow(uri)
+            val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+            while (vm.canvas.workflow.graph.byId["photo"] == null && vm.workflowError == null && System.nanoTime() < until) {
+                shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(10)
+            }
+            val g = vm.canvas.workflow.graph
+            assertEquals("no error", null, vm.workflowError)
+            assertEquals("the picture node opens empty", "", g.byId.getValue("photo").params["uri"])
+            assertEquals("", g.byId.getValue("gen").params[SdSampler.CONTROL_IMAGE])
+            assertEquals("everything else comes along", "9", g.byId.getValue("gen").params["steps"])
+            val store = com.abrah.nightmare.canvas.WorkflowStore(java.io.File(app.filesDir, "workflows"))
+            val saved = store.saved().single().name
+            assertFalse("nor the copy it saved", "results" in store.load(saved)!!.workflow.toJson(NODE_TYPES))
+        } finally {
+            vm.viewModelScope.cancel()
+        }
     }
 }

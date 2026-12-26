@@ -30,7 +30,7 @@ data class RemoteFile(
      * mirror from China, GitHub #194) and on madebyollin's GitHub as the fallback. Same bytes, same [bytes] check.
      */
     val fallbackUrl: String? = null,
-    /** ⭐ The file's sha256, for one of our own uploads: checked once, after its download ([ModelInstaller]). Null = the size alone. */
+    /** ⭐ The file's sha256, for our own uploads and a file pinned to one commit: checked once, after its download ([ModelInstaller]). Null = the size alone. */
     val sha256: String? = null,
 )
 
@@ -653,6 +653,11 @@ data class ModelSpec(
     /** ⭐ For HexAnima's 8 Gen 1 route: no other phone, and no other Run on, is offered it ([buildFor], [hiddenHere]). */
     val hexOnly: Boolean = false,
     /**
+     * ⭐ The model this one is a faster file of (MOSS-Image SFT Fast: the 4-step entry with its LoRA merged in): offered in its
+     * place where it was measured ([mergedFileOn]), and a flow that names either runs on the one that is here ([ModelCatalog.hereInstead]).
+     */
+    val fasterOf: String? = null,
+    /**
      * ⭐ [partsFrom]'s own donor lends too: H3 Reference takes FastH3's parts, and FastH3 leaves `llm.gguf` in Krea 2's
      * folder when Krea 2 is installed (GitHub #93: `File not found: minimax_h3_fast/llm.gguf`, cured by copying it).
      * ⚠ Only where the backend walks the list (`--wan_parts a:b`, backend 056, the H3 block); every other family's
@@ -744,12 +749,12 @@ data class ModelSpec(
         builds.any { caps.supportsArch(it.minArch) }
 
     /**
-     * ⭐ Built-in MOSS, Wan 2.2 Turbo and Fun Control on the 8 Gen 2 and 7+ Gen 3: offered, and said to be experimental. Measured on
+     * ⭐ Built-in MOSS, Qwen Image 2.1 Turbo, Wan 2.2 Turbo and Fun Control on the 8 Gen 2 and 7+ Gen 3: offered, and said to be experimental. Measured on
      * the S25 held to v73 with their 2.0 GiB budget, not on a real one. ⚠ Not the 8s chips and the 7 Gen 4 (their note is the 8-bit mode's), nor a phone whose fp16 failed:
      * that one takes the 8s chips' route ([int8VideoOn]), with their note and their full size (`WanVideoNode.turboOn`).
      */
     fun v73ExperimentalOn(caps: DeviceProbe.Caps): Boolean =
-        ((family == Family.MOSS && !isCustom) || id in ModelCatalog.INT8_VIDEO_IDS) && caps.arch == ModelCatalog.DIT_V73_MIN_ARCH && !caps.ditNoHmx
+        ((family == Family.MOSS && !isCustom) || id in ModelCatalog.INT8_VIDEO_IDS || id in DitRoute.INT8_MODELS) && caps.arch == ModelCatalog.DIT_V73_MIN_ARCH && !caps.ditNoHmx
 
     /**
      * ⭐ Wan on the 8 Gen 2 and 7+ Gen 3 runs its products in INT8 beside a right fp16 HMX, until this phone's int8 self-test fails:
@@ -828,6 +833,10 @@ data class ModelSpec(
     /** ⚠ See [starterPrompt]; both fields answer the same way or neither does. */
     val starterNegative: String get() = negative.ifBlank { family.negative }
 
+    /** ⭐ A model the 8 Gen 2 and 7+ Gen 3 take and a phone of their NPU generation without a right 16-bit unit does not: the 8s chips, the 7 Gen 4. */
+    fun closedOnSChip(caps: DeviceProbe.Caps): Boolean =
+        id in DitRoute.INT8_MODELS && caps.arch == ModelCatalog.DIT_V73_MIN_ARCH && caps.ditNoHmx
+
     /**
      * ⭐⭐ The best build this phone can actually load, or **null** when it can
      * load none.
@@ -839,6 +848,10 @@ data class ModelSpec(
      */
     fun buildFor(caps: DeviceProbe.Caps): Build? {
         if (hexOnly && !DitRoute.hexAnima(this, caps)) return null
+        if (fasterOf != null && !mergedFileOn(caps)) return null
+        // ⚠ Qwen Turbo on v73 is for a right fp16 unit (8 Gen 2, 7+ Gen 3). The 8s chips and the 7 Gen 4 decode it on the CPU, minutes
+        // a picture: not offered there. An import still runs, as before.
+        if (closedOnSChip(caps)) return null
         // ⭐ The GPU route ([DitGpu]): the GGUF Q4_0 build whatever the NPU's arch, the format the Adreno kernels run
         // (no FP8 there), and the one a v69 phone, which no DiT build here targets, can render at all.
         // ⭐ [DitRoute.gpu]: Auto's rule or the person's Run on pick.
@@ -862,7 +875,13 @@ data class ModelSpec(
         builds.filter { b -> b.files.any { it.name == "dit.gguf" } }.minByOrNull { it.bytes }
 
     /** ⭐ Not even listed as "cannot run it": a [hexOnly] model on a phone without the route, unless some of it is on the phone. */
-    fun hiddenHere(caps: DeviceProbe.Caps, here: Boolean): Boolean = hexOnly && !here && !HexAnima.wants(this, caps)
+    fun hiddenHere(caps: DeviceProbe.Caps, here: Boolean): Boolean = !here &&
+        (hexOnly && !HexAnima.wants(this, caps) || fasterOf != null && !ModelCatalog.offersFaster(this, caps) ||
+            // ⭐ …and the model a faster file replaces for a new download; an installed one keeps its card.
+            ModelCatalog.fasterFileOf(id)?.let { ModelCatalog.offersFaster(it, caps) } == true)
+
+    /** ⭐ Where a [fasterOf] file was timed and its pictures compared: the 8 Elite's NPU (S25, 2026-12-25). ⚠ Another chip only once it was, too. */
+    private fun mergedFileOn(caps: DeviceProbe.Caps): Boolean = caps.qualcomm && caps.arch == 79 && !caps.ditNoHmx
 
     /**
      * ⭐ This chip cannot run this model in any way we have: Iris 3B Turbo on a [DeviceProbe.DIT_NO_HMX_SOCS] chip. ⚠ Iris is a DiT on our
@@ -1061,7 +1080,8 @@ data class ModelSpec(
      * 0 when the chip is the problem, or nothing is.
      */
     fun ramNeeded(caps: DeviceProbe.Caps): Long =
-        if (buildFor(caps) != null) 0L
+        // ⚠ [chipBlocked] is a reason of its own: a 12 GB phone whose 16-bit mode is wrong was told to have 12 GB (2026-12-26).
+        if (buildFor(caps) != null || chipBlocked(caps)) 0L
         else builds.filter { it.copy(minRamBytes = 0L).runsOn(caps) }
             .minOfOrNull { it.minRamBytes } ?: 0L
 

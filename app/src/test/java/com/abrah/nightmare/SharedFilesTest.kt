@@ -25,6 +25,52 @@ class SharedFilesTest {
     private fun part(d: File, name: String, fill: Byte = 7, last: Byte = 7, size: Int = 2_000_000): File =
         File(d, name).apply { writeBytes(ByteArray(size) { if (it == size - 1) last else fill }) }
 
+    /** ⭐ A stopped move: the import is in Download, the model whose encoder it reads still in the app's folder. */
+    @Test
+    fun aPartInTheAppsOtherModelsFolderIsStillRead() {
+        val was = SharedFiles.ownModels
+        try {
+            val lender = part(dir("app/models/moss_image"), "llm.gguf")
+            val import = dir("Download/Nightmare/models/moss_a")
+            SharedFiles.writeRef(import, "llm.gguf", lender)
+            SharedFiles.ownModels = listOf(dir("app/models"), dir("Download/Nightmare/models")).map { it.canonicalFile }
+            assertEquals(lender.absolutePath, SharedFiles.resolve(import, "llm.gguf")?.absolutePath)
+            // ⚠ Beside the models folder is still nobody's.
+            SharedFiles.writeRef(import, "vae.safetensors", part(dir("app/other"), "vae.safetensors"))
+            assertNull(SharedFiles.resolve(import, "vae.safetensors"))
+        } finally { SharedFiles.ownModels = was }
+    }
+
+    /** ⭐ What the GPU was tuned to stays from launch to launch, is never the shared folder's, and goes with another model. On any host. */
+    @Test
+    fun theGpuTuningStaysInTheLaunchFolder() {
+        val dir = dir("Download/Nightmare/models/sdxl_mnn")
+        val unet = part(dir, "unet.mnn")
+        File(dir, "unet.mnnc").writeText("another app's")
+        File(dir, "clip").mkdirs()
+        val root = File(tmp.root, "files/launch/models")
+        fun launch() = SharedFiles.launchDir(root, dir, always = true) { target, at ->
+            if (at.exists()) throw java.nio.file.FileAlreadyExistsException(at.path)
+            if (target.isFile) target.copyTo(at)
+        }
+        val tuned = File(launch(), "unet.mnnc")
+        assertFalse("the shared folder's is not read", tuned.exists())
+        tuned.writeText("ours")
+        // ⚠ A folder of the backend's own under a name the model has too: the launch must not fail on it.
+        File(tuned.parentFile, "clip").mkdirs()
+        assertEquals("ours", File(launch(), "unet.mnnc").readText())
+        assertTrue(File(tuned.parentFile, "unet.mnn").isFile)
+        assertEquals("another app's", File(dir, "unet.mnnc").readText())
+        unet.appendBytes(ByteArray(9))
+        launch()
+        assertFalse("another model's tuning", tuned.exists())
+    }
+
+    /** ⚠ Asked of the host by itself: [SharedFiles.launchDir] failing is a failure, not a host without links. */
+    private fun assumeLinks() = assumeTrue("no symlinks on this host", runCatching {
+        java.nio.file.Files.createSymbolicLink(File(root(), "probe-link").toPath(), root().toPath())
+    }.isSuccess)
+
     private val isDit: (String) -> Boolean = { true }
     private val catalogue: (String) -> Boolean = { it == "moss_image" }
 
@@ -136,5 +182,73 @@ class SharedFilesTest {
         assertTrue(SharedFiles.identical(a, b))
         val c = File(dir("z"), "a").apply { writeBytes(ByteArray(20_000_000) { if (it == 10_000_000) 1 else 7 }) }
         assertFalse("the ends match, the middle does not", SharedFiles.identical(a, c))
+    }
+
+    /** ⭐ Security review: a `.ref` in the Download folder is any app's to write. One that names a file outside is not followed. */
+    @Test
+    fun aReferenceOutsideTheModelsFoldersIsNotFollowed() {
+        val models = File(tmp.root, "models")
+        val a = File(models, "moss_a").apply { mkdirs() }
+        val b = File(models, "moss_b").apply { mkdirs() }
+        val secret = part(File(tmp.root, "private").apply { mkdirs() }, "llm.gguf")
+        val up = part(tmp.root, "loose.gguf")
+        for (bad in listOf(secret.absolutePath, File(models, "../private/llm.gguf").path, File(models, "../loose.gguf").path, "/x/../loose.gguf")) {
+            SharedFiles.refFile(b, "llm.gguf").writeText(bad)
+            assertNull(bad, SharedFiles.target(b, "llm.gguf"))
+            assertNull(bad, SharedFiles.resolve(b, "llm.gguf"))
+            assertFalse("$bad: a part that is missing", SharedFiles.refs(b).values.any { it.isFile })
+        }
+        assertTrue(up.isFile)
+        // ⚠ The controls: a model beside it, one whose folder has moved, one that is gone (still listed), and Local Dream's.
+        val kept = part(a, "llm.gguf")
+        SharedFiles.writeRef(b, "llm.gguf", kept)
+        assertEquals(kept, SharedFiles.target(b, "llm.gguf"))
+        SharedFiles.refFile(b, "llm.gguf").writeText("/old/place/models/moss_a/llm.gguf")
+        assertEquals(kept, SharedFiles.target(b, "llm.gguf"))
+        SharedFiles.refFile(b, "llm.gguf").writeText(File(models, "gone/llm.gguf").absolutePath)
+        assertNull(SharedFiles.target(b, "llm.gguf"))
+        assertEquals(File(models, "gone/llm.gguf").absoluteFile, SharedFiles.refs(b).getValue("llm.gguf").absoluteFile)
+        val theirs = File(tmp.root, "LocalDream/models")
+        try {
+            LocalDreamModels.rootOverride = theirs
+            val far = part(File(theirs, "klein").apply { mkdirs() }, "llm.gguf")
+            SharedFiles.writeRef(b, "llm.gguf", far)
+            assertEquals(far, SharedFiles.target(b, "llm.gguf"))
+        } finally {
+            LocalDreamModels.rootOverride = null
+        }
+    }
+
+    /** ⭐ Security review: a model in Download/ launches from links in private storage, so its caches are not in the shared folder. */
+    @Test
+    fun aSharedFoldersModelLaunchesFromAPrivateFolderOfLinks() {
+        val dir = File(tmp.root, "Download/Nightmare/models/sd15").apply { mkdirs() }
+        part(dir, "unet.bin")
+        File(dir, "cache").mkdirs()
+        File(dir, "cache/prompt_x.bin").writeText("another app's")
+        val words = File(tmp.root, "Download/Nightmare/embeddings").apply { mkdirs() }
+        File(words, "easy.safetensors").writeText("e")
+        val root = File(tmp.root, "files/launch/models")
+        assumeLinks()
+        File(dir, "unet.mnnc").writeText("another app's")
+        val view = SharedFiles.launchDir(root, dir, always = true)
+        assertEquals(File(root, "sd15"), view)
+        assertFalse("nor its GPU tuning", File(view, "unet.mnnc").exists())
+        assertTrue(File(view, "unet.bin").isFile)
+        assertFalse("the shared folder's cache is not read", File(view, "cache/prompt_x.bin").exists())
+        // `main.cpp` looks two folders above --model_dir.
+        assertTrue(File(view.parentFile!!.parentFile, "embeddings/easy.safetensors").isFile)
+        // The backend's cache stays there from launch to launch, and goes when the model under this name is another one.
+        File(view, "cache").mkdirs()
+        File(view, "cache/prompt_y.bin").writeText("ours")
+        File(view, "unet.mnnc").writeText("ours")
+        SharedFiles.launchDir(root, dir, always = true)
+        assertTrue(File(view, "cache/prompt_y.bin").isFile)
+        assertEquals("the GPU is not tuned again", "ours", File(view, "unet.mnnc").readText())
+        assertFalse(File(dir, "cache/prompt_y.bin").exists())
+        part(dir, "unet.bin", size = 1_500_000)
+        SharedFiles.launchDir(root, dir, always = true)
+        assertFalse("another model's cache", File(view, "cache/prompt_y.bin").exists() || File(view, "unet.mnnc").exists())
+        assertTrue("the model is untouched", File(dir, "cache/prompt_x.bin").isFile && File(words, "easy.safetensors").isFile)
     }
 }

@@ -73,15 +73,56 @@ object DitRoute {
      */
     val INT8_FAMILIES: Set<Family> = setOf(Family.MOSS, Family.KREA2, Family.ANIMA_DIT, Family.FLUX2, Family.ZIMAGE)
 
+    /**
+     * ⭐ Single models approved like a family of [INT8_FAMILIES], where the rest of their family is not measured. Qwen Image 2.1 Turbo,
+     * 2026-12-24 ("make the default the faster one"): 1024² at 42 to 45 °C, 110 to 152 / 74 to 85 s (`dit/240`, `docs/DIT.md` §9b). Its
+     * 16-bit launch keeps the graph it had ([BackendProcess.QWEN21_FUSED_KEY]). ⚠ Not the base model: its FP8 file has a scale per row
+     * and separate gate weights, so `dit/240` leaves its blocks on separate ops. Nor an import, for the same reason.
+     */
+    val INT8_MODELS: Set<String> = setOf("qwen_image_2_1_turbo")
+
+    /**
+     * ⭐ Where Auto runs an [INT8_MODELS] model in INT8: v79, the S25's class, with a measured pair (2026-12-25, 1024², 8 steps:
+     * 98 s of sampling in fp16, 48 in INT8, both clean); and v75, the S25 held to it with the chip's own 2.75 GiB and `all=disk`, no real
+     * 8 Gen 3 yet; and v73 the same way at 2.0 GiB, experimental ([ModelSpec.v73ExperimentalOn]). ⚠ v81 keeps fp16 in Auto and INT8 as a pick: its
+     * skel packs the 8-bit numbers with code of its own (`dit/115`, `__HVX_ARCH__ >= 81`), and no Gen 5 phone has made the pair.
+     */
+    private val INT8_MODEL_AUTO_ARCHES = setOf(73, 75, 79)
+
+    /** ⭐ The one video model Auto runs in INT8, where [videoInt8] offers it. */
+    private const val INT8_VIDEO_AUTO = "wan22_ti2v_turbo"
+
+    /**
+     * ⭐ Single models whose INT8 is a pick on v75 and up, and Auto's only where [INT8_PICK_AUTO] says so: every large product of theirs is a Q4_0 the INT8 unit takes, and their
+     * blocks are fused with it (engine `dit/285`, `dit/286`; [BackendProcess.fusedEnv]). FLUX.3 and Fibo 2.0 Edit Turbo ran on
+     * the S25, 2026-12-26: text to image passed by eye. Fibo 2.0 Dev has not run in INT8. v75 and up, as the families of [INT8_FAMILIES].
+     */
+    val INT8_PICKS: Set<String> = setOf("flux3_klein", "fibo2_edit_turbo", "fibo2_dev")
+
+    /**
+     * ⭐ The NPU generations where Auto runs an [INT8_PICKS] model in INT8, each with measured pairs whose pictures passed by eye. The S25,
+     * 2026-12-26, 1024², text to image, 37 to 44 °C, four pairs each with the order alternating, sampling in fp16 / INT8: FLUX.3 Klein (16 steps)
+     * 117 to 152 / 67 to 77 s, Fibo 2.0 Edit Turbo (4 steps) 65 to 87 / 34 to 41 s.
+     * Two edit pairs each the same day, no loss seen: new words on a sign, right in all four; and "a winter night with snow", where Fibo drew the
+     * same snow in both and no night, and FLUX.3 hardly anything in both (41.3 dB between them): its own weakness (`docs/FLUX3.md` §3), not INT8's.
+     * ⚠ With the fused blocks: an engine without `dit/285` and `dit/286` runs them on separate ops, unmeasured. ⚠ Not Fibo 2.0 Dev: never run.
+     */
+    private val INT8_PICK_AUTO: Map<String, Set<Int>> = mapOf("flux3_klein" to setOf(79), "fibo2_edit_turbo" to setOf(79))
+
     /** ⚠ A test's families in place of [INT8_FAMILIES]. */
     @androidx.annotation.VisibleForTesting
     internal var int8ForTest: Set<Family>? = null
 
     /** ⭐ The Run on rows a model shows: [RunOn.NPU_INT8] only where it is approved. */
     fun rows(spec: ModelSpec): List<RunOn> =
-        // ⭐ Video: Auto is the 16-bit NPU, and the GPU and CPU were never an option, so two rows that differ.
-        if (spec.family == Family.WAN) listOf(RunOn.AUTO, RunOn.NPU_INT8)
-        else RunOn.entries.filter { it != RunOn.NPU_INT8 || spec.family in (int8ForTest ?: INT8_FAMILIES) }
+        // ⭐ Video: the GPU and CPU were never an option. Fun Control's Auto is the 16-bit NPU, so two rows that differ; Wan 2.2
+        // Turbo's is INT8 ([INT8_VIDEO_AUTO]), so it has the 16-bit NPU as a row of its own.
+        if (spec.id == INT8_VIDEO_AUTO) listOf(RunOn.AUTO, RunOn.NPU, RunOn.NPU_INT8)
+        else if (spec.family == Family.WAN) listOf(RunOn.AUTO, RunOn.NPU_INT8)
+        else RunOn.entries.filter { it != RunOn.NPU_INT8 || int8Approved(spec) }
+
+    private fun int8Approved(spec: ModelSpec): Boolean =
+        int8ForTest?.let { spec.family in it } ?: (spec.family in INT8_FAMILIES || spec.id in INT8_MODELS || spec.id in INT8_PICKS)
 
     /** ⭐ INT8 in force, picked or Auto's ([autoInt8]): the launch sets `GGML_HEXAGON_W8A8` ([BackendProcess.hmxEnv]). */
     fun int8(spec: ModelSpec?, caps: DeviceProbe.Caps = DeviceProbe.caps(), pick: RunOn? = null): Boolean =
@@ -96,7 +137,7 @@ object DitRoute {
      * 16-bit or K-quant import stays 16-bit, and only where Auto is on the NPU at all.
      */
     fun autoInt8(spec: ModelSpec, caps: DeviceProbe.Caps = DeviceProbe.caps()): Boolean =
-        spec.family != Family.WAN && offered(spec, caps) && !gpu(spec, caps, RunOn.AUTO) && whyNot(spec, RunOn.NPU_INT8, caps) == null
+        (spec.family != Family.WAN || spec.id == INT8_VIDEO_AUTO) && (spec.id !in INT8_PICKS || caps.arch in INT8_PICK_AUTO[spec.id].orEmpty()) && (spec.id !in INT8_MODELS || caps.arch in INT8_MODEL_AUTO_ARCHES) && offered(spec, caps) && !gpu(spec, caps, RunOn.AUTO) && whyNot(spec, RunOn.NPU_INT8, caps) == null
 
     fun gpuFamily(f: Family): Boolean = f in GPU_FAMILIES || f in trialFamilies
 
@@ -109,7 +150,7 @@ object DitRoute {
         else (spec.files + spec.builds.flatMap { it.files }).any { it.name == CustomModels.DIT_GGUF }
 
     /** ⭐ Why this phone cannot do [on] for [spec], or null when it can. */
-    enum class No { NO_OPENCL, GPU_FAILED, UNTESTED, NOT_GGUF, NO_NPU, NPU_HANGS, CHIP_BLOCKED, INT8_CHIP, INT8_WEIGHTS, INT8_ALWAYS }
+    enum class No { NO_OPENCL, GPU_FAILED, UNTESTED, NOT_GGUF, NO_NPU, NPU_HANGS, CHIP_BLOCKED, INT8_CHIP, INT8_WEIGHTS, INT8_ALWAYS, INT8_FAILED }
 
     fun whyNot(spec: ModelSpec, on: RunOn, caps: DeviceProbe.Caps = DeviceProbe.caps()): No? = when (on) {
         RunOn.AUTO -> null
@@ -128,7 +169,10 @@ object DitRoute {
         RunOn.NPU_INT8 -> whyNot(spec, RunOn.NPU, caps) ?: when {
             RunOn.NPU_INT8 !in rows(spec) -> No.UNTESTED  // (no row shows this one)
             spec.i8HmxOn(caps) -> No.INT8_ALWAYS
-            caps.arch !in 75..81 || spec.noHmxOn(caps) -> No.INT8_CHIP
+            // ⭐ v73 with a right fp16 unit (8 Gen 2, 7+ Gen 3) for [INT8_MODELS] alone, as Wan runs there ([ModelSpec.v73VideoInt8]).
+            (caps.arch !in 75..81 && !(caps.arch == 73 && spec.id in INT8_MODELS)) || spec.noHmxOn(caps) -> No.INT8_CHIP
+            // ⭐ The engine tests its INT8 products at every INT8 launch. Until 2026-12-24 a failure was remembered and Auto chose INT8 again.
+            DeviceProbe.hmxI8Bad -> No.INT8_FAILED
             !spec.int8Helps -> No.INT8_WEIGHTS
             else -> null
         }
@@ -146,8 +190,9 @@ object DitRoute {
         spec.isDit && !spec.matte && (spec.family != Family.WAN || videoInt8(spec, caps))
 
     /**
-     * ⭐ Wan 2.2 Turbo and Fun Control on the 8 Elite: INT8 is a pick, never Auto's (the user, 2026-12-23). 21 % faster measured at
-     * 1280x704; at 832x480 it was 3 to 14 % (`docs/ENGINE-PERF.md` §6), and the clip is a slightly different take. ⚠ v79 alone: the
+     * ⭐ Wan 2.2 Turbo and Fun Control on the 8 Elite: 21 % faster measured on Turbo at
+     * 1280x704; at 832x480 it was 3 to 14 % (`docs/ENGINE-PERF.md` §6), and the clip is a slightly different take. Turbo's Auto is INT8
+     * (the user, 2026-12-25, over two clips side by side); Fun Control's stays 16-bit, never timed. ⚠ v79 alone: the
      * other chips were not asked for or have a route of their own ([ModelSpec.int8VideoOn]). Gone once the int8 self-test fails.
      */
     fun videoInt8(spec: ModelSpec, caps: DeviceProbe.Caps): Boolean =

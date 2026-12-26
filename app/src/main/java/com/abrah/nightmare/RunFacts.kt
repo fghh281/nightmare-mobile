@@ -32,6 +32,8 @@ object RunFacts {
         val dit: Boolean = false,
         /** ⭐ HexAnima's MOSS runner made it, which reads fewer knobs ([HexMossKnobs.told]). */
         val hexMoss: Boolean = false,
+        /** ⭐ A one-part clip's Keep colours: held or switched off; null where the switch does nothing ([com.abrah.nightmare.npu.WanParts.holds]). */
+        val coloursHeld: Boolean? = null,
     ) {
         /** ⭐ The live log's line. */
         val line: String get() = (listOfNotNull(model, where) + params).filter { it.isNotBlank() }.joinToString(" · ")
@@ -56,6 +58,8 @@ object RunFacts {
          * one that [decodeCheck] does not already hold, else what the app saw ([flatClip]); null otherwise. ⚠ Never both: said once.
          */
         val flatClip: String? = null,
+        /** ⭐ What each picture cost between the engine's last output and the canvas ([PictureTimes.words]). */
+        val pictureTimes: List<String> = emptyList(),
     )
 
     private val parts = mutableListOf<Part>()
@@ -64,6 +68,7 @@ object RunFacts {
     private var decode: String? = null
     private var flat: String? = null
     private var engineFlat: String? = null
+    private val times = ArrayDeque<PictureTimes>()
 
     /** A run starts: [graph] is the flow AS IT RAN, whose texts the report must never carry ([privateTexts]). */
     @Synchronized
@@ -73,6 +78,7 @@ object RunFacts {
         decode = null
         flat = null
         engineFlat = null
+        times.clear()
         private.clear()
         private += privateTexts(graph)
     }
@@ -127,6 +133,11 @@ object RunFacts {
     /** ⭐ The engine's `decode check: …` line (`dit/159`), read as the backend prints it. */
     @Synchronized
     fun backendLine(line: String) {
+        // ⚠ Read whenever it comes: the backend's output is a pipe, and the line may land after the picture did.
+        ENGINE_MS.find(line)?.let { m ->
+            val ms = m.groupValues[2].toLongOrNull()
+            times.lastOrNull()?.let { if (m.groupValues[1] == "Enc") it.packMs = ms else it.sendMs = ms }
+        }
         val at = line.indexOf(DECODE_CHECK)
         if (at < 0) return
         val words = line.substring(at + DECODE_CHECK.length).trim()
@@ -134,6 +145,31 @@ object RunFacts {
         // ⭐ GitHub #219, the engine's flat check (`dit/250`): kept even when a later decode check line takes [decode]'s place.
         if (FLAT_MARK in words) engineFlat = words
     }
+
+    private val ENGINE_MS = Regex("""^(Enc|Image send) time: (\d+)ms""")
+
+    /** ⭐ A picture is asked of the engine: what the backend prints about its delivery from here on is this one's. */
+    @Synchronized
+    fun pictureAsked() {
+        times.addLast(PictureTimes())
+        while (times.size > PICTURES) times.removeFirst()
+    }
+
+    /** ⭐ The newest picture's times, filled in under the lock; nothing when none was asked for ([begin] came in between). */
+    @Synchronized
+    fun pictureTime(set: PictureTimes.() -> Unit) {
+        times.lastOrNull()?.set()
+    }
+
+    /** ⭐ The newest picture reached the canvas: its line, once, or null when there is none to tell. */
+    @Synchronized
+    fun pictureShown(nowNanos: Long = System.nanoTime()): String? {
+        val t = times.lastOrNull()?.takeIf { it.arrivedNanos != 0L && it.shownMs == null } ?: return null
+        t.shownMs = (nowNanos - t.arrivedNanos) / 1_000_000
+        return t.words()
+    }
+
+    private const val PICTURES = 8
 
     private const val DECODE_CHECK = "decode check: "
 
@@ -159,7 +195,10 @@ object RunFacts {
     @Synchronized
     fun snapshot(): Snapshot {
         val engine = engineFlat
-        return Snapshot(parts.toList(), decode, engineLog.toList(), if (engine != null) engine.takeIf { it != decode } else flat)
+        return Snapshot(
+            parts.toList(), decode, engineLog.toList(), if (engine != null) engine.takeIf { it != decode } else flat,
+            times.mapNotNull { it.words() },
+        )
     }
 
     /** ⚠ Pure: the mode's name as Run on says it, from [BackendProcess.routeWhere]'s longer words. */
@@ -177,6 +216,7 @@ object RunFacts {
             "${gb(free)} GB free at launch" + (plan.wholeNeeds?.let { ", ${gb(it)} needed to load it whole" } ?: "")
         },
         "weights read from storage for each stage".takeIf { plan.allDisk },
+        "model let go before the decode".takeIf { plan.releaseDit },
         "stays loaded between pictures".takeIf { plan.keepDit || keepsRunners },
         "decoded in tiles".takeIf { plan.vaeTile != null },
         plan.refCapPixels?.let { "references at ${"%.1f".format(java.util.Locale.ROOT, it / 1e6)} MP at most" },

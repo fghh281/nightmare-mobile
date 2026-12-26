@@ -54,12 +54,16 @@ object DitMemoryPlan {
         val gpu: Boolean = false,
         /** ⭐ How many characters Anima reads ([SnapRef], [ContextKey.snapRef]): their K and V and adapters beside the model. */
         val snapRef: Int = 0,
+        /** ⭐ …read for its art style, and with a strength of its own ([ContextKey.snapRefStyle], [ContextKey.snapRefStrength]). */
+        val snapRefStyle: Boolean = false,
+        val snapRefWeighed: Boolean = false,
     )
 
     /**
      * ⭐ The decision. [keyBudget] is what the launch key carries; [budget] is `DIT_MAX_VRAM` (null = whole); [allDisk] is
      * `--dit_params_backend all=disk`; [vaeTile] is `NM_VAE_TILE_LATENT`; [refCapPixels] is `NM_REF_CAP_PIXELS`; [keepDit] is
-     * `NM_KEEP_DIT` ([keepsDit]).
+     * `NM_KEEP_DIT` ([keepsDit]). [keepNeeds] is the free RAM that takes, null where no launch keeps it; [dropsParts]: without it
+     * nothing of the model stays after a picture ([DitMemoryPlan.dropsParts]).
      */
     data class Plan(
         val keyBudget: String?,
@@ -68,6 +72,10 @@ object DitMemoryPlan {
         val vaeTile: Int?,
         val refCapPixels: Int?,
         val keepDit: Boolean = false,
+        val keepNeeds: Long? = null,
+        val dropsParts: Boolean = false,
+        /** ⭐ The DiT is let go before the decode ([releasesDit]): `--dit_params_backend diffusion=disk`. */
+        val releaseDit: Boolean = false,
         /** ⭐ What must be free to load the model whole ([Footprint.whole] + its floor), for the run log; null = no rule applied. */
         val wholeNeeds: Long? = null,
     )
@@ -150,9 +158,31 @@ object DitMemoryPlan {
             // reference; engine `dit/021` does the encode. An older engine ignores it.
             refCapPixels = BackendProcess.REF_CAP_PIXELS.takeIf { device.belowV79 },
             keepDit = budget == null && keepsDit(req, device),
+            keepNeeds = keepNeeds(req, device).takeIf { budget == null },
+            dropsParts = budget == null && dropsParts(req, device),
+            releaseDit = budget == null && releasesDit(req, device),
             wholeNeeds = fp?.whole?.let { it + fp.floor },
         )
     }
+
+    /**
+     * ⭐⭐ A Wan 2.2 5B clip held whole on a phone below the 16 GB class lets its DiT go before the decode. The DiT is read once, stays
+     * through every step, and goes when the decode begins: no slower, unlike a budget, which streams it on each step.
+     * Why: [videoBudget] counts the weights and the steps, not the decode BESIDE the weights. On the S25 (12 GB, 2026-12-26, sd-cli)
+     * 5 s at 832x480 with FastWan ran its steps with 2.6 GB free, then fell to 1.6 when the decoder took 1.8 GB while 3.5 GB
+     * of DiT lay there for nothing. Let go, the same frames to the bit and no slower: Turbo's 5 s had 4.7 GB free in the decode, not 2.1.
+     * ⚠ Every clip pays it, short ones too: the setting belongs to the launch, a second clip reads the DiT again
+     * (~3 s), and a changed launch would cost a whole start.
+     * ⚠ Not below v79 or under a budget: those run `all=disk`, which lets it go anyway. ⚠ Not the 1.3B: 1.4 GB, its own decoder.
+     */
+    private fun releasesDit(req: Request, device: Device): Boolean {
+        val spec = req.spec ?: return false
+        return spec.family == Family.WAN && !device.belowV79 && device.ramBytes in 1 until Prefs.LOWRAM_BELOW_BYTES &&
+            maxOf(req.ditBytes, catalogueDitBytes(spec)) >= RELEASE_FROM
+    }
+
+    /** ⚠ Weights worth a second read for the next clip: the 5B's 3.0 GB, not the 1.3B's 1.4. */
+    private const val RELEASE_FROM = 2_000_000_000L
 
     /**
      * ⭐ MOSS runs `all=disk` (the backend's rule for a model with its own encoder), so its 3.6 GB DiT was dropped after every
@@ -160,12 +190,25 @@ object DitMemoryPlan {
      * the encoder for a new prompt, needs the memory, so the same prompt again starts at once. Only where the launch finds the
      * DiT plus [KEEP_DIT_ROOM] free: the decode then runs beside it. ⚠ NPU launches only, and only the family measured.
      */
-    private fun keepsDit(req: Request, device: Device): Boolean {
-        val spec = req.spec ?: return false
-        if (spec.family != Family.MOSS || req.gpu || device.belowV79) return false
-        val dit = keptDitBytes(req)
-        return dit > 0 && device.availBytes >= dit + KEEP_DIT_ROOM
+    private fun keepsDit(req: Request, device: Device): Boolean =
+        keepNeeds(req, device)?.let { device.availBytes >= it } == true
+
+    /** ⭐ The free RAM a launch needs for [keepsDit]; null where no launch keeps the DiT. */
+    private fun keepNeeds(req: Request, device: Device): Long? {
+        val spec = req.spec ?: return null
+        if (spec.family != Family.MOSS || req.gpu || device.belowV79) return null
+        return keptDitBytes(req).takeIf { it > 0 }?.let { it + KEEP_DIT_ROOM }
     }
+
+    /**
+     * ⭐⭐ Our own MOSS on the NPU, v79 up: a launch that does not keep the DiT drops every part after its stage (`all=disk`), so
+     * between pictures the engine holds none of its files. ⚠ Counted by its files (8.9 GB) it was stopped after EVERY Run on a
+     * 12 GB phone that had under 5.7 GB free at launch, and the same prompt again paid the start and the text encoder too
+     * (2026-12-25, 1.6.486). ⚠ MOSS only, on purpose: Qwen, Krea 2 and Iris run `all=disk` as well, but none was measured
+     * for a second picture in one process on a full phone; an import can carry other files. They keep the count by files.
+     */
+    private fun dropsParts(req: Request, device: Device): Boolean =
+        req.spec?.isCustom == false && keepNeeds(req, device) != null
 
     /** ⭐ What [keepsDit] keeps: the DiT alone (a run-time LoRA is dropped with its stage), or an import's whole [Request.ditBytes]. */
     fun keptDitBytes(req: Request): Long {
@@ -424,15 +467,25 @@ object DitMemoryPlan {
      * Streamed, the same pictures byte for byte: 21.5 s against 18.8 and 47 against 44, at most 2.6 GB taken, 2.6 GB free at the lowest from 5.2.
      * ⚠ Two characters: one more picture's K and V (352 MB) and the two branches (220 MB) on top, [SNAPREF_SECOND]. In the app on the S25 (2026-12-22, engine `duo192`): 4.72 GB
      * whole at 512x768 against 4.30 for one that day, 2.7 streamed, one picture byte for byte. ⚠ 1024x1024 with two was stopped by heat, not measured.
+     * ⚠ A style adds its branch (162 MB, reckoned from the file), a strength its attention mask, held twice (`dit/193`, reckoned: 2 bytes for each of
+     * the picture's tokens times each it reads, 92 MB at 1024x1024).
      */
     private fun snapRefFootprint(req: Request): Footprint {
         val mp = req.width.toLong() * req.height / 1_000_000.0
-        return Footprint((SNAPREF_BASE + SNAPREF_PER_MP * mp + (if (req.snapRef > 1) SNAPREF_SECOND else 0.0)).toLong(), listOf(SNAPREF_BUDGET to 0L))
+        val tokens = req.width / 16.0 * (req.height / 16.0)
+        val mask = if (req.snapRefWeighed) 2 * 2 * tokens * (tokens + SNAPREF_TOKENS * req.snapRef) else 0.0
+        return Footprint(
+            (SNAPREF_BASE + SNAPREF_PER_MP * mp + (if (req.snapRef > 1) SNAPREF_SECOND else 0.0) + (if (req.snapRefStyle) SNAPREF_STYLE else 0.0) + mask).toLong(),
+            listOf(SNAPREF_BUDGET to 0L),
+        )
     }
 
     private const val SNAPREF_BASE = 4_100_000_000.0
     private const val SNAPREF_PER_MP = 500_000_000.0
     private const val SNAPREF_SECOND = 600_000_000.0
+    private const val SNAPREF_STYLE = 162_000_000.0
+    /** A 512x768 picture's, the size the engine reads one at. */
+    private const val SNAPREF_TOKENS = 1536.0
     private const val SNAPREF_BUDGET = "2"
 
     /**
