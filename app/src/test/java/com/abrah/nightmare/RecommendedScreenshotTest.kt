@@ -10,6 +10,9 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import com.abrah.nightmare.ui.LibraryScreen
@@ -91,26 +94,26 @@ open class RecommendedScreenshotTest {
         assertEquals("not in Available as well", 1, count("DreamShaper XL"))
     }
 
-    /** ⭐ Built-in MOSS as an 8 Gen 2 shows it: the four offered, each with the plain line, none of them recommended. */
+    /** ⭐ Built-in MOSS as an 8 Gen 2 shows it: MOSS-Image SFT, one card for its modes, and Base, each with the plain line, none of them recommended. */
     @Test
     @Config(qualifiers = "+h1500dp")
     fun mossOnAn8Gen2SaysItIsExperimental() {
         val g2 = DeviceProbe.Caps(73, 8, true, "SM8550", ramBytes = 11L shl 30)
         try {
             DeviceProbe.measuredForTest(g2)
-            val moss = ModelCatalog.builtIn.filter { it.family == Family.MOSS && !it.hiddenHere(g2, here = false) }
-            assertEquals(4, moss.size)
+            val moss = MossModes.oneCard(ModelCatalog.builtIn.filter { it.family == Family.MOSS && !it.hiddenHere(g2, here = false) }.map { ModelRow(it, it.buildFor(g2), false, false, noHmx = it.noHmxOn(g2)) }, g2)
+            assertEquals(listOf(MossModes.FOUR, "moss_image_base"), moss.map { it.spec.id })
             show {
                 LibraryScreen(tab = LibraryTab.MODELS, onTab = {}, flows = {}, models = {
                     ModelsScreen(
-                        rows = moss.map { ModelRow(it, it.buildFor(g2), false, false, noHmx = it.noHmxOn(g2)) },
+                        rows = moss,
                         busy = false, error = null,
                         onInstall = {}, onCancel = {}, onDelete = {}, onSelect = {},
                         recommended = Recommended.picks(g2), caps = g2,
                     )
                 })
             }
-            assertEquals(4, count(text(R.string.moss_experimental, "8 Gen 2")))
+            assertEquals(2, count(text(R.string.moss_experimental, "8 Gen 2")))
             assertEquals("Z-Image stays the pick", 0, count(text(R.string.rec_why)))
             capture("models-moss-8gen2")
         } finally {
@@ -168,10 +171,10 @@ open class RecommendedScreenshotTest {
         }
     }
 
-    /** ⭐ GitHub #226: Qwen Image 2.1 under "Not for this phone" on an 8s Gen 3 names that chip, and says nothing of how it runs. */
+    /** ⭐ GitHub #226: on an 8s Gen 3 Qwen Image 2.1 Turbo is offered as experimental; the base, under "Not for this phone", names that chip and says nothing of how it runs. */
     @Test
     @Config(qualifiers = "+h1500dp")
-    fun qwenOnAnSChipSaysItDoesNotRunThere() {
+    fun qwenOnAnSChipOffersTurboAlone() {
         val s8 = DeviceProbe.Caps(73, 4, true, "SM8635", ramBytes = 11L shl 30)
         try {
             DeviceProbe.measuredForTest(s8)
@@ -186,11 +189,12 @@ open class RecommendedScreenshotTest {
                     )
                 })
             }
-            rule.onNodeWithText(text(R.string.mb_section_unsupported, 2)).performClick()
+            rule.onNodeWithText(text(R.string.mb_section_unsupported, 1)).performClick()
             rule.waitForIdle()
-            assertEquals(2, count(text(R.string.not_on_chip, "8s Gen 3")))
+            assertEquals(1, count(text(R.string.not_on_chip, "8s Gen 3")))
+            assertEquals(1, count(text(R.string.wan_int8_experimental, "8s Gen 3")))
             assertEquals(0, count(text(R.string.dit_i8_hmx, "8s Gen 3")))
-            assertEquals(0, count("8 Gen 2+"))
+            assertEquals(1, count("8 Gen 2+"))
             capture("models-qwen-8s")
         } finally {
             DeviceProbe.measuredForTest(null)
@@ -253,7 +257,8 @@ open class RecommendedScreenshotTest {
         rule.onNode(item).performClickAfterScroll()
         capture("models-music-page")
         assertEquals(1, count("ACE-Step 1.5"))
-        rule.onNode(androidx.compose.ui.test.hasContentDescription(text(R.string.mb_back))).performClick()
+        // ⚠ On the arrow: the row's middle is the (i) beside the name on a 320dp phone.
+        rule.onNode(androidx.compose.ui.test.hasContentDescription(text(R.string.mb_back))).performTouchInput { click(centerLeft + androidx.compose.ui.geometry.Offset(28.dp.toPx(), 0f)) }
         rule.waitForIdle()
         assertEquals(1, count(text(R.string.mb_family, text(R.string.mb_all_families))))
     }
@@ -280,7 +285,7 @@ open class RecommendedScreenshotTest {
         capture("dialog-start-model")
         assertEquals(1, count(text(R.string.start_model_picture_time, "512x512", 3)))
         rule.onNode(hasText(text(R.string.start_model_quality)) and hasClickAction()).performClick()
-        assertEquals(ModelCatalog.MOSS_FAST, picked)
+        assertEquals(MossModes.FOUR, picked)
     }
 }
 

@@ -66,6 +66,8 @@ struct GenerationRequest {
   int steps = 20;
   float cfg = 7.5f;
   unsigned seed = 0;
+  // nightmare: ending the picture now would save a step ("Finish now"); set before each progress callback (PipelineDit).
+  bool finish_offered = false;
   // nightmare (037): A1111's variation seed. The starting noise is slerped from
   // seed's toward subseed's by subseed_strength (0 = off, 1 = subseed's alone).
   unsigned subseed = 0;
@@ -86,6 +88,13 @@ struct GenerationRequest {
   // from img_data: a reference is appended to the DiT token sequence instead
   // of being noised into the generation latent.
   std::vector<ReferenceImage> reference_images;
+
+  // nightmare: the depth picture that steers an Anima DiT (DitEngine.h's
+  // control_image_rgb): RGB8, exactly width x height, near is bright. Its
+  // strength is control_strength below; control_end is the share of the steps
+  // it acts for.
+  std::vector<uint8_t> dit_control_rgb;
+  float control_end = 0.5f;
 
   // LoRA adapters, applied by the engine for this generation only. Empty for
   // every family but the DiT ones.
@@ -284,6 +293,11 @@ class Pipeline {
   virtual bool initialize() = 0;
   virtual bool supportsImg2Img() const = 0;
   virtual bool supportsReferenceEditing() const { return false; }
+  // nightmare: whether /generate takes a depth picture (dit_control_rgb).
+  virtual bool supportsDepthControl() const { return false; }
+  // nightmare: ends the picture being drawn after the step that runs now and keeps it (PipelineDit). Called without the
+  // generation mutex, which the drawing holds.
+  virtual bool finishNow() { return false; }
   bool isSdxl() const { return sdxl_; }
   // Anima runs the same fixed-1024 graphs as SDXL but isn't an SDXL pipeline;
   // the request parser uses this to force the 1024 canvas.

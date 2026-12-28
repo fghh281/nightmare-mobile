@@ -91,6 +91,8 @@ data class ToolRow(
     val partial: Boolean = false,
     /** ⭐ ACE-Step's Run on pick, null where there is no choice ([com.abrah.nightmare.music.MusicNode.runOnPick]). */
     val runOn: com.abrah.nightmare.RunOn? = null,
+    /** ⭐ The folder it shares with other rows, each saying the folder's whole size in [onDisk] (the IP-Adapters): [toolBytes] counts it once. */
+    val sharedDisk: String? = null,
 )
 
 /**
@@ -104,15 +106,21 @@ internal fun musicNoteRes(onCpu: Boolean, npuWrong: Boolean, cpuOnly: Boolean = 
     else -> null
 }
 
-/** A music card's text, with that line ([musicNoteRes]). */
+/** That line, for the card: ⚠ a state, so it stays in sight and never goes behind the (i) with the description. */
 @Composable
-internal fun musicDetail(@androidx.annotation.StringRes about: Int, row: ToolRow): String =
-    musicDetail(stringResource(about), row.onCpu, row.npuWrong, row.cpuOnly)
+internal fun musicNote(onCpu: Boolean, npuWrong: Boolean, cpuOnly: Boolean): String? =
+    musicNoteRes(onCpu, npuWrong, cpuOnly)?.let { stringResource(it) }
 
-/** ...and for a card whose text is not one string by itself: an import's names its kind. */
-@Composable
-internal fun musicDetail(about: String, onCpu: Boolean, npuWrong: Boolean, cpuOnly: Boolean = false): String =
-    about + (musicNoteRes(onCpu, npuWrong, cpuOnly)?.let { " " + stringResource(it) } ?: "")
+/**
+ * ⭐ The one line of a description that stays on the card until the model is installed: what a tap on Download accepts.
+ * ACE-Music V1 Flash has no other notice; MiniMax H3's countries are also in the licence dialog Download opens.
+ * ⚠ One line each: take a branch out to leave its sentence to the (i) alone.
+ */
+internal val FLASH_TERMS: Int? = R.string.music_flash_terms
+internal fun downloadTerms(spec: ModelSpec): Int? = when (spec) {
+    com.abrah.nightmare.ModelCatalog.MINIMAX_H3, com.abrah.nightmare.ModelCatalog.MINIMAX_H3_REF -> R.string.h3_terms
+    else -> null
+}
 
 /**
  * ⭐ What a music model's card offers besides Delete: the Download (or Repair) button, Use, or the line that says this
@@ -144,7 +152,9 @@ private fun MusicModelCard(
     onInstall: () -> Unit,
     onDelete: () -> Unit,
     onUse: () -> Unit,
+    terms: Int? = null,
 ) {
+    val note = musicNote(row.onCpu, row.npuWrong, row.cpuOnly)
     val offer = musicCardOffer(row.supported, row.installed, saysWhy = row.npuWrong)
     AddonCard(
         title = row.label,
@@ -158,7 +168,10 @@ private fun MusicModelCard(
         onInstall = onInstall.takeIf { offer.download },
         onDelete = onDelete,
         onUse = onUse.takeIf { offer.use },
-        unsupportedNote = if (offer.cannotRun) stringResource(R.string.cannot_run_it) else null,
+        // ⭐ With a reason of its own, the reason alone: "this device cannot run it" beside it says the same twice.
+        unsupportedNote = if (offer.cannotRun) note ?: stringResource(R.string.cannot_run_it) else null,
+        note = note,
+        terms = terms?.let { stringResource(it) },
     )
 }
 
@@ -273,6 +286,8 @@ data class ModelRow(
     val repairable: Boolean = false,
     /** ⭐ [ModelSpec.fetchBytes] — what the button will download. */
     val fetchBytes: Long = 0,
+    /** ⭐ [ModelSpec.updateBytes]: a newer file of this installed model, and what it downloads. 0 for none. */
+    val updateBytes: Long = 0,
     /** ⭐ [ModelSpec.ramNeeded] — non-zero: the chip could, the RAM cannot. */
     val needsRam: Long = 0,
     /** ⭐ [com.abrah.nightmare.ModelSpec.noHmxOn]: this chip runs it with HMX off; the row says so, ⋮ tests the NPU. */
@@ -287,6 +302,8 @@ data class ModelRow(
     val queued: Boolean = false,
     /** ⭐ Another model is downloading: Download stays live and queues this one. */
     val queueable: Boolean = false,
+    /** ⭐ The model's name where the card stands for every mode of it ([com.abrah.nightmare.MossModes.oneCard]); null = [ModelSpec.label]. */
+    val name: String? = null,
 )
 
 /**
@@ -398,10 +415,18 @@ fun ModelsScreen(
     wholeBody: ToolRow? = null,
     onInstallWholeBody: () -> Unit = {},
     onDeleteWholeBody: () -> Unit = {},
+    /** ⭐ The quick background remover ([com.abrah.nightmare.segment.Cutout]). */
+    cutout: ToolRow? = null,
+    onInstallCutout: () -> Unit = {},
+    onDeleteCutout: () -> Unit = {},
     /** ⭐ Anima's character reference ([com.abrah.nightmare.SnapRef]). */
     snapRef: ToolRow? = null,
     onInstallSnapRef: () -> Unit = {},
     onDeleteSnapRef: () -> Unit = {},
+    /** ⭐ …and MOSS-Image's ([com.abrah.nightmare.MossSnapRef]). */
+    mossSnapRef: ToolRow? = null,
+    onInstallMossSnapRef: () -> Unit = {},
+    onDeleteMossSnapRef: () -> Unit = {},
     /** ⭐ Music's ACE-Step 1.5 ([com.abrah.nightmare.music.MusicModel]); null where the build has no music engine. */
     music: ToolRow? = null,
     onInstallMusic: () -> Unit = {},
@@ -560,7 +585,9 @@ fun ModelsScreen(
     var deletingPose by remember { mutableStateOf(false) }
     var deletingInterp by remember { mutableStateOf(false) }
     var deletingWholeBody by remember { mutableStateOf(false) }
+    var deletingCutout by remember { mutableStateOf(false) }
     var deletingSnapRef by remember { mutableStateOf(false) }
+    var deletingMossSnapRef by remember { mutableStateOf(false) }
     var deletingMusic by remember { mutableStateOf(false) }
     var deletingMusicXl by remember { mutableStateOf(false) }
     var deletingMusicYue by remember { mutableStateOf(false) }
@@ -651,6 +678,8 @@ fun ModelsScreen(
     var mrjFits by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
     var mrjSort by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(MrjSort.NEWEST) }
     var showUnsupported by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+        var showTools by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+        var toolKind by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(ToolKind.ALL) }
         val kinds = buildList {
             add(ModelKind.ALL)
             // ⭐ Mr.J right after All (the user, 2026-12-09).
@@ -687,102 +716,58 @@ fun ModelsScreen(
         // ⭐ The Tools, Upscale and Video cards as item blocks, so their tabs and the search (#6288)
         // show the SAME cards. [match] takes a card's searchable words.
         val toolCards: () -> List<ModelHit> = { buildList {
-                    if (segmenter != null) add(ModelHit(segmenter.label, "tool select segment mask", segmenter.installed) {
-                        item { ToolCard(segmenter, busy, onInstallSegmenter, onCancel) { deletingSegmenter = true } }
-                    })
-                    if (parser != null) add(ModelHit(parser.label, "tool select mask", parser.installed) {
-                        item { ToolCard(parser, busy, onInstallParser, onCancel) { deletingParser = true } }
-                    })
-                    if (pose != null) add(ModelHit(pose.label, "tool pose", pose.installed) {
-                        item {
-                            ToolCard(
-                                pose, busy, onInstallPose, onCancel,
-                                detail = stringResource(R.string.pose_about),
-                            ) { deletingPose = true }
-                        }
-                    })
-                    if (interp != null) add(ModelHit(interp.label, "tool ifrnet smooth motion frames fps interpolation video", interp.installed) {
-                        item {
-                            ToolCard(
-                                interp, busy, onInstallInterp, onCancel,
-                                detail = stringResource(R.string.interp_about),
-                            ) { deletingInterp = true }
-                        }
-                    })
-                    if (wholeBody != null) add(ModelHit(wholeBody.label, "tool dwpose openpose controlnet whole body pose hands face skeleton motion transfer dance", wholeBody.installed) {
-                        item {
-                            ToolCard(
-                                wholeBody, busy, onInstallWholeBody, onCancel,
-                                detail = stringResource(R.string.whole_body_about),
-                            ) { deletingWholeBody = true }
-                        }
-                    })
-                    if (snapRef != null) add(ModelHit(snapRef.label, "tool snapref anima character reference identity face", snapRef.installed) {
-                        item {
-                            ToolCard(
-                                snapRef, busy, onInstallSnapRef, onCancel,
-                                detail = stringResource(R.string.snapref_about),
-                            ) { deletingSnapRef = true }
-                        }
-                    })
-                    if (detailer != null) add(ModelHit(detailer.label, "tool adetailer face hand fix", detailer.installed) {
-                        item {
-                            ToolCard(
-                                detailer, busy, onInstallDetailer, onCancel,
-                                detail = stringResource(R.string.detailer_about),
-                            ) { deletingDetailer = true }
-                        }
-                    })
-                    if (filter != null) add(ModelHit(filter.label, "tool nsfw content filter safety opennsfw", filter.installed) {
-                        item {
-                            ToolCard(
-                                filter, busy, onInstallFilter, onCancel,
-                                detail = stringResource(R.string.filter_about),
-                            ) { deletingFilter = true }
-                        }
-                    })
-                    for ((type, row) in controlnets) add(ModelHit(row.label, "tool controlnet", row.installed) {
-                        item {
-                            ToolCard(
-                                row, busy, { onInstallControlNet(type) }, onCancel,
-                                // ⭐ SDXL's need a conversion that kept the feature (GitHub, 2026-10-10:
-                                // "downloaded them, the tiles are empty" on a LoRA-only Illustrious).
-                                detail = stringResource(
-                                    when {
-                                        type.startsWith(com.abrah.nightmare.IpAdapter.ROW_PREFIX) ->
-                                            if ("sdxl_" in type) R.string.ip_about_sdxl else R.string.ip_about
-                                        // ⚠ Below v79: leaves out cn_about_sdxl's Illustrious claim; a phone with no NPU room is told after the run (`npuSpaceRefused`, review strings-2).
-                                        "sdxl_" in type && com.abrah.nightmare.DeviceProbe.caps().let { it.known && it.arch < 79 } ->
-                                            R.string.cn_about_sdxl_v75
-                                        "sdxl_" in type -> R.string.cn_about_sdxl
-                                        else -> R.string.cn_about
-                                    },
-                                ),
-                            ) { deletingControlNet = type }
-                        }
-                    })
-                    if (depth != null) add(ModelHit(depth.label, "tool depth", depth.installed) {
-                        item {
-                            ToolCard(
-                                depth, busy, onInstallDepth, onCancel,
-                                detail = stringResource(R.string.depth_about),
-                            ) { deletingDepth = true }
-                        }
-                    })
-                    for ((m, row) in describe) add(ModelHit(row.label, "tool describe prompt tags", row.installed) {
-                        item {
-                            ToolCard(
-                                row, busy, { onInstallDescribe(m) }, onCancel,
-                                detail = stringResource(
-                                    if (m == com.abrah.nightmare.ImageTagger) R.string.tagger_about else R.string.describe_about,
-                                ),
-                            ) { deletingDescribe = m }
-                        }
-                    })
+                    fun tool(kind: ToolKind, row: ToolRow?, words: String, onInstall: () -> Unit, detail: @Composable () -> String, onDelete: () -> Unit) {
+                        if (row != null) add(ModelHit(row.label, "tool $words", row.installed, tool = kind to row) {
+                            item { ToolCard(row, busy, onInstall, onCancel, detail = detail(), detailInInfo = true, onDelete = onDelete) }
+                        })
+                    }
+                    tool(ToolKind.MASK, segmenter, "select segment mask", onInstallSegmenter, { stringResource(R.string.segmenter_about) }) { deletingSegmenter = true }
+                    tool(ToolKind.MASK, parser, "select mask", onInstallParser, { stringResource(R.string.parser_about) }) { deletingParser = true }
+                    tool(ToolKind.POSE_DEPTH, pose, "pose", onInstallPose, { stringResource(R.string.pose_about) }) { deletingPose = true }
+                    tool(ToolKind.POST, interp, "ifrnet smooth motion frames fps interpolation video", onInstallInterp, { stringResource(R.string.interp_about) }) { deletingInterp = true }
+                    tool(
+                        ToolKind.POSE_DEPTH, wholeBody, "dwpose openpose controlnet whole body pose hands face skeleton motion transfer dance",
+                        onInstallWholeBody, { stringResource(R.string.whole_body_about) },
+                    ) { deletingWholeBody = true }
+                    tool(ToolKind.MASK, cutout, "remove background cutout cut out transparent birefnet matte subject", onInstallCutout, { stringResource(R.string.cutout_about) }) { deletingCutout = true }
+                    tool(ToolKind.REFERENCE, snapRef, "snapref anima character reference identity face", onInstallSnapRef, { stringResource(R.string.snapref_about) }) { deletingSnapRef = true }
+                    tool(
+                        ToolKind.REFERENCE, mossSnapRef, "snapref moss character reference identity face", onInstallMossSnapRef,
+                        { stringResource(R.string.snapref_moss_about, mb(com.abrah.nightmare.MossSnapRef.FILE_BYTES)) },
+                    ) { deletingMossSnapRef = true }
+                    tool(ToolKind.POST, detailer, "adetailer face hand fix", onInstallDetailer, { stringResource(R.string.detailer_about) }) { deletingDetailer = true }
+                    tool(ToolKind.POST, filter, "nsfw content filter safety opennsfw", onInstallFilter, { stringResource(R.string.filter_about) }) { deletingFilter = true }
+                    for ((type, row) in controlnets) {
+                        val ip = type.startsWith(com.abrah.nightmare.IpAdapter.ROW_PREFIX)
+                        tool(
+                            if (ip) ToolKind.REFERENCE else ToolKind.CONTROLNET, row, "controlnet", { onInstallControlNet(type) },
+                            // ⭐ SDXL's need a conversion that kept the feature (GitHub, 2026-10-10:
+                            // "downloaded them, the tiles are empty" on a LoRA-only Illustrious).
+                            {
+                                stringResource(
+                                    if (ip) { if ("sdxl_" in type) R.string.ip_about_sdxl else R.string.ip_about }
+                                    else com.abrah.nightmare.canvas.controlNetAbout(type),
+                                )
+                            },
+                        ) { deletingControlNet = type }
+                    }
+                    tool(ToolKind.POSE_DEPTH, depth, "depth", onInstallDepth, { stringResource(R.string.depth_about) }) { deletingDepth = true }
+                    for ((m, row) in describe) tool(
+                        ToolKind.PROMPT, row, "describe prompt tags", { onInstallDescribe(m) },
+                        {
+                            stringResource(
+                                when (m) {
+                                    com.abrah.nightmare.ImageTagger -> R.string.tagger_about
+                                    com.abrah.nightmare.vlm.VisionDescriber -> R.string.describe_vlm_about
+                                    else -> R.string.describe_about
+                                },
+                            )
+                        },
+                    ) { deletingDescribe = m }
         } }
         // ⭐ LivePortrait is a MODEL with its own tab and a Use, as the upscalers have (the user, 2026-10-21), not a Tools row.
         val faceCards: () -> List<ModelHit> = { buildList {
-                    if (livePortrait != null) add(ModelHit(livePortrait.label, "liveportrait face edit smile expression head portrait animate", livePortrait.installed) {
+                    if (livePortrait != null) add(ModelHit(livePortrait.label, "liveportrait face edit smile expression head portrait animate", livePortrait.installed, onDisk = livePortrait.onDisk) {
                         item {
                             AddonCard(
                                 title = livePortrait.label,
@@ -806,7 +791,8 @@ fun ModelsScreen(
                         item {
                             AddonCard(
                                 title = music.label,
-                                detail = musicDetail(R.string.music_about, music),
+                                detail = stringResource(R.string.music_about),
+                                note = musicNote(music.onCpu, music.npuWrong, music.cpuOnly),
                                 installed = music.installed,
                                 sizeBytes = if (music.installed) music.onDisk else music.bytes,
                                 busy = busy,
@@ -824,8 +810,7 @@ fun ModelsScreen(
                     if (musicXl != null) add(ModelHit(musicXl.label, MUSIC_WORDS, musicXl.installed) {
                         item {
                             MusicModelCard(
-                                // ⭐ [musicDetail]: installed where this chip's NPU gets it wrong, it says so as YuE2's card does.
-                                musicXl, musicDetail(R.string.music_xl_about, musicXl), busy, onCancel,
+                                musicXl, stringResource(R.string.music_xl_about), busy, onCancel,
                                 onInstall = onInstallMusicXl,
                                 onDelete = { deletingMusicXl = true },
                                 onUse = { onUseMusic(com.abrah.nightmare.music.MusicNode.XL) },
@@ -835,7 +820,7 @@ fun ModelsScreen(
                     if (musicYue != null) add(ModelHit(musicYue.label, MUSIC_WORDS, musicYue.installed) {
                         item {
                             MusicModelCard(
-                                musicYue, musicDetail(R.string.music_yue_about, musicYue), busy, onCancel,
+                                musicYue, stringResource(R.string.music_yue_about), busy, onCancel,
                                 onInstall = onInstallMusicYue,
                                 onDelete = { deletingMusicYue = true },
                                 onUse = { onUseMusic(com.abrah.nightmare.music.MusicNode.YUE) },
@@ -846,17 +831,18 @@ fun ModelsScreen(
                     if (musicFlash != null) add(ModelHit(musicFlash.label, MUSIC_WORDS, musicFlash.installed) {
                         item {
                             MusicModelCard(
-                                musicFlash, musicDetail(R.string.music_flash_about, musicFlash), busy, onCancel,
+                                musicFlash, stringResource(R.string.music_flash_about), busy, onCancel,
                                 onInstall = onInstallMusicFlash,
                                 onDelete = { deletingMusicFlash = true },
                                 onUse = { onUseMusic(com.abrah.nightmare.music.MusicNode.FLASH) },
+                                terms = FLASH_TERMS,
                             )
                         }
                     })
                     if (musicCover != null) add(ModelHit(musicCover.label, MUSIC_WORDS, musicCover.installed) {
                         item {
                             MusicModelCard(
-                                musicCover, musicDetail(R.string.music_cover_about, musicCover), busy, onCancel,
+                                musicCover, stringResource(R.string.music_cover_about), busy, onCancel,
                                 onInstall = onInstallMusicCover,
                                 onDelete = { deletingMusicCover = true },
                                 onUse = { onUseMusic(com.abrah.nightmare.music.MusicNode.YUE) },
@@ -868,7 +854,8 @@ fun ModelsScreen(
                         item(key = "music_import_" + row.name) {
                             AddonCard(
                                 title = row.name.removeSuffix(".gguf"),
-                                detail = musicDetail(stringResource(R.string.music_import_about, row.kindLabel), row.onCpu, row.npuWrong, row.cpuOnly),
+                                detail = stringResource(R.string.music_import_about, row.kindLabel),
+                                note = musicNote(row.onCpu, row.npuWrong, row.cpuOnly),
                                 installed = true,
                                 sizeBytes = row.bytes,
                                 busy = busy,
@@ -957,7 +944,13 @@ fun ModelsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    toolCards().forEach { it.show(this) }
+                    val tools = toolCards()
+                    val counts = toolCounts(tools)
+                    // ⚠ Its last tool may just have been deleted, and the category with it.
+                    val picked = toolKind.takeIf { k -> counts.any { it.first == k } } ?: ToolKind.ALL
+                    // ⚠ Only when there is a choice to make, as the family page's sub-chips.
+                    if (counts.size > 2) item { ToolKindMenu(counts, picked) { toolKind = it } }
+                    toolsOf(tools, picked).forEach { it.show(this) }
                 }
                 fp == null && kind == ModelKind.UPSCALE -> {
                     item {
@@ -1075,7 +1068,7 @@ fun ModelsScreen(
                         }
                     } else {
                         item {
-                            FamilyHeader(fp, pageCount(fp), familyNote(fp)) { familyPage = null }
+                            FamilyHeader(fp, pageCount(fp), familyNote(fp), familyFreeGb(fp)?.let { stringResource(R.string.mb_family_free, it) }) { familyPage = null }
                         }
                         // ⚠ Sub-chips only when there is a choice to make.
                         if (subs.size > 2) item { PillRow(subs, subNow, { subLabel(it) }) { sub = it } }
@@ -1108,7 +1101,7 @@ fun ModelsScreen(
                         val card: @Composable (ModelRow) -> Unit = { row ->
                             ModelCardV2(row, busy, onInstall, onCancel, { deleting = it }, onSelect, onRename = { renaming = it }, onTestNpu = onTestNpu, onToggleSpeed = onToggleSpeed, onRunOn = { runOnFor = it }, why = null)
                         }
-                        fun checkpoint(row: ModelRow) = ModelHit(row.spec.label, typeWords(row.spec), row.installed || row.spec.isCustom) {
+                        fun checkpoint(row: ModelRow) = ModelHit(row.name ?: row.spec.label, typeWords(row.spec), row.installed || row.spec.isCustom) {
                             item(key = "s_" + row.spec.id) { card(row) }
                         }
                         fun wan(row: ModelRow) = ModelHit(row.spec.label, typeWords(row.spec) + " video motion", row.installed) {
@@ -1227,6 +1220,22 @@ fun ModelsScreen(
                         item { SectionHeader(stringResource(R.string.mb_section_installed, nIn)) }
                         items(sec.installed, key = { "i_" + it.spec.id }) { card(it, null) }
                         videoPart(neoIn, wansIn)
+                    }
+                    // ⭐ The tools on this phone, closed under Installed (the user, 2026-12-28: "people will delete models and the
+                    // tools stay behind"). ⚠ Outside the block above: with every model gone they are all that is left.
+                    // ⭐ …and the upscalers and LivePortrait: they keep their own tabs, and left on the phone nobody saw them here.
+                    val toolsIn = if (!allVideo) emptyList() else installedTools(toolCards()) + faceCards().filter { it.installed } +
+                        upscalers.filter { it.installed }.map { u ->
+                            ModelHit(upscalerNames[u.spec.id] ?: u.spec.label, "", true, onDisk = u.onDisk) { upscalerItems(listOf(u)) }
+                        }
+                    if (toolsIn.isNotEmpty()) {
+                        item {
+                            SectionHeader(
+                                stringResource(R.string.mb_section_tools, toolsIn.size, addonSize(toolBytes(toolsIn))),
+                                collapsed = !showTools,
+                            ) { showTools = !showTools }
+                        }
+                        if (showTools) toolsIn.forEach { it.show(this) }
                     }
                     if (rec.isNotEmpty()) {
                         item { SectionHeader(stringResource(R.string.mb_section_recommended)) }
@@ -1457,12 +1466,30 @@ fun ModelsScreen(
         )
     }
 
+    if (deletingCutout && cutout != null) {
+        ConfirmDelete(
+            title = stringResource(R.string.models_delete_title, cutout.label),
+            body = stringResource(R.string.models_delete_cutout_body, mb(cutout.onDisk), mb(cutout.bytes)),
+            onConfirm = onDeleteCutout,
+            onDismiss = { deletingCutout = false },
+        )
+    }
+
     if (deletingSnapRef && snapRef != null) {
         ConfirmDelete(
             title = stringResource(R.string.models_delete_title, snapRef.label),
             body = stringResource(R.string.models_delete_snapref_body, mb(snapRef.onDisk), mb(snapRef.bytes)),
             onConfirm = onDeleteSnapRef,
             onDismiss = { deletingSnapRef = false },
+        )
+    }
+
+    if (deletingMossSnapRef && mossSnapRef != null) {
+        ConfirmDelete(
+            title = stringResource(R.string.models_delete_title, mossSnapRef.label),
+            body = stringResource(R.string.models_delete_snapref_moss_body, mb(mossSnapRef.onDisk), mb(mossSnapRef.bytes)),
+            onConfirm = onDeleteMossSnapRef,
+            onDismiss = { deletingMossSnapRef = false },
         )
     }
 
@@ -1512,7 +1539,7 @@ fun ModelsScreen(
         val ctx = androidx.compose.ui.platform.LocalContext.current
         val kept by androidx.compose.runtime.produceState(emptyList<com.abrah.nightmare.SharedFiles.Kept>(), spec.id) {
             value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching { com.abrah.nightmare.SharedFiles.wouldKeep(com.abrah.nightmare.ModelCatalog.root(ctx), spec.dir(ctx)) }.getOrDefault(emptyList())
+                runCatching { com.abrah.nightmare.MossModes.all(spec).flatMap { com.abrah.nightmare.SharedFiles.wouldKeep(com.abrah.nightmare.ModelCatalog.root(ctx), it.dir(ctx)) } }.getOrDefault(emptyList())
             }
         }
         val keptLine = if (kept.isEmpty()) "" else "\n\n" + stringResource(
@@ -1521,9 +1548,9 @@ fun ModelsScreen(
             kept.flatMap { it.by }.distinct().joinToString { id -> com.abrah.nightmare.ModelCatalog.byId(id)?.label ?: id },
         )
         ConfirmDelete(
-            title = stringResource(R.string.models_delete_title, spec.label),
+            title = stringResource(R.string.models_delete_title, row?.name ?: spec.label),
             body = run {
-                val bytes = row?.build?.bytes ?: spec.best?.bytes
+                val bytes = backBytes(row, spec)
                 val custom = spec.isCustom || bytes == null
                 stringResource(
                     when {
@@ -1541,12 +1568,31 @@ fun ModelsScreen(
     }
 }
 
+/** ⚠ Pure: the download that brings [spec] back. MOSS's card stands for every mode, and Delete takes them all: what they hold together. */
+internal fun backBytes(row: ModelRow?, spec: com.abrah.nightmare.ModelSpec): Long? {
+    val one = row?.build?.bytes ?: spec.best?.bytes ?: return null
+    return if (com.abrah.nightmare.MossModes.groupOf(spec.id) == null) one else maxOf(one, row?.onDisk ?: 0L)
+}
+
 /**
- * ⭐ What a family page says under its name — sizes, chips, speed — the line
+ * ⚠ Pure: the GB free an install of [family] takes, where that is more than its cards' download size (it unpacks or converts
+ * beside the download). The numbers are [familyNote]'s, which went behind the (i): this one stays on the page.
+ */
+internal fun familyFreeGb(family: Family): String? = when (family) {
+    Family.ANIMA -> "9"
+    Family.ANIMA_DIT, Family.SDXL -> "7.5"
+    Family.IRIS -> "10"
+    else -> null
+}
+
+/**
+ * ⭐ What a family page's (i) says — sizes, chips, speed — the line
  * each family TAB used to open with, said BEFORE gigabytes are downloaded.
  */
 @Composable
-private fun familyNote(family: Family): String = stringResource(when (family) {
+private fun familyNote(family: Family): String = stringResource(familyNoteRes(family))
+
+internal fun familyNoteRes(family: Family): Int = when (family) {
         Family.SD15 -> R.string.models_family_sd15
         // ⭐ Two defaults, or any conversion of your own.
         Family.SD15_SWAP -> R.string.models_family_sd15_swap
@@ -1588,8 +1634,11 @@ private fun familyNote(family: Family): String = stringResource(when (family) {
         // ⚠ The free-space figure is the one that surprises:
         // the archive and its unpacked copy are both on disk
         // at once, so a 3.5 GB download needs ~7.5 GB free.
+        Family.SDXL -> R.string.models_family_other
+        // ⚠ Plain files straight into place, so nothing about unpacking.
+        Family.WAN -> R.string.models_family_wan
         else -> R.string.models_family_other
-})
+}
 
 /**
  * ⭐⭐⭐ ONE row for every downloadable thing — checkpoint, upscaler, video.
@@ -1817,6 +1866,9 @@ private fun androidx.compose.foundation.lazy.LazyListScope.videoModelItems(
                     stringResource(R.string.cannot_run_it)
                 } else null,
                 note = int8VideoNote(wan.spec),
+                terms = downloadTerms(wan.spec)?.let { stringResource(it) },
+                update = wan.updateBytes.takeIf { it > 0 }?.let { stringResource(R.string.h3_update_note, addonSize(it)) },
+                onUpdate = { onInstallWan(wan.spec) },
                 queued = wan.queued,
                 queueable = wan.queueable,
                 why = why?.invoke(wan),
@@ -1876,6 +1928,8 @@ internal fun ToolCard(
     onCancel: () -> Unit,
     /** ⚠ What the model is for — the segmenter's line unless the caller says. */
     detail: String = stringResource(R.string.segmenter_about),
+    /** ⭐ True in Models, where the cards stand in a long list. A panel's or Settings' one card says what it is for at once. */
+    detailInInfo: Boolean = false,
     onDelete: () -> Unit,
 ) {
     AddonCard(
@@ -1889,6 +1943,7 @@ internal fun ToolCard(
         onInstall = onInstall,
         onDelete = onDelete,
         partial = row.partial,
+        detailInInfo = detailInInfo,
     )
 }
 

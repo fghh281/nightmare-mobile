@@ -57,6 +57,8 @@ object DitMemoryPlan {
         /** ⭐ …read for its art style, and with a strength of its own ([ContextKey.snapRefStyle], [ContextKey.snapRefStrength]). */
         val snapRefStyle: Boolean = false,
         val snapRefWeighed: Boolean = false,
+        /** ⭐ Anima steered by a depth picture ([AnimaControl], [ContextKey.control]): 0.6 GB of weights beside the model. */
+        val control: Boolean = false,
     )
 
     /**
@@ -197,7 +199,7 @@ object DitMemoryPlan {
     private fun keepNeeds(req: Request, device: Device): Long? {
         val spec = req.spec ?: return null
         if (spec.family != Family.MOSS || req.gpu || device.belowV79) return null
-        return keptDitBytes(req).takeIf { it > 0 }?.let { it + KEEP_DIT_ROOM }
+        return keptDitBytes(req).takeIf { it > 0 }?.let { it + KEEP_DIT_ROOM + (if (req.snapRef > 0) MOSS_REFERENCE_ROOM else 0L) }
     }
 
     /**
@@ -218,6 +220,12 @@ object DitMemoryPlan {
 
     /** ⚠ Measured on the S25 (1024², two pictures, 2026-12-19): 1.4 GB over the DiT at the lowest, no deeper than its own encoder stage goes. */
     private const val KEEP_DIT_ROOM = 2_500_000_000L
+
+    /**
+     * ⭐ What a character reference holds beside the DiT ([MossSnapRef]): 516,096 bytes for each of a whole 512x768 picture's 1,536 tokens, and the
+     * adapter's 67 MB. ⚠ Reckoned, not measured in the app. A cut-out picture holds a third.
+     */
+    private const val MOSS_REFERENCE_ROOM = 860_000_000L
 
     /** ⚠ Pure: the smaller of a launch's own budget and what this phone taught us; [cap] alone stands in for no budget. */
     fun cappedDitBudget(budget: String?, cap: String?): String? {
@@ -408,7 +416,7 @@ object DitMemoryPlan {
             // ⭐ MiniMax H3 Image: an 11.6 GB DiT, held by no phone, streams on every one ([H3_IMAGE_BUDGET]).
             Family.H3IMAGE -> Footprint(null, listOf(H3_IMAGE_BUDGET to 0L))
             // ⭐ Anima with a character reference ([snapRefFootprint]); plain Anima keeps the rule it always had, the import one below.
-            Family.ANIMA_DIT -> if (req.snapRef > 0) snapRefFootprint(req) else importFootprint(spec, req.ditBytes)
+            Family.ANIMA_DIT -> if (req.control) controlFootprint(req) else if (req.snapRef > 0) snapRefFootprint(req) else importFootprint(spec, req.ditBytes)
             Family.FIBO2 -> Footprint(FIBO_WHOLE + importExtra(req), listOf("4" to 0L))
             Family.FLUX1 -> Footprint(FLUX1_WHOLE + importExtra(req), listOf("4" to 0L))
             // ⚠ Krea 2 keeps its two measured whole costs and the 12 GB tester's 1.5 GB floor ([KREA_WHOLE]).
@@ -479,6 +487,21 @@ object DitMemoryPlan {
             listOf(SNAPREF_BUDGET to 0L),
         )
     }
+
+    /**
+     * ⭐ Anima with its ControlNet ([AnimaControl]), whole: 4.5 and 5.0 GB at 1152x896 against 3.7 and 4.3 without (S25, 12 GB, 2026-12-27, the engine's own
+     * tool, two pictures each). ⚠ Streamed below that, as a character reference is; that way was not measured.
+     */
+    private fun controlFootprint(req: Request): Footprint {
+        val alone = (CONTROL_BASE + SNAPREF_PER_MP * req.width.toLong() * req.height / 1_000_000.0).toLong()
+        // ⚠ Beside a character: the larger of the two, plus the control's weights. Not measured whole; at budget 2 it drew one
+        // in 56 s with 4.4 GB still free (S25, 1024x1024, 2026-12-27, `engine-host-1227`).
+        val whole = if (req.snapRef > 0) maxOf(alone, snapRefFootprint(req).whole ?: 0L) + CONTROL_WEIGHTS else alone
+        return Footprint(whole, listOf(SNAPREF_BUDGET to 0L))
+    }
+
+    private const val CONTROL_BASE = 4_500_000_000.0
+    private const val CONTROL_WEIGHTS = 595_906_144L
 
     private const val SNAPREF_BASE = 4_100_000_000.0
     private const val SNAPREF_PER_MP = 500_000_000.0

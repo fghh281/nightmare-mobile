@@ -908,6 +908,8 @@ object Ops {
         scheduler: String? = null,
         /** ⭐ The caller takes [Decoded.bitmap]: the picture may come as plain pixels ([RawPicture]), and [Decoded.png] is then empty. */
         pixels: Boolean = false,
+        /** ⭐ Anima's depth picture, at exactly [width] x [height] ([AnimaControl]). ⚠ Refused by a backend launched without [ContextKey.control]. */
+        control: DepthControl? = null,
         onProgress: (Progress) -> Unit = {},
     ): Result<Decoded> {
         val format = RawPicture.format(pixels, width, height)
@@ -963,6 +965,11 @@ object Ops {
                         },
                     )
                 }
+                if (control != null) {
+                    put("control_image", android.util.Base64.encodeToString(control.png, android.util.Base64.NO_WRAP))
+                    put("control_strength", control.strength)
+                    put("control_end", control.end)
+                }
                 if (referencePngs.isNotEmpty()) {
                     put(
                         "reference_images",
@@ -984,11 +991,13 @@ object Ops {
         if (mossPreview) MossPreview.begin()
         RunFacts.pictureAsked()
         var arrived = 0L
-        val r = Backend.postSse("/generate?stream=1", body, readTimeoutMs = Backend.DIT_SSE_READ_TIMEOUT_MS) { ev ->
+        FinishNow.reset()
+        val r = try { Backend.postSse("/generate?stream=1", body, readTimeoutMs = Backend.DIT_SSE_READ_TIMEOUT_MS) { ev ->
             val cameAt = System.nanoTime()
             val j = try { JSONObject(ev.data) } catch (e: Exception) { null }
             when (j?.optString("type")) {
                 "progress" -> {
+                    FinishNow.frame(j.optBoolean("can_finish"), j.optInt("step"))
                     // ⚠ A frame without a picture is normal (the first steps, a failed preview decode): no picture this step.
                     val b64 = j.optString("image")
                     val sent = if (b64.isNullOrEmpty()) null else runCatching {
@@ -1008,7 +1017,7 @@ object Ops {
                 else -> streamError = streamError
                     ?: "unrecognised frame \"${ev.name}\": ${ev.data.take(120)}"
             }
-        }
+        } } finally { FinishNow.reset() }
         // ⭐ TG-046: what the picture forming cost on the wire (a run log reader sees whether this family sends any).
         if (previewFrames > 0) android.util.Log.i("Backend", "generate: $previewFrames preview frames, ${previewBytes / 1024} KB")
         if (streamFailed(r.code, complete != null)) return Result.Err(r.code, r.body)
@@ -1044,9 +1053,10 @@ object Ops {
             if (raw) decodeMs = (built - unpacked) / 1_000_000
             checkMs = (System.nanoTime() - built) / 1_000_000
         }
-        if (BackendProcess.launchedV73Qwen) QwenDecode.wrong(BackendProcess.launchedNpuDecode, blank != null, blank == null && qwenInBands(bitmap, sent))?.let { return Result.Err(200, it) }
+        if (BackendProcess.launchedV73Qwen) QwenDecode.wrong(BackendProcess.launchedNpuDecode, blank != null, blank == null && qwenInBands(bitmap, sent), doubt = BackendProcess.launchAfterAbnormalEnd)?.let { return Result.Err(200, it) }
         blank?.let { return Result.Err(200, it) }
-        return Result.Ok(Decoded(if (raw) ByteArray(0) else sent, "", j.optLong("generation_time_ms"), wireMs, bitmap))
+        return Result.Ok(Decoded(if (raw) ByteArray(0) else sent, "", j.optLong("generation_time_ms"), wireMs, bitmap,
+            finished = (j.optInt("finished_at") to j.optInt("steps_planned")).takeIf { (at, of) -> at in 1 until of }))
     }
 
     /**
@@ -1146,6 +1156,11 @@ object Ops {
         /** ⭐ Backend 033: an NMV1 control video's PATH (too big for base64) and the reference picture. */
         controlVideo: String? = null,
         refPng: ByteArray? = null,
+        /**
+         * ⭐ The video schedule's shift for this clip ([ModelCatalog.videoShift]), or null for the engine's own. ⚠ A request field: the
+         * engine reads `NM_DIT_FLOW_SHIFT` for pictures only.
+         */
+        flowShift: Double? = null,
     ): Result<Clip> {
         val body = JSONObject()
             .put("prompt", prompt)
@@ -1160,6 +1175,7 @@ object Ops {
             .put("sample_method", sampleMethod)
             // ⭐ None = the engine's own schedule (MiniMax H3's FastH3 knots, `dit/072`).
             .apply { if (sigmas.isNotEmpty()) put("sigmas", org.json.JSONArray(sigmas)) }
+            .apply { if (flowShift != null) put("flow_shift", flowShift) }
             // ⭐ No tiling args = whole-clip decode in the VAE's own chunks (MiniMax H3's).
             .put("temporal_tiling", tilingArgs.isNotEmpty())
             .put("tiling_args", tilingArgs)
@@ -1355,6 +1371,8 @@ object Ops {
     data class Decoded(
         val png: ByteArray, val rgbSha: String, val serverMs: Long, val wireMs: Long,
         val bitmap: android.graphics.Bitmap? = null,
+        /** ⭐ [FinishNow]: the step it ended after, of how many. Null when it ran whole. */
+        val finished: Pair<Int, Int>? = null,
     ) {
         /** ⭐ The picture, whichever way it came; null when a PNG would not decode. */
         fun picture(): android.graphics.Bitmap? = bitmap ?: android.graphics.BitmapFactory.decodeByteArray(png, 0, png.size)

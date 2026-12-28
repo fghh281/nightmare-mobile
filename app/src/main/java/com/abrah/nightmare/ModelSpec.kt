@@ -413,9 +413,11 @@ data class Build(
     val noFp16MinArch: Int = 0,
     /** ⭐ A context compiled for a chip with fp16, which a [DeviceProbe.NO_FP16_SOCS] chip refuses at load (GitHub #168): never offered there. */
     val needsFp16: Boolean = false,
+    /** ⭐ The build of the chips whose 16-bit unit is wrong ([DeviceProbe.DIT_FP16_WRONG_SOCS]) and of no other: Qwen Image 2.1 Turbo with its small decoder. */
+    val fp16WrongOnly: Boolean = false,
 ) {
     fun runsOn(caps: DeviceProbe.Caps): Boolean =
-        ((caps.supportsArch(minArch) && caps.vtcmMb >= minVtcmMb && !(needsFp16 && caps.noNpuFp16)) || noFp16RunsOn(caps)) && ramOk(caps)
+        (!fp16WrongOnly || caps.ditFp16Wrong) && ((caps.supportsArch(minArch) && caps.vtcmMb >= minVtcmMb && !(needsFp16 && caps.noNpuFp16)) || noFp16RunsOn(caps)) && ramOk(caps)
 
     /** ⚠ See [noFp16MinArch]. ⚠ The build's own VTCM floor counts: the 8s Gen 3 has 4 MB, and an 8 MB context cannot load there. */
     fun noFp16RunsOn(caps: DeviceProbe.Caps): Boolean =
@@ -653,10 +655,13 @@ data class ModelSpec(
     /** ⭐ For HexAnima's 8 Gen 1 route: no other phone, and no other Run on, is offered it ([buildFor], [hiddenHere]). */
     val hexOnly: Boolean = false,
     /**
-     * ⭐ The model this one is a faster file of (MOSS-Image SFT Fast: the 4-step entry with its LoRA merged in): offered in its
-     * place where it was measured ([mergedFileOn]), and a flow that names either runs on the one that is here ([ModelCatalog.hereInstead]).
+     * ⭐ The model this one is a faster file of (MOSS-Image SFT Fast: the 4-step entry with its LoRA merged in): there only where it was
+     * measured ([mergedFileOn]), downloaded only from its own row in the window ([MossModes]), and a flow that names either runs on the
+     * one that is here ([ModelCatalog.hereInstead]).
      */
     val fasterOf: String? = null,
+    /** ⭐ No longer offered for a new download (MOSS-Image Turbo): whoever has it, or a part of it, keeps its card. */
+    val retired: Boolean = false,
     /**
      * ⭐ [partsFrom]'s own donor lends too: H3 Reference takes FastH3's parts, and FastH3 leaves `llm.gguf` in Krea 2's
      * folder when Krea 2 is installed (GitHub #93: `File not found: minimax_h3_fast/llm.gguf`, cured by copying it).
@@ -682,6 +687,8 @@ data class ModelSpec(
      * family's default. Null = the family's: NitroFusion 2 wants 6 at 2 steps, where Z-Image's default is 3.
      */
     val flowShift: String? = null,
+    /** ⭐ Its first build is a newer file of the same model: where another build is installed, the card offers it ([updateBytes]). */
+    val offersUpdate: Boolean = false,
     /**
      * ⭐ The size a node STARTS at when it takes this model — a new flow, or
      * "Use" on the Models tab — when that is not [native]. Null = [native].
@@ -767,6 +774,20 @@ data class ModelSpec(
     fun int8VideoBlocked(caps: DeviceProbe.Caps): Boolean = int8VideoOn(caps) && !caps.ditI8Hmx
 
     /**
+     * ⭐ Qwen Image 2.1 Turbo on the 8s Gen 3, 8s Gen 4 and 7 Gen 4 (GitHub #226): experimental, measured on the S25 held to their limits
+     * (INT8 unit alone, 4 MB of VTCM, 2.0 GiB): 1024x1024 in 120 s with the small decoder ([DitGpu.TAEQI21]) on the NPU, 351 s with the full one on
+     * the CPU; free memory never under 3.3 GB, against 1.6. ⚠ By name only: an 8 Gen 2 whose self-test failed was not measured.
+     */
+    fun qwenOnSChip(caps: DeviceProbe.Caps): Boolean =
+        id in DitRoute.INT8_MODELS && caps.qualcomm && caps.arch == ModelCatalog.DIT_V73_MIN_ARCH && caps.ditFp16Wrong
+
+    /** ⭐ ...and there it makes pictures from a prompt alone: nothing that reads a picture was measured, and the small decoder would read it too. */
+    fun textOnlyOn(caps: DeviceProbe.Caps): Boolean = qwenOnSChip(caps)
+
+    /** ⭐ ...and it needs the INT8 unit, as Wan does ([int8VideoBlocked]): switched off or failed, nobody has run it. */
+    fun int8Blocked(caps: DeviceProbe.Caps): Boolean = int8VideoBlocked(caps) || (qwenOnSChip(caps) && !caps.ditI8Hmx)
+
+    /**
      * ⭐ GitHub #219 (the owner's call, 2026-12-24): a video model with no 8-bit route here ([int8VideoOn]) on a phone whose fp16 HMX
      * is wrong is refused in one sentence, not launched into a clip of one flat colour. Wan 2.2 14B (both), NSFW Wan 1.3B, MiniMax H3
      * and H3 Reference: none has an INT8 route proven on the 8s chips (all are v75 and up, so never offered there), so all four are
@@ -814,8 +835,11 @@ data class ModelSpec(
     /** ⚠ [resolutions] is never empty; the constructor default is one entry. */
     val native: Res get() = resolutions.first()
 
-    /** ⭐ Where a node starts — [startRes], else [native]. */
-    val bornAt: Res get() = startRes ?: native
+    /**
+     * ⭐ Where a node starts: [startRes], else [native]. ⚠ Never over what this phone renders ([ModelCatalog.keptSize]): MiniMax H3
+     * Image's 1536x1536 is more than the smallest budget a phone can learn holds, and a new node must not open on a refusal.
+     */
+    val bornAt: Res get() = startRes?.let { if (isDit) ModelCatalog.keptSize(this, it.width, it.height) else it } ?: native
 
     /**
      * ⭐⭐ **What a new prompt node opens on for this checkpoint** — its own
@@ -833,9 +857,9 @@ data class ModelSpec(
     /** ⚠ See [starterPrompt]; both fields answer the same way or neither does. */
     val starterNegative: String get() = negative.ifBlank { family.negative }
 
-    /** ⭐ A model the 8 Gen 2 and 7+ Gen 3 take and a phone of their NPU generation without a right 16-bit unit does not: the 8s chips, the 7 Gen 4. */
+    /** ⭐ A model the 8 Gen 2 and 7+ Gen 3 take and one of them whose 16-bit unit failed its self-test does not. ⚠ The 8s chips and the 7 Gen 4 have a build of their own ([qwenOnSChip]). */
     fun closedOnSChip(caps: DeviceProbe.Caps): Boolean =
-        id in DitRoute.INT8_MODELS && caps.arch == ModelCatalog.DIT_V73_MIN_ARCH && caps.ditNoHmx
+        id in DitRoute.INT8_MODELS && caps.arch == ModelCatalog.DIT_V73_MIN_ARCH && caps.ditNoHmx && !qwenOnSChip(caps)
 
     /**
      * ⭐⭐ The best build this phone can actually load, or **null** when it can
@@ -849,8 +873,9 @@ data class ModelSpec(
     fun buildFor(caps: DeviceProbe.Caps): Build? {
         if (hexOnly && !DitRoute.hexAnima(this, caps)) return null
         if (fasterOf != null && !mergedFileOn(caps)) return null
-        // ⚠ Qwen Turbo on v73 is for a right fp16 unit (8 Gen 2, 7+ Gen 3). The 8s chips and the 7 Gen 4 decode it on the CPU, minutes
-        // a picture: not offered there. An import still runs, as before.
+        if (id == MossModes.FULL && HexAnima.chip(caps)) return null
+        // ⚠ Qwen Turbo on v73 is for a right fp16 unit (8 Gen 2, 7+ Gen 3), or for the 8s chips and the 7 Gen 4 with their own build
+        // ([qwenOnSChip]). A phone that only failed the self-test decodes it on the CPU, minutes a picture: not offered there.
         if (closedOnSChip(caps)) return null
         // ⭐ The GPU route ([DitGpu]): the GGUF Q4_0 build whatever the NPU's arch, the format the Adreno kernels run
         // (no FP8 there), and the one a v69 phone, which no DiT build here targets, can render at all.
@@ -867,18 +892,17 @@ data class ModelSpec(
         if (isDit && caps.qualcomm && BackendProcess.ditOnCpu(caps)) {
             builds.firstOrNull { it.minArch <= ModelCatalog.DIT_V69_MIN_ARCH && it.ramOk(caps) }?.let { return it }
         }
-        return builds.firstOrNull { it.runsOn(caps) }?.takeIf { !chipBlocked(caps) }
+        val mine = builds.filter { it.runsOn(caps) }
+        return (mine.firstOrNull { it.fp16WrongOnly } ?: mine.firstOrNull())?.takeIf { !chipBlocked(caps) }
     }
 
     /** ⚠ The smallest build whose DiT is a GGUF (`dit.gguf`): Q4_0 for Klein 4B and Z-Image. */
     private fun gpuBuild(): Build? =
         builds.filter { b -> b.files.any { it.name == "dit.gguf" } }.minByOrNull { it.bytes }
 
-    /** ⭐ Not even listed as "cannot run it": a [hexOnly] model on a phone without the route, unless some of it is on the phone. */
+    /** ⭐ Not even listed as "cannot run it": a [hexOnly] model on a phone without the route, a [fasterOf] file elsewhere than where it was measured, and a [retired] one, unless some of it is on the phone. */
     fun hiddenHere(caps: DeviceProbe.Caps, here: Boolean): Boolean = !here &&
-        (hexOnly && !HexAnima.wants(this, caps) || fasterOf != null && !ModelCatalog.offersFaster(this, caps) ||
-            // ⭐ …and the model a faster file replaces for a new download; an installed one keeps its card.
-            ModelCatalog.fasterFileOf(id)?.let { ModelCatalog.offersFaster(it, caps) } == true)
+        (hexOnly && !HexAnima.wants(this, caps) || fasterOf != null && !mergedFileOn(caps) || retired)
 
     /** ⭐ Where a [fasterOf] file was timed and its pictures compared: the 8 Elite's NPU (S25, 2026-12-25). ⚠ Another chip only once it was, too. */
     private fun mergedFileOn(caps: DeviceProbe.Caps): Boolean = caps.qualcomm && caps.arch == 79 && !caps.ditNoHmx
@@ -892,7 +916,7 @@ data class ModelSpec(
      * ([BackendProcess]) except under Diagnose. Lift it if an engine makes HMX right there (the HMX self-test).
      */
     fun chipBlocked(caps: DeviceProbe.Caps): Boolean =
-        (family == Family.IRIS && caps.ditNoHmx) || int8VideoBlocked(caps) || videoFp16Blocked(caps) || noEngineFor(caps)
+        (family == Family.IRIS && caps.ditNoHmx) || int8Blocked(caps) || videoFp16Blocked(caps) || noEngineFor(caps)
 
     /**
      * ⭐ [chipBlocked] because the model needs the 16-bit mode this phone gets wrong, and nobody has run it there: the sentence says that
@@ -980,11 +1004,14 @@ data class ModelSpec(
      * ⚠ Catalogue models only, in their sibling folders: an import or a Local Dream model lends nothing.
      */
     fun lentBy(modelDir: File, f: RemoteFile): File? {
-        if (isCustom || f.name !in readsFromParts) return null
+        // ⭐ The weights too between two modes of one model ([MossModes]): 6 to 8 steps finds them in the 4-step folder, and the launch
+        // goes there ([launchDir]). ⚠ Not on the 8 Gen 1's route, whose converter reads them in this model's own folder.
+        val weights = f.name == CustomModels.DIT_GGUF && MossModes.groupOf(id) != null && !HexAnima.wants(this)
+        if (isCustom || f.name !in readsFromParts && !weights) return null
         // ⚠ Through [ModelCatalog.listers]: a scan of every entry's [active] per missing file made the model list
         // miss its 10 s start budget (WorkflowRestoreTest, 2026-11-29).
         for (other in ModelCatalog.listers(f)) {
-            if (other.id == id || other.isCustom) continue
+            if (other.id == id || other.isCustom || weights && MossModes.groupOf(other.id) == null) continue
             if (other.active.none { it.name == f.name && it.url == f.url && it.bytes == f.bytes }) continue
             val copy = File(File(modelDir.parentFile, other.id), f.name)
             if (copy.length() == f.bytes) return copy
@@ -1132,7 +1159,8 @@ data class ModelSpec(
         val want = missingIn(d, active)
         if (want.isEmpty() || !isDit || builds.size < 2 || DitGpu.runs(this)) return want
         val caps = DeviceProbe.caps()
-        if (chipBlocked(caps)) return want
+        // ⚠ A build made for this chip has no stand-in: the other one lacks the small decoder, and only that is fetched (31 MB).
+        if (chipBlocked(caps) || buildFor(caps)?.fp16WrongOnly == true) return want
         val standIn = builds.firstOrNull { b ->
             b.files.isNotEmpty() && b.files != active && b.runsOn(caps) && missingIn(d, b.files).isEmpty()
         }
@@ -1141,6 +1169,16 @@ data class ModelSpec(
 
     /** ⭐ What the build this phone PREFERS lacks, with no stand-in: what [reclaimObsolete] waits for. */
     fun missingPreferred(context: Context): List<String> = missingIn(dir(context), active)
+
+    /**
+     * ⭐ What Update downloads: the files of the newer build ([offersUpdate]) where an older build of ours is installed and works.
+     * 0 = nothing to offer. ⚠ A person's own GGUF is no older build ([missingIn] takes it as it is), so it is never offered over.
+     */
+    fun updateBytes(context: Context): Long {
+        if (!offersUpdate || !installed(context) || fromLocalDream(context)) return 0L
+        val lacks = missingPreferred(context)
+        return active.filter { it.name in lacks }.sumOf { it.bytes }
+    }
 
     private fun missingIn(d: File, wanted: List<RemoteFile>): List<String> {
         // ⚠⚠ A plain-file package is downloaded IN PLACE, so an interrupted

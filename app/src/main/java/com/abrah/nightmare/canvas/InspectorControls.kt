@@ -119,6 +119,8 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.text.AnnotatedString
 import com.abrah.nightmare.ModelCatalog
 import com.abrah.nightmare.R
@@ -501,7 +503,7 @@ internal fun hiddenKnob(node: com.abrah.nightmare.Node, name: String): Boolean {
     // its IP-Adapter knobs in the IP-Adapter tile ([IpAdapterPanel]).
     if (name in setOf(
             com.abrah.nightmare.SdSampler.CONTROLNET, com.abrah.nightmare.SdSampler.CONTROL_STRENGTH,
-            com.abrah.nightmare.SdSampler.CONTROL_IMAGE, com.abrah.nightmare.SdSampler.POSE_DETECTOR,
+            com.abrah.nightmare.SdSampler.CONTROL_IMAGE, com.abrah.nightmare.SdSampler.POSE_DETECTOR, com.abrah.nightmare.OwnBody.PARAM,
             com.abrah.nightmare.SdSampler.IP_ADAPTER, com.abrah.nightmare.SdSampler.IP_SCALE,
             com.abrah.nightmare.SdSampler.IP_IMAGE,
             com.abrah.nightmare.SdSampler.CTL_X, com.abrah.nightmare.SdSampler.CTL_Y,
@@ -597,6 +599,8 @@ data class CheckpointChoice(
     val id: String,
     val label: String,
     val family: com.abrah.nightmare.Family,
+    /** ⭐ The other modes of this model that are here ([com.abrah.nightmare.MossModes]): a node on one of them shows this entry. */
+    val modes: Set<String> = emptySet(),
 )
 
 internal val FRAMES = com.abrah.nightmare.FRAMES_PICTURE_TYPES
@@ -915,7 +919,7 @@ internal fun CheckpointPicker(
     currentId: String,
     onPick: (String) -> Unit,
 ) {
-    val here = installed.firstOrNull { it.id == currentId }
+    val here = installed.firstOrNull { it.id == currentId || currentId in it.modes }
     // ⚠⚠ Families in the CATALOGUE's order, not in whatever order the installs
     // happened to land — SD 1.5 before SDXL, every time this sheet opens.
     val families = com.abrah.nightmare.Family.entries
@@ -961,7 +965,8 @@ internal fun CheckpointPicker(
                 for (m in models) {
                     DropdownMenuItem(
                         text = { Text(m.label) },
-                        onClick = { onPick(m.id); open = false },
+                        // ⚠ The model it is on already, in another mode: the run bar changes that.
+                        onClick = { if (currentId !in m.modes) onPick(m.id); open = false },
                     )
                 }
             }
@@ -1222,6 +1227,7 @@ internal fun SliderRow(
 internal const val THUMB_MAX_EDGE = 384
 
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun ChoiceRow(
     label: String,
@@ -1235,13 +1241,11 @@ internal fun ChoiceRow(
         // ⚠ The same label style as a slider's (`bodyMedium`), not the hint's:
         // a knob's name reads alike whichever control draws it (§7.4).
         Text(label, style = MaterialTheme.typography.bodyMedium)
-        Row(
-            Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        // ⭐ It wraps: scrolled sideways, the last choice was cut at 320 dp (Openpose), and nothing said there was more.
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (o in options) {
                 FilterChip(
+                    modifier = Modifier.align(Alignment.CenterVertically),
                     selected = o == current,
                     onClick = { onPick(o) },
                     // ⚠ A chip is pressed, so it is Capitalised (§7.1). The VALUE
@@ -1252,7 +1256,7 @@ internal fun ChoiceRow(
                 )
             }
             // ⭐ Right after the last choice ("As is" on Motion transfer).
-            onInfo?.let { ChoiceInfoButton(label, it) }
+            onInfo?.let { Box(Modifier.align(Alignment.CenterVertically)) { ChoiceInfoButton(label, it) } }
         }
         hint?.let {
             Text(it, style = NoteTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1591,18 +1595,14 @@ private fun displayNameOf(uri: String): String {
     } ?: runCatching { android.net.Uri.parse(uri).lastPathSegment }.getOrNull()?.takeIf { it.isNotBlank() } ?: uri
 }
 
-/**
- * ⚠ How tall the empty frame is — the slot the picture will occupy, so the two
- * states of this node are the same size. See [pictureCap].
- */
+/** ⭐ The Image node's picker: [PictureSources] while it is empty, the row of icons ([ImageActions]) once it holds a picture. */
 @Composable
 internal fun ImagePicker(
     current: String,
     onPicked: (String) -> Unit,
     onClear: () -> Unit,
-    emptyHeight: androidx.compose.ui.unit.Dp = 140.dp,
-    /** ⭐ "Blank page", the frame's right half; null draws the old single + frame. */
-    onBlank: (() -> Unit)? = null,
+    /** ⭐ "Blank page", the empty frame's last cell. */
+    onBlank: () -> Unit,
     /** ⭐ The Draw tile beside the picker's ([ImageActions] tiles); null draws none. */
     onDraw: (() -> Unit)? = null,
     /** ⭐ Several pictures picked at once (GitHub #107); null takes one. */
@@ -1617,86 +1617,16 @@ internal fun ImagePicker(
         // photo already explains itself, and a full-width "choose another" then
         // spends the sheet's widest row restating it. Asked for from the phone.
         if (current.isBlank()) {
-            // ⭐⭐⭐ **A framed + where the picture will go**, not a button
-            // saying so — the user's call, 2026-09-22: *"i dont want a Choose an
-            // image btn on it, center a big plus btn with a frame like a gallery
-            // picker"*.
-            //
-            // ⚠ It occupies the slot the picture will occupy, so the empty node
-            // reads as a place for one rather than as a node with a control on
-            // it. ⚠⚠ The dashes are drawn, not an image: a dashed border is a
-            // stroke with a `PathEffect`, and `Modifier.border` cannot dash.
-            val outline = MaterialTheme.colorScheme.outlineVariant
-            val choose = rememberIconHint(stringResource(R.string.inspector_cd_choose_image))
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(emptyHeight)
-                    .then(if (onBlank == null) Modifier.iconHint(choose) else Modifier)
-                    .clip(RoundedCornerShape(12.dp))
-                    .then(if (onBlank == null) Modifier.clickable(onClick = pick) else Modifier)
-                    .drawBehind {
-                        drawRoundRect(
-                            color = outline,
-                            style = androidx.compose.ui.graphics.drawscope.Stroke(
-                                width = 2.dp.toPx(),
-                                pathEffect = androidx.compose.ui.graphics.PathEffect
-                                    .dashPathEffect(floatArrayOf(12f, 10f)),
-                            ),
-                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(12.dp.toPx()),
-                        )
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                IconHintBubble(choose)
-                if (onBlank == null) Icon(
-                    Icons.Filled.Add,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(44.dp),
-                ) else Row(Modifier.fillMaxSize()) {
-                    // ⭐⭐ The user's mock (2026-10-23): the left half is the PHOTOS picker over the FILES picker, each
-                    // with its own Add, a dashed line between them; the right half a blank page. No Files button under
-                    // the frame any more. ⚠ Each part is its own target, the button and the area around it alike.
-                    val divider = MaterialTheme.colorScheme.outlineVariant
-                    Column(Modifier.weight(1f).fillMaxHeight()) {
-                        PickerHalf(
-                            painterResource(R.drawable.ic_gallery), R.string.pick_photos_title, R.string.pick_photos_sub,
-                            pick.photos, Modifier.weight(1f), add = true,
-                        )
-                        Box(
-                            Modifier.fillMaxWidth().height(2.dp).padding(horizontal = 2.dp).drawBehind {
-                                drawLine(
-                                    divider, androidx.compose.ui.geometry.Offset(0f, size.height / 2),
-                                    androidx.compose.ui.geometry.Offset(size.width, size.height / 2),
-                                    strokeWidth = 2.dp.toPx(),
-                                    pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(12f, 10f)),
-                                )
-                            },
-                        )
-                        PickerHalf(
-                            androidx.compose.ui.graphics.vector.rememberVectorPainter(com.abrah.nightmare.ui.FolderIcon),
-                            R.string.pick_files_title, R.string.pick_files_sub, pick.files, Modifier.weight(1f), add = true,
-                        )
-                    }
-                    Box(
-                        Modifier.fillMaxHeight().width(2.dp).padding(vertical = 2.dp).drawBehind {
-                            drawLine(
-                                divider, androidx.compose.ui.geometry.Offset(size.width / 2, 0f),
-                                androidx.compose.ui.geometry.Offset(size.width / 2, size.height),
-                                strokeWidth = 2.dp.toPx(),
-                                pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(12f, 10f)),
-                            )
-                        },
-                    )
-                    PickerHalf(
-                        androidx.compose.ui.graphics.vector.rememberVectorPainter(Icons.Filled.Edit),
-                        R.string.draw_blank, R.string.draw_blank_sub, onBlank, Modifier.weight(1f).fillMaxHeight(),
-                    )
-                }
-            }
-            // ⚠ The FILES picker is in the frame (above); a lone Add frame (no Blank page) still offers it under.
-            if (onBlank == null) FilesButton(pick.files)
+            // ⭐⭐⭐ **A framed place where the picture will go**, not a button saying so (the user, 2026-09-22), in cells: the
+            // photos, the files, a blank page. ⭐ One low row of them, each an icon and its two lines, the whole cell the
+            // target (the user, 2026-12-28: no Add buttons, and no more height than it needs).
+            PictureSources(
+                listOf(
+                    PictureSource(R.string.pick_photos_title, R.string.pick_photos_sub, pick.photos) { SourceIcon(painterResource(R.drawable.ic_gallery)) },
+                    PictureSource(R.string.pick_files_title, R.string.pick_files_sub, pick.files) { SourceIcon(rememberVectorPainter(com.abrah.nightmare.ui.FolderIcon)) },
+                    PictureSource(R.string.draw_blank, R.string.draw_blank_sub, onBlank) { SourceIcon(rememberVectorPainter(com.abrah.nightmare.ui.EaselIcon)) },
+                ),
+            )
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ImageActions(
@@ -1774,35 +1704,52 @@ internal fun SwapFlowDialog(
     )
 }
 
-/** ⭐ One part of the empty picture frame: an icon, a title, a line under it, and with [add] an Add button. */
+/** ⭐ One place a picture can come from: a cell of [PictureSources]. */
+internal class PictureSource(
+    @androidx.annotation.StringRes val title: Int,
+    @androidx.annotation.StringRes val sub: Int,
+    val onClick: () -> Unit,
+    val icon: @Composable () -> Unit,
+)
+
 @Composable
-private fun PickerHalf(
-    icon: androidx.compose.ui.graphics.painter.Painter,
-    @androidx.annotation.StringRes title: Int,
-    @androidx.annotation.StringRes sub: Int,
-    onClick: () -> Unit,
-    modifier: Modifier,
-    add: Boolean = false,
-) {
-    Column(
-        modifier.fillMaxWidth().clickable(onClick = onClick).padding(8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+internal fun SourceIcon(painter: androidx.compose.ui.graphics.painter.Painter) {
+    Icon(painter, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(28.dp))
+}
+
+/**
+ * ⭐⭐ Where a picture can come from, while there is none: the Image node's and the ControlNet tile's. One dashed frame, a cell a
+ * source, as tall as the longest text needs. ⚠ The dashes are drawn: `Modifier.border` cannot dash.
+ */
+@Composable
+internal fun PictureSources(sources: List<PictureSource>) {
+    val outline = MaterialTheme.colorScheme.outlineVariant
+    val dash = remember { androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(12f, 10f)) }
+    Row(
+        Modifier.fillMaxWidth().height(IntrinsicSize.Min).clip(RoundedCornerShape(12.dp)).drawBehind {
+            drawRoundRect(
+                color = outline, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx(), pathEffect = dash),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(12.dp.toPx()),
+            )
+        },
     ) {
-        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(36.dp))
-        Spacer(Modifier.height(6.dp))
-        Text(stringResource(title), style = MaterialTheme.typography.titleSmall, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-        Text(
-            stringResource(sub), style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-        )
-        if (add) {
-            Spacer(Modifier.height(8.dp))
-            StudioButton(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.pick_add))
+        sources.forEachIndexed { i, s ->
+            Column(
+                Modifier.weight(1f).fillMaxHeight()
+                    .drawBehind {
+                        if (i > 0) drawLine(outline, androidx.compose.ui.geometry.Offset.Zero, androidx.compose.ui.geometry.Offset(0f, size.height), 1.dp.toPx(), pathEffect = dash)
+                    }
+                    .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = s.onClick).padding(horizontal = 6.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                s.icon()
+                Spacer(Modifier.height(4.dp))
+                Text(stringResource(s.title), style = MaterialTheme.typography.titleSmall, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                Text(
+                    stringResource(s.sub), style = NoteTextStyle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
             }
         }
     }
@@ -1836,12 +1783,9 @@ internal fun ImageActions(
                 ActionTile(androidx.compose.ui.graphics.vector.rememberVectorPainter(com.abrah.nightmare.ui.FolderIcon), stringResource(R.string.pick_files), onClick = it.files)
             }
             onDraw?.let {
-                ActionTile(androidx.compose.ui.graphics.vector.rememberVectorPainter(Icons.Filled.Edit), stringResource(R.string.draw_on_picture), onClick = it)
+                ActionTile(androidx.compose.ui.graphics.vector.rememberVectorPainter(com.abrah.nightmare.ui.EaselIcon), stringResource(R.string.draw_on_picture), onClick = it)
             }
-            ActionTile(
-                androidx.compose.ui.graphics.vector.rememberVectorPainter(Icons.Filled.Delete), stringResource(R.string.inspector_cd_remove_picture),
-                danger = true, onClick = onClear,
-            )
+            RemovePictureTile(onClear)
         }
         return
     }
@@ -1874,6 +1818,13 @@ internal fun ImageActions(
         )
     }
 }
+
+/** ⭐ The red bin of [ImageActions]' row, alone where the picture cannot be another photo (Anima's pose). */
+@Composable
+internal fun RemovePictureTile(onClear: () -> Unit) = ActionTile(
+    androidx.compose.ui.graphics.vector.rememberVectorPainter(Icons.Filled.Delete), stringResource(R.string.inspector_cd_remove_picture),
+    danger = true, onClick = onClear,
+)
 
 /** ⭐ One square tile of [ImageActions]' row: 48dp, the control corner, outlined; [filled] violet, [danger] a red glyph. */
 @Composable

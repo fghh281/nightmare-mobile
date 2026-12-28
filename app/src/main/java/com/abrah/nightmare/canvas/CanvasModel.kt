@@ -710,7 +710,9 @@ fun layout(
         // ([controlHints]); the source was shown at first and is what the
         // user had to point out.
         // ⭐ Motion transfer too: its hint is the driving window ([DrivingLoops]), the user's call 2026-10-17.
-        val hinted = com.abrah.nightmare.SdSampler.isSwapType(n.type) || n.type == com.abrah.nightmare.npu.WanFunNode.name ||
+        val hinted = com.abrah.nightmare.SdSampler.isSwapType(n.type) ||
+            // ⭐ An Anima node shows its character, unless it is steered ([com.abrah.nightmare.AnimaControl]).
+            (com.abrah.nightmare.SdSampler.hasControlNet(n.type) && controlHints[n.id] != null) || n.type == com.abrah.nightmare.npu.WanFunNode.name ||
             n.type == com.abrah.nightmare.portrait.AnimatePortraitNode.name
         // ⭐ Two characters: both pictures in one band, each fitted in its half ([NodeBox.refSecond]).
         val pair = n.inputs["reference"]?.node?.let { a -> n.inputs[com.abrah.nightmare.SnapRef.SECOND]?.node?.let { b -> listOf(a, b) } }
@@ -1232,6 +1234,7 @@ internal val KNOB_RESOURCES = mapOf(
     "feather" to com.abrah.nightmare.R.string.knob_feather,
     "controlnet" to com.abrah.nightmare.R.string.knob_controlnet,
     "pose_detector" to com.abrah.nightmare.R.string.cn_pose_from_photo,
+    com.abrah.nightmare.OwnBody.PARAM to com.abrah.nightmare.R.string.cn_keep_body,
     "upscaler" to com.abrah.nightmare.R.string.knob_upscaler,
     "scale" to com.abrah.nightmare.R.string.knob_scale,
     "name" to com.abrah.nightmare.R.string.knob_name,

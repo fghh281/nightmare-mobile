@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -30,10 +31,10 @@ import com.abrah.nightmare.ui.Radius
 import com.abrah.nightmare.ui.studio
 
 /**
- * ⭐⭐ The two small cards right of the seed (the user, 2026-12-19): this phone's NPU, and where the flow's model runs.
+ * ⭐⭐ Right of the seed (the user, 2026-12-19): this phone's NPU, and where the flow's model runs.
  *
- * ⚠ The rule, one for every model type: **a card on the run bar opens something**. The NPU is the phone's, so its card is
- * on every flow. The mode card is there only where Run on exists ([com.abrah.nightmare.DitRoute.offered], the DiT picture
+ * ⚠ The rule, one for every model type: **a card on the run bar opens something**. The NPU is no card since 2026-12-27 (the user: "much
+ * more subtle", needed only in debugging screenshots): dim text on every flow, whose tap still opens the Device page. The mode card is there only where Run on exists ([com.abrah.nightmare.DitRoute.offered], the DiT picture
  * models, and Wan on an 8 Elite): SD 1.5, SDXL, other video and music have one route and nothing to choose, so they show none.
  */
 data class RunCards(
@@ -47,6 +48,16 @@ data class RunCards(
     val onRunOn: (ModelSpec, RunOn) -> Unit = { _, _ -> },
     /** ⚠ False while the app works, as the Models page's Run on is: the mode card dims and cannot be tapped. */
     val canChoose: Boolean = true,
+    /** ⭐ The ways [spec] can run ([com.abrah.nightmare.ui.StepMode]); empty for a model with one way, whose card and window stay as they were. */
+    val modes: List<com.abrah.nightmare.ui.StepMode> = emptyList(),
+    /** ⭐ The window's title: the model, whichever mode it is in. */
+    val modesOf: String = "",
+    /** ⭐ The steps the node is set to, on the card. */
+    val steps: Int = 0,
+    /** ⭐ What the last change of mode did to the node, until the next Run. */
+    val changed: com.abrah.nightmare.ui.ModeChange? = null,
+    val onMode: (com.abrah.nightmare.ui.StepMode) -> Unit = {},
+    val onDownloadMode: (com.abrah.nightmare.ui.StepMode) -> Unit = {},
 )
 
 /** ⭐ "v79", or null where no Snapdragon NPU was detected: not a Snapdragon, or a chip nothing is known of. */
@@ -57,22 +68,34 @@ internal fun htpOf(caps: DeviceProbe.Caps): String? = if (caps.qualcomm && caps.
 internal fun RunBarCards(cards: RunCards) {
     var choosing by remember(cards.spec?.id) { mutableStateOf(false) }
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        BarCard(
-            stringResource(R.string.bar_htp, htpOf(cards.caps) ?: stringResource(R.string.bar_htp_none)),
-            onClickLabel = stringResource(R.string.device_title),
-            onClick = cards.onDevice,
+        Text(
+            htpOf(cards.caps) ?: stringResource(R.string.bar_htp, stringResource(R.string.bar_htp_none)),
+            Modifier.clickable(role = Role.Button, onClickLabel = stringResource(R.string.device_title), onClick = cards.onDevice)
+                .heightIn(min = 28.dp).wrapContentHeight().padding(horizontal = 4.dp),
+            style = MeasureTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f), maxLines = 1, softWrap = false,
         )
         if (cards.spec != null) BarCard(
-            cards.route,
-            onClickLabel = stringResource(R.string.run_on_title, cards.spec.label),
+            if (cards.modes.isEmpty()) cards.route else stepsLabel(cards.steps, cards.route),
+            onClickLabel = if (cards.modes.isEmpty()) stringResource(R.string.run_on_title, cards.spec.label) else cards.modesOf,
             onClick = { choosing = true },
             enabled = cards.canChoose,
         )
     }
     // ⭐ The SAME popup as the model's ⋮ on the Models page.
-    if (choosing && cards.spec != null) com.abrah.nightmare.ui.RunOnDialog(
+    if (choosing && cards.spec != null && cards.modes.isNotEmpty()) com.abrah.nightmare.ui.ModeDialog(
+        cards.spec, cards.modesOf, cards.modes, cards.spec.id, onMode = cards.onMode, onDownload = cards.onDownloadMode,
+        onRunOn = { cards.onRunOn(cards.spec, it) }, onDismiss = { choosing = false },
+    ) else if (choosing && cards.spec != null) com.abrah.nightmare.ui.RunOnDialog(
         cards.spec, onPick = { cards.onRunOn(cards.spec, it) }, onDismiss = { choosing = false },
     )
+}
+
+/** ⭐ "4 steps · NPU INT8", shorter where it would not stand beside a locked seed (measured in `StepModesScreenshotTest`). */
+@Composable
+private fun stepsLabel(steps: Int, route: String): String {
+    val width = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    return if (width < 364) stringResource(R.string.bar_steps, steps)
+    else stringResource(R.string.bar_steps_route, steps, if (width < 392) route.removePrefix("NPU ") else route)
 }
 
 /**

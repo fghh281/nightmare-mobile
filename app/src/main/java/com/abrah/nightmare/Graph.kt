@@ -273,11 +273,11 @@ data class ContextKey(
      */
     val plainStart: Boolean = false,
     /**
-     * ⭐ How many characters an Anima render reads, a picture each ([SnapRef.characters]): the engine takes the adapter and its
-     * mode at launch, so only a render with a reference has them, and every other Anima launch is exactly what it was.
+     * ⭐ How many characters an Anima or MOSS render reads, a picture each ([SnapRef.characters]): the engine takes the adapter and its
+     * mode at launch, so only a render with a reference has them, and every other launch is exactly what it was.
      */
     val snapRef: Int = 0,
-    /** ⭐ …how much they count ([SnapRef.strengthOf]), null as trained, and whether one is read for its art style alone: both the engine's at launch. */
+    /** ⭐ …how much they count ([SnapRef.strengthOf]), null as trained (never on MOSS), and whether one is read for its art style alone: both the engine's at launch. */
     val snapRefStrength: String? = null,
     val snapRefStyle: Boolean = false,
     /**
@@ -285,12 +285,14 @@ data class ContextKey(
      * and Fix faces ended in its refusal. Launch-bound like [npu]: such a node gets our own engine, the next plain one the route.
      */
     val ownEngine: Boolean = false,
+    /** ⭐ This render is steered by a depth picture ([AnimaControl]): the engine takes the weights for it at launch. */
+    val control: Boolean = false,
 ) {
     override fun toString() = "$type/$model/${width}x$height" + (memoryBudget?.let { " (budget $it GiB)" } ?: "") +
         (if (npu) " (NPU)" else "") + (flowShift?.let { " (shift $it)" } ?: "") + (if (plainStart) " (image to image)" else "") +
         (when (snapRef) { 0 -> ""; 1 -> if (snapRefStyle) " (SnapRef, style)" else " (SnapRef)"; else -> " (SnapRef, $snapRef characters)" }) +
         (snapRefStrength?.let { " (reference strength $it)" } ?: "") +
-        (if (ownEngine) " (own engine)" else "")
+        (if (ownEngine) " (own engine)" else "") + (if (control) " (ControlNet)" else "")
 }
 
 /**
@@ -793,6 +795,25 @@ fun seedRoll(type: String, written: String?, default: String?, pinned: String?, 
     if (text.toBigIntegerOrNull()?.signum() != 0) return null
     return pinned?.toIntOrNull()?.takeIf { it > 0 } ?: (rng.nextInt(Int.MAX_VALUE - 1) + 1)
 }
+
+/** ⭐ A Run gives [n], a node of [type], a new variation seed: it takes one, its strength is above 0 and the seed is 0 (or no number). */
+fun rollsVariationSeed(type: NodeType?, n: Node): Boolean =
+    type?.widgets?.any { it.name == SdSampler.SUBSEED } == true &&
+        (n.params[SdSampler.SUBSEED_STRENGTH]?.toDoubleOrNull() ?: 0.0) > 0.0 && seedOf(n.params[SdSampler.SUBSEED]) == 0
+
+/** ⭐ The mark a run leaves beside where sampler [id] ran ([com.abrah.nightmare.canvas.Result.ranOn]): the variation seed it rolled. */
+fun variationMark(id: String): String = "$id#subseed"
+
+/** ⚠ Pure: sampler [id]'s [params] as its records name them: a random variation seed is the one that was used ([variationMark]). */
+fun withRolledVariation(params: Map<String, String>, ranOn: Map<String, String>, id: String): Map<String, String> {
+    val used = ranOn[variationMark(id)] ?: return params
+    return if (seedOf(params[SdSampler.SUBSEED]) == 0) params + (SdSampler.SUBSEED to used) else params
+}
+
+/** ⭐ The variation seed a run rolled, in its node's line (`HarnessOps.runRolled`): `"seed 1  variation seed 2  …"`. */
+fun rolledVariationIn(detail: String): String? = ROLLED_VARIATION.find(detail)?.groupValues?.get(1)
+
+private val ROLLED_VARIATION = Regex("""(?:^|\s)variation seed (\d+)""")
 
 /**
  * Builds a [Node.inputs] map from the compact wire spelling.

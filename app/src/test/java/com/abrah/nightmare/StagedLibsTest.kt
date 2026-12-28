@@ -75,6 +75,11 @@ class StagedLibsTest {
         val music = com.abrah.nightmare.music.MusicEngine
         val want = music.FILES.associate { music.jniName(it.first) to it.third } + music.FLASH_FILES.associate { music.flashJniName(it.first) to it.third }
         assertEquals(want, StagedLibs.musicPins(source("music/MusicEngine.kt")))
+        // They are a download: a build without one of them is right, one with the unstripped files of before is not.
+        val dir = tmp.newFolder("jni")
+        assertEquals(emptyList<String>(), StagedLibs.musicProblems(source("music/MusicEngine.kt"), dir))
+        File(dir, "libace_synth.so").writeText("28 MB")
+        assertEquals(want.size, StagedLibs.musicProblems(source("music/MusicEngine.kt"), dir).size)
     }
 
     /** ⭐ Qwen Image 2.1's fused blocks are on in the engine and were checked in INT8 only: 16-bit must turn them off. */
@@ -98,6 +103,8 @@ class StagedLibsTest {
             val patches = StagedLibs.listedPatches(root, File(root, "backend-patches/dit/$list"))
             assertEquals(list, emptyList<String>(), StagedLibs.fusedProblems(patches, source("BackendProcess.kt")))
             assertEquals(list, emptyList<String>(), StagedLibs.snapRefProblems(patches, app))
+            // ⭐ Qwen's small decoder ([DitGpu.TAEQI21]): an engine without dit/290 cannot read its file, and the 8s chips have no other quick way.
+            assertTrue("$list has dit/290", "f16 = version == VERSION_QWEN_IMAGE_2_1" in patches)
         }
     }
 

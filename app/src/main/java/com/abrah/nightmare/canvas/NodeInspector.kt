@@ -372,7 +372,7 @@ fun NodeInspector(
     /** ⭐⭐ The prompt enhancer (`docs/FLORENCE.md` §7): Qwen3-VL rewrites the prompt; done(null) when it could not. */
     onEnhance: ((node: String, param: String, seed: Int, done: (String?) -> Unit) -> Unit)? = null,
     /** ⭐ TG-009: the shipped prompt model's download popup, from the Enhance and Describe dialogs' link. */
-    onGetPromptModel: (() -> Unit)? = null,
+    onGetPromptModel: ((forEnhance: Boolean) -> Unit)? = null,
     /**
      * ⭐⭐ Describe a picture into words for the prompt (`docs/FLORENCE.md`) —
      * `HarnessViewModel.describePicture`: a canvas image id or a photo URI and a
@@ -490,6 +490,11 @@ fun NodeInspector(
         val clipNoUpscale = if (node.type == com.abrah.nightmare.MediaOutputNode.name &&
             com.abrah.nightmare.MediaOutputNode.takesVideo(state.workflow.graph, node, types)
         ) stringResource(R.string.output_clip_no_upscale) else null
+        val controlUri = node.inputs[com.abrah.nightmare.SdSampler.CONTROL]?.node?.let { state.workflow.graph.byId[it] }?.params?.get("uri").orEmpty()
+        androidx.compose.runtime.CompositionLocalProvider(
+            LocalControlUri provides controlUri,
+            LocalPerson provides com.abrah.nightmare.OwnBody.shown(androidx.compose.ui.platform.LocalContext.current, state.workflow.graph, node),
+        ) {
         NodeInspectorBody(
             nodeId, node, type, onSetParam, onSetParams, onEditMask, onDelete,
             runFrame = runFrame,
@@ -560,6 +565,7 @@ fun NodeInspector(
                 describePictures(state, types, imageFor)
             } else emptyList(),
             describeDefault = com.abrah.nightmare.DescribeMode.defaultFor(state.workflow.graph, nodeId),
+            enhanceFamily = com.abrah.nightmare.vlm.PromptEnhance.targetFor(state.workflow.graph, nodeId).instructions,
             describeVision = com.abrah.nightmare.DescribeMode.visionFor(state.workflow.graph, nodeId)
                 .takeIf { com.abrah.nightmare.vlm.VisionDescriber in com.abrah.nightmare.DescribeMode.models },
             installedModels = installedModels,
@@ -818,6 +824,7 @@ fun NodeInspector(
                 } else null,
             onInfo = detailsOf?.takeIf { previewId != null }?.let { d -> { d(nodeId) } },
         )
+        }
         if (showingBeforeInfo && detailsOf != null) {
             com.abrah.nightmare.ui.ResultInfoDialog(detailsOf(nodeId)) {
                 showingBeforeInfo = false
@@ -1071,6 +1078,8 @@ internal fun NodeInspectorBody(
      * model is not offered, and no chip is drawn.
      */
     describeVision: com.abrah.nightmare.DescribeMode? = null,
+    /** ⭐ Whose instructions a hold on the sparkle opens ([EnhanceToggle]). */
+    enhanceFamily: com.abrah.nightmare.vlm.PromptEnhance.Instructions = com.abrah.nightmare.vlm.PromptEnhance.Instructions.PROSE,
     /** ⚠ Whether a mode's model is on the phone — the tests answer for it. */
     describeReady: (com.abrah.nightmare.DescribeMode) -> Boolean = { it.ready() },
     installedModels: List<CheckpointChoice> = emptyList(),
@@ -1245,7 +1254,7 @@ internal fun NodeInspectorBody(
     /** ⭐⭐ The prompt enhancer (`docs/FLORENCE.md` §7): Qwen3-VL rewrites the prompt; done(null) when it could not. */
     onEnhance: ((node: String, param: String, seed: Int, done: (String?) -> Unit) -> Unit)? = null,
     /** ⭐ TG-009: the shipped prompt model's download popup, from the Enhance and Describe dialogs' link. */
-    onGetPromptModel: (() -> Unit)? = null,
+    onGetPromptModel: ((forEnhance: Boolean) -> Unit)? = null,
     /**
      * ⭐⭐ Describe a picture into words for the prompt (`docs/FLORENCE.md`) —
      * `HarnessViewModel.describePicture`: a canvas image id or a photo URI and a
@@ -1433,7 +1442,7 @@ internal fun NodeInspectorBody(
                 installed = if ((type as? com.abrah.nightmare.SdSampler)?.inpaint == true) {
                     // ⚠ …and never a background remover (RMBG 3.0 is Fibo's family since `fibo2.inpaint`, GitHub #179).
                     installedModels.filter { com.abrah.nightmare.SdSampler.canInpaint(it.family) &&
-                        com.abrah.nightmare.ModelCatalog.byId(it.id)?.matte != true }
+                        com.abrah.nightmare.ModelCatalog.byId(it.id)?.let { m -> !m.matte && !m.textOnlyOn(com.abrah.nightmare.DeviceProbe.caps()) } != false }
                     // ⚠ A Fill model only where there is a mask ([com.abrah.nightmare.ModelSpec.fill], GitHub #183).
                 } else installedModels.filter { com.abrah.nightmare.ModelCatalog.byId(it.id)?.fill != true },
                 currentId = node.params["model"].orEmpty(),
@@ -1520,7 +1529,7 @@ internal fun NodeInspectorBody(
             )
         }
         if (node.type == com.abrah.nightmare.music.MusicNode.name &&
-            com.abrah.nightmare.music.MusicNode.isYue(node.params[com.abrah.nightmare.music.MusicNode.MODEL])
+            com.abrah.nightmare.music.MusicNode.showsCover(node.params, com.abrah.nightmare.DeviceProbe.caps())
         ) songRow()
 
         val canSweepHere = canSweep
@@ -2092,18 +2101,20 @@ internal fun NodeInspectorBody(
         // from the phone 2026-09-30.
         val swapFamily = (type as? com.abrah.nightmare.SdSampler)?.family
         // ⭐ ControlNet and IP-Adapter on both Swap families (SDXL: backends 023, 024).
-        val swap = swapFamily == com.abrah.nightmare.Family.SD15_SWAP || swapFamily == com.abrah.nightmare.Family.SDXL_SWAP
-        val ipSwap = swap
+        val ipSwap = swapFamily == com.abrah.nightmare.Family.SD15_SWAP || swapFamily == com.abrah.nightmare.Family.SDXL_SWAP
+        // ⭐ …and the ControlNet tile on Anima ([com.abrah.nightmare.AnimaControl]), the same panel.
+        val swap = com.abrah.nightmare.SdSampler.hasControlNet(node.type)
         val controlHint = if (swap) {
             rememberControlHint(
                 node, type, controlSource, cropSource,
                 poseRow?.installed == true, depthRow?.installed == true,
                 wholeBody?.row?.installed == true,
+                LocalPerson.current,
             )
         } else null
         // ⭐ "Empty" = switched off or no picture to read: a + rather than grey.
-        val cnOff = node.params[com.abrah.nightmare.SdSampler.CONTROLNET].orEmpty()
-            .ifBlank { com.abrah.nightmare.SwapInputs.NONE } == com.abrah.nightmare.SwapInputs.NONE
+        // ⚠ A type this family does not read is off too: the run ignores it ([com.abrah.nightmare.AnimaControl.kind]).
+        val cnOff = node.params[com.abrah.nightmare.SdSampler.CONTROLNET].orEmpty() !in com.abrah.nightmare.SwapInputs.kindsFor(swapFamily)
         val controlEmpty = cnOff || (controlSource == null && cropSource == null &&
             node.params[com.abrah.nightmare.SdSampler.CONTROL_IMAGE].isNullOrBlank())
         // ⭐⭐ What this conversion kept ([com.abrah.nightmare.ModelFeatures]): a dropped
@@ -2115,6 +2126,7 @@ internal fun NodeInspectorBody(
         val controlTile = if (!swap) null else EditorTile(
             androidx.compose.ui.res.stringResource(com.abrah.nightmare.R.string.cn_label), controlHint?.bitmap,
             empty = controlEmpty,
+            waits = controlHint?.missing != null,
             unavailable = cnMissing,
         ) {
             ControlNetPanel(
@@ -2141,7 +2153,6 @@ internal fun NodeInspectorBody(
                 node, type, refSource, ipSquare,
                 busy = busy, rows = cnRows,
                 onInstall = onInstallControlNet, onCancel = onCancelParser, onDelete = onDeleteControlNet,
-                photo = cropSource,
                 onSetParams = { onSetParams(nodeId, it) },
             ) { k, v -> onSetParam(nodeId, k, v) }
         }
@@ -2369,7 +2380,6 @@ internal fun NodeInspectorBody(
                 current = node.params["uri"].orEmpty(),
                 onPicked = { uri -> onSetParam(nodeId, "uri", uri) },
                 onClear = onClearImage,
-                emptyHeight = pictureCap(),
                 onBlank = { afterBlank = true; onBlankPicture() },
                 onDraw = { drawRequest++ },
                 onPickedMany = onPickPictures,
@@ -3194,6 +3204,7 @@ internal fun NodeInspectorBody(
                 if (name == "prompt" && onEnhance != null && current.isNotBlank()) {
                     EnhanceToggle(
                         prompt = current,
+                        family = enhanceFamily,
                         onEnhance = { seed, done -> onEnhance(nodeId, name, seed, done) },
                         onGetPromptModel = onGetPromptModel,
                         onWrite = { text ->

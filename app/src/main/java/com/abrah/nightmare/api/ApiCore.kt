@@ -2,6 +2,7 @@ package com.abrah.nightmare.api
 
 import android.content.Context
 import android.util.Base64
+import com.abrah.nightmare.ControlNetCatalog
 import com.abrah.nightmare.DeviceProbe
 import com.abrah.nightmare.DitEngine
 import com.abrah.nightmare.Graph
@@ -294,7 +295,13 @@ class ApiCore(internal val ctx: Context, val ops: HarnessOps, private val holder
             if (spec == null || !spec.installed(ctx)) return "node \"${n.id}\" needs model \"$id\", which is not installed"
             if (spec.isDit && !DitEngine.isInstalled(ctx)) return "${spec.label} needs the DiT engine. Download it in the app first"
             if (com.abrah.nightmare.SnapRef.wired(t.family, t.inpaint, n) && !com.abrah.nightmare.SnapRef.isInstalledFor(ctx, t.family, t.inpaint, n)) {
-                return "node \"${n.id}\" reads a picture with ${com.abrah.nightmare.SnapRef.LABEL}, which is not installed. Run the flow once in the app to download it, or unwire its reference"
+                return "node \"${n.id}\" reads a picture with ${com.abrah.nightmare.SnapRef.label(t.family)}, which is not installed. Run the flow once in the app to download it, or unwire its reference"
+            }
+            if (com.abrah.nightmare.AnimaControl.asks(t.family, n, DeviceProbe.caps(), ControlNetCatalog.isInstalled(ctx, com.abrah.nightmare.AnimaControl.ID))) {
+                return "node \"${n.id}\" is steered by Anima's ControlNet, which is not installed. Run the flow once in the app to download it, or set its controlnet to none"
+            }
+            if (com.abrah.nightmare.OwnBody.asks(t.family, t.inpaint, graph, n) && com.abrah.nightmare.OwnBody.missing(ctx) != null) {
+                return "node \"${n.id}\" has ${com.abrah.nightmare.OwnBody.PARAM} on, which measures the person with DWPose, the Auto Segmenter and Segment Anything 2.1, and not all of them are installed. Download them in the app (Models, Tools) or turn it off"
             }
         }
         // ⭐ Wan names no `model` param: its node is its model, as in `modelsPresentOrAsk`.

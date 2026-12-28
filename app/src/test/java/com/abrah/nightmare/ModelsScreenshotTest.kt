@@ -123,6 +123,28 @@ open class ModelsScreenshotTest {
         )
     }
 
+    /** ⭐ The quick background remover's card. */
+    @Test
+    fun cutoutCard() = shoot("models-cutout") {
+        ModelsScreen(
+            rows = emptyList(), busy = false, error = null,
+            onInstall = {}, onCancel = {}, onDelete = {}, onSelect = {},
+            cutout = com.abrah.nightmare.ui.ToolRow(com.abrah.nightmare.segment.Cutout.LABEL, com.abrah.nightmare.segment.Cutout.BYTES, installed = false),
+            initialKind = com.abrah.nightmare.ui.ModelKind.TOOLS,
+        )
+    }
+
+    /** ⭐ …and MOSS-Image's: what it is once converted, beside the download's size. */
+    @Test
+    fun mossSnapRefCard() = shoot("models-snapref-moss") {
+        ModelsScreen(
+            rows = emptyList(), busy = false, error = null,
+            onInstall = {}, onCancel = {}, onDelete = {}, onSelect = {},
+            mossSnapRef = com.abrah.nightmare.ui.ToolRow(MossSnapRef.LABEL, MossSnapRef.BYTES, installed = false),
+            initialKind = com.abrah.nightmare.ui.ModelKind.TOOLS,
+        )
+    }
+
     /** ⭐ A search is one list, best match first: the music cards named ACE, each its own hit, no SDXL model. */
     @Test
     fun aSearchIsOneList() {
@@ -346,6 +368,22 @@ open class ModelsScreenshotTest {
                     fetchBytes = spec.best!!.bytes, onDisk = if (spec == ModelCatalog.WAN22) spec.best!!.bytes else 0L,
                 )
             },
+        )
+    }
+
+    /** ⭐ MiniMax H3 with its older file ([ModelSpec.updateBytes]): works, and offers the newer one. */
+    @Test
+    fun videoModelWithAnUpdate() = shoot("models-video-update") {
+        val h3 = ModelCatalog.MINIMAX_H3
+        ModelsScreen(
+            rows = emptyList(), busy = false, error = null,
+            onInstall = {}, onCancel = {}, onDelete = {}, onSelect = {},
+            wans = listOf(
+                com.abrah.nightmare.ui.ModelRow(
+                    spec = h3, build = h3.best, installed = true, selected = false,
+                    onDisk = h3.builds[1].bytes, updateBytes = ModelCatalog.H3_TURBO_DIT_BYTES,
+                ),
+            ),
         )
     }
 

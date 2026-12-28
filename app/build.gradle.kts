@@ -57,10 +57,12 @@ android {
         // a minor bump per push, which is what the rule exists to stop. The
         // minor moves only when a release is called a release. âš  versionCode
         // stays a plain incrementing integer; Android requires that.
-        versionCode = 807
-        versionName = "1.6.487"
+        versionCode = 809
+        versionName = "1.6.489"
         // ⭐ Which build the logs name ([com.abrah.nightmare.ErrorReport.storeName]). ⚠ The other build flavour sets its own over this one.
         buildConfigField("boolean", "PLAY", "false")
+        // ⭐ Downloads hold Android's own transfer job on Android 14 and newer ([com.abrah.nightmare.DownloadJob]). false: the service everywhere, as before 1.6.489.
+        buildConfigField("boolean", "TRANSFER_JOB", "true")
         ndk { abiFilters += "arm64-v8a" }
 
         // The plugin runtime and the NPU runner, both built from source.
@@ -195,13 +197,9 @@ android {
             // packaging is right before the binary arrives.
             useLegacyPackaging = true
             keepDebugSymbols += "**/libstable_diffusion_core.so"
-            // ⭐ The music engine's Hexagon skels ship byte for byte (MusicEngine checks their exact sizes; a host strip
-            // must never touch a DSP ELF). Its executables (libace_synth, libace_lm, libyue_synth) are stripped like any
-            // lib: 28 MB to ~2.5 MB each, the same programs.
-            keepDebugSymbols += "**/libace_ggml-htp-*.so"
-            // ⭐ ACE-Music V1 Flash's skels and the NDK's libomp.so it loads (MusicEngine.FLASH_FILES): byte for byte too.
-            keepDebugSymbols += "**/libflash_ggml-htp-*.so"
-            keepDebugSymbols += "**/libflash_omp.so"
+            // ⭐ The music engines are a download (MusicEngine.MUSIC, FLASH_PACK). A build that carries them has them stripped already
+            // (tools/pack_music_engine.py --stage), and MusicEngine checks their exact sizes.
+            keepDebugSymbols += listOf("**/libace_*.so", "**/libyue_*.so", "**/libflash_*.so")
         }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -275,7 +273,7 @@ val checkStagedLibs = tasks.register("checkStagedLibs") {
         val core = if (!ours || localBackend) emptyList()
             else nightmare.StagedLibs.coreProblems(corePin.readText(), tree, File(jni, "libstable_diffusion_core.so"))
         val dit = nightmare.StagedLibs.ditProblems(File(kt, "DitEngine.kt").readText(), ditlibs, ours)
-        val music = nightmare.StagedLibs.musicProblems(File(kt, "music/MusicEngine.kt").readText(), jni, ours)
+        val music = nightmare.StagedLibs.musicProblems(File(kt, "music/MusicEngine.kt").readText(), jni)
         val fused = listOf("series", "series-gpu").flatMap {
             val patches = nightmare.StagedLibs.listedPatches(root, File(root, "backend-patches/dit/$it"))
             nightmare.StagedLibs.fusedProblems(patches, File(kt, "BackendProcess.kt").readText()) +
@@ -287,7 +285,7 @@ val checkStagedLibs = tasks.register("checkStagedLibs") {
                 .append("Fix: pwsh tools/stage_backend.ps1 (it copies them from LocalDream/dit-engine-<pin>/assets/ditlibs), or bash tools/fetch_prebuilt_assets.sh\n")
                 .append("A NEW engine pin? Update DitEngine.SKELS in the same commit, and upload the six files beside the engine, under the name in DitEngine.SKELS_ZIP.\n")
             if (music.isNotEmpty()) append("\n$jni does not match MusicEngine.FILES / FLASH_FILES:\n  ${music.joinToString("\n  ")}\n")
-                .append("Fix: python tools/stage_music_engine.py. A new music engine? Update FILES / FLASH_FILES in the same commit.\n")
+                .append("Fix: delete these files (libace_*, libyue_*, libflash_*): the app downloads its music engines. A build that is to carry them: python tools/pack_music_engine.py --stage $jni\n")
             if (core.isNotEmpty()) append("\nThe C++ backend is not the pinned one:\n  ${core.joinToString("\n  ")}\n")
                 .append("Fix: pwsh tools/stage_backend.ps1 -FromCI (it stages the CI build of this backend/ and writes app/backend-core.txt; commit that file).\n")
                 .append("Testing a backend built here? Add -PlocalBackend.\n")
@@ -333,7 +331,9 @@ tasks.withType<Test>().configureEach {
     // ⭐ 2026-12-17, one A/B each on a 55-class run: C1 only (no C2 compile threads, the JVMs live ~60 s and spend it
     // loading classes) 118 s to 102 s; no bytecode verification (a Robolectric sandbox defines thousands of classes
     // through its own loader, and each is verified) 102 s to 93 s.
-    jvmArgs("-XX:TieredStopAtLevel=1", "-Xverify:none")
+    // ⚠ C1 only also cuts the JVM's code cache from 240 to 48 MB, and a JVM's 30 classes outgrew it on 2026-12-27: "Out of space in
+    // CodeCache for method handle intrinsic" ended Gradle's test loop, and the suite stood still without a word. Reserved, not used.
+    jvmArgs("-XX:TieredStopAtLevel=1", "-XX:ReservedCodeCacheSize=192m", "-Xverify:none")
     if (project.hasProperty("testOrder")) testLogging { events("started") }
     // ⭐ What the tests open by path instead of from the class path. Undeclared, a change to only these (a re-recorded
     // golden, a string, an engine patch) left the task "unchanged": Gradle restored the old verdict from its build cache.

@@ -130,6 +130,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             loadedKey = { BackendProcess.launchedKey },
             // ⭐ A failed switch says the launch's own refusal, as a failed pre-run launch does.
             switchRefusal = { BackendProcess.lastRefusal },
+            stopEngine = { stopBackend() },
             // ⭐ The NSFW output filter: a no-op while it is off ([ContentFilter.screen]).
             screen = { v -> ContentFilter.screen(ctx, images, v) },
         )
@@ -360,6 +361,11 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             "models_place" -> modelsPlaceProbe(arg)
             "dit_edit" -> ditEdit(arg)
             "dit_bench" -> ditBench(arg)
+            // ⭐ TG-078: the next pictures end after this step, as the Finish now button does it; 0 = off.
+            "finish_at" -> {
+                FinishNow.harnessAt = arg?.trim()?.toIntOrNull() ?: 0
+                say("finish_at ${FinishNow.harnessAt}")
+            }
             "ckpt_get" -> checkpointGet(arg)
             // ⭐ TG-046: the picture forming on or off ([Prefs.ditLivePreview], the Settings switch), for a timed A/B.
             "live_preview" -> {
@@ -373,6 +379,10 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             "interp_install" -> interpInstall()
             "wholebody_install" -> wholeBodyInstall()
             "snapref_install" -> snapRefInstall()
+            "snapref_moss_install" -> mossSnapRefInstall()
+            // ⭐ Remove background's BiRefNet, headless and timed: `cutout <file>[,<file>...]` writes `files/cutout/<name>_cut.png` and `_matte.png`.
+            "cutout_install" -> cutoutInstall()
+            "cutout" -> cutoutProbe(arg)
             "detailer_install" -> detailerInstall()
             // ⭐ The content filter, headless (`docs/ALPHA.md` §3): `filter on|off`, `filter_install`, and
             // `filter_score <file>[,<file>...]` (scores and ms per picture, the cost ALPHA asks to measure).
@@ -415,10 +425,24 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             // ⭐ The prompt enhancer, headless and timed (docs/FLORENCE.md §7): `--es arg "h3_text|a cat says hello"`;
             // the idea may be a file path (`@/data/local/tmp/idea.txt`) for text the shell would mangle.
             "enhance" -> enhanceProbe(arg)
+            // ⭐ The instructions the window of the sparkle keeps, headless: `moss|<text>` or `moss|@<file>`; nothing after the | = built-in.
+            "enhance_rules" -> {
+                val pe = com.abrah.nightmare.vlm.PromptEnhance
+                val family = com.abrah.nightmare.vlm.PromptEnhance.Instructions.entries.firstOrNull { it.name.equals(arg.orEmpty().substringBefore('|').trim(), ignoreCase = true) }
+                var text = arg.orEmpty().substringAfter('|', "").trim()
+                if (text.startsWith("@")) text = runCatching { java.io.File(text.drop(1)).readText() }.getOrDefault("")
+                if (family == null) say("enhance_rules: moss, h3, tags or prose, then |", bad = true)
+                else {
+                    com.abrah.nightmare.vlm.EnhanceSettings.setOwn(ctx, family, text.ifEmpty { pe.builtIn(family) })
+                    say("enhance_rules ${family.name.lowercase()}: ${if (text.isEmpty()) "built-in" else "${text.length} characters of one's own"}")
+                }
+            }
             // ⭐ Music (ACE-Step 1.5): where its files go, the 3.7 GB download, and one song through the Music
             // flow, timed. `music` takes `--es arg "caption|seconds|seed|lyrics|device"`, every part optional; lyrics
             // may be `@name`, a file in the app's external files (text the shell would mangle); device `CPU` for the A/B.
             "music_where" -> musicWhere()
+            "music_engine_sideload" -> musicEngineSideload(arg)
+            "music_engine_start" -> musicEngineStart()
             "music_install" -> musicInstall()
             "music_install_xl" -> musicInstallXl()
             "music_install_yue" -> musicInstallYue()
@@ -1490,8 +1514,9 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         when (r) {
             is Ops.Result.Err -> say("dit_bench ${spec.id} $mode,$steps FAILED after $ms ms. Http ${r.code} ${explainOpFailure(r.code, r.body).take(200)}", bad = true)
             is Ops.Result.Ok -> {
-                java.io.File(dir, "${spec.id}_${mode}_$steps.png").writeBytes(r.value.png)
-                say("dit_bench ${spec.id} $mode,$steps ${res.width}x${res.height}  $ms ms")
+                val early = r.value.finished?.let { (at, of) -> "_ended$at" to ", ended after step $at of $of" }
+                java.io.File(dir, "${spec.id}_${mode}_$steps${early?.first.orEmpty()}.png").writeBytes(r.value.png)
+                say("dit_bench ${spec.id} $mode,$steps ${res.width}x${res.height}  $ms ms${early?.second.orEmpty()}")
             }
         }
     }
@@ -1931,6 +1956,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         // ⭐ Optional lines before the prompt: `@size=896x1152`, `@steps=6`, `@loras=<name>@1.0,…` ([SdSampler.LORAS]),
         // `@reference=<file>` (a character on Anima, [SnapRef]; `<file>+<file>` for two), `@crop2=x,y,w,h` (the part of the second),
         // `@strength=0.5` and `@takes=style` ([SnapRef.STRENGTH], [SnapRef.TAKES]).
+        // `@pose=waving` (a ready pose by its name, wired as its tile wires it), `@keep_body=true` with it (the person's own build).
         val opts = job.drop(2).takeWhile { it.startsWith("@") }.associate { it.drop(1).substringBefore('=').trim() to it.substringAfter('=').trim() }
         val size = opts["size"]?.let { Res.fromLabel(it) ?: return say("bench: no size in \"$it\"", bad = true) }
         val prompt = job.drop(2).dropWhile { it.startsWith("@") }.joinToString("\n").trim()
@@ -1944,11 +1970,14 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             say("bench $tag: " + (error ?: "${json.optLong("render_ms")} ms render, ${json.optLong("backend_ms")} ms backend"), bad = error != null)
         }
         val refs = opts["reference"]?.split('+').orEmpty()
+        val pose = opts["pose"]?.let { n ->
+            com.abrah.nightmare.pose.ReadyPose.entries.firstOrNull { it.name.equals(n, ignoreCase = true) } ?: return finish("no ready pose \"$n\"")
+        }
         val w0 = if (refs.isEmpty()) com.abrah.nightmare.canvas.defaultWorkflow() else com.abrah.nightmare.canvas.snapRefWorkflow().let { w ->
             // ⭐ The second character the way the inspector adds it.
             if (refs.size < 2) w else com.abrah.nightmare.canvas.CanvasState(w).addReference("character", refs[1], types).workflow
         }
-        val g = w0.graph.copy(
+        val drawn = w0.graph.copy(
                 nodes = w0.graph.nodes.map {
                     when {
                         it.type == "core.prompt" -> it.copy(params = it.params + ("prompt" to prompt))
@@ -1973,6 +2002,15 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
                     }
                 }
             )
+        val g = if (pose == null) drawn else {
+            val n = drawn.nodes.first { it.type in com.abrah.nightmare.IMAGE_SAMPLER_TYPES }
+            val (pw, ph) = com.abrah.nightmare.canvas.readyPoseSize(n, applyDefaults(types[n.type]?.widgets.orEmpty(), n))
+            val uri = com.abrah.nightmare.canvas.readyPosePicture(ctx, pose, pw, ph)
+            drawn.copy(nodes = drawn.nodes.map {
+                if (it.id != n.id) it
+                else it.copy(params = it.params + (SdSampler.CONTROLNET to SwapInputs.OPENPOSE) + listOfNotNull(opts["keep_body"]?.let { v -> "keep_body" to v }))
+            } + Node("control", LoadImageNode.name, mapOf("uri" to uri))).connected(n.id, SdSampler.CONTROL, "control")
+        }
         val sampler = g.nodes.first { it.type in com.abrah.nightmare.IMAGE_SAMPLER_TYPES }
         val live = runCatching { applyDefaults(types[sampler.type]?.widgets.orEmpty(), sampler) }.getOrDefault(sampler.params)
         val promptNode = g.nodes.firstOrNull { it.type == "core.prompt" }
@@ -1981,7 +2019,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             .put("negative", promptNode?.params?.get("negative").orEmpty())
             .put("sampler_node", sampler.type).put("params", org.json.JSONObject(live.filterKeys { it != "lora" }))
             .put("width", live["width"]?.toIntOrNull() ?: 0).put("height", live["height"]?.toIntOrNull() ?: 0)
-        val key = if (opts["reference"] != null) launchKeyFor(g, types, BackendProcess.launchedKey) else contextKeyModels(g, types).singleOrNull()?.let { m ->
+        val key = if (opts["reference"] != null || pose != null) launchKeyFor(g, types, BackendProcess.launchedKey) else contextKeyModels(g, types).singleOrNull()?.let { m ->
             contextKeyResolutions(g, types).singleOrNull()?.let { res ->
                 ContextKey(ModelCatalog.backendTypeOf(m), m, res.width, res.height)
             }
@@ -2648,9 +2686,6 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             }
             val secs = (System.nanoTime() - t0) / 1_000_000_000
             say("  ok   ${spec.id} installed in ${secs}s, ${spec.bytesOnDisk(ctx) shr 20} MB on disk")
-        } catch (e: ModelInstaller.NotOnServer) {
-            val older = ModelCatalog.olderInstead(spec)
-            say("  install FAILED. ${e.message}" + (older?.let { ". Install ${it.id} instead" } ?: ""), bad = true)
         } catch (e: Exception) {
             say("  install FAILED. ${e.message}", bad = true)
         } finally {
@@ -2946,7 +2981,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         /** ⭐ TG-046: a sampler's picture forming ([Executor.run]'s `onPreview`). */
         onPreview: (String, ByteArray) -> Unit = { _, _ -> },
         /**
-         * ⭐ Seeds to use THIS run instead of rolling, by node: `seed` and `fix_seed` (the Output node's Apply now,
+         * ⭐ Seeds to use THIS run instead of rolling, by node: `seed`, `fix_seed` and `subseed` (the Output node's Apply now,
          * which reruns on the last run's seeds so only the Output step works). Reported as rolled, so the run bar's
          * locks still find them; never written into the flow.
          */
@@ -3085,7 +3120,8 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             val fix = if (rollsFixSeed(n)) mapOf(com.abrah.nightmare.detail.Detailer.FIX_SEED to (rng.nextInt(Int.MAX_VALUE - 1) + 1).toString()) else emptyMap()
             val default = types[n.type]?.widgets?.firstOrNull { it.name == "seed" }?.default
             val seed = seedRoll(n.type, n.params["seed"], default, null, rng)?.let { mapOf("seed" to it.toString()) }.orEmpty()
-            n.copy(params = n.params + fix + seed)
+            val variation = if (rollsVariationSeed(types[n.type], n)) mapOf(SdSampler.SUBSEED to (rng.nextInt(Int.MAX_VALUE - 1) + 1).toString()) else emptyMap()
+            n.copy(params = n.params + fix + seed + variation)
         })
     }
 
@@ -3108,7 +3144,11 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         RunFacts.begin(workflow.graph)
         // ⭐⭐ An empty ControlNet / IP-Adapter / image-to-image picture is a
         // warning, not a failed run ([skipEmptyPictures], the user's call, 2026-10-08).
-        val (runnable, skipped) = skipEmptyPictures(workflow.graph)
+        val (fitting, skipped) = skipEmptyPictures(workflow.graph)
+        // ⭐ …and a ready pose picked for another shape is drawn for this one ([com.abrah.nightmare.canvas.withPosesFitted]).
+        val runnable = runCatching {
+            com.abrah.nightmare.canvas.withPosesFitted(fitting, NODE_TYPES) { pose, w, h -> com.abrah.nightmare.canvas.readyPosePicture(ctx, pose, w, h) }
+        }.getOrDefault(fitting)
         for (s in skipped) {
             val swap = workflow.graph.byId[s.consumer]?.type?.let { SdSampler.isSwapType(it) } == true
             val line = when (s.port) {
@@ -3122,6 +3162,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         }
         val rolled = mutableMapOf<String, Int>()
         val rolledFix = mutableMapOf<String, Int>()
+        val rolledVariation = mutableMapOf<String, Int>()
         // ⭐ A Motion transfer run Android killed: the same flow, Run again, takes its seeds back so its kept parts
         // are found ([com.abrah.nightmare.npu.RunResume]). ⚠ Only when nothing else pinned this run's seeds.
         val resumable = com.abrah.nightmare.npu.RunResume.resumable(runnable.nodes)
@@ -3136,13 +3177,19 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             // ⭐ The Fix seed rolls like the picture's ([com.abrah.nightmare.detail.Detailer.FIX_SEED], 0 = a new face
             // each Run), only while a fix is on: rolling it with no fix would make an unchanged flow full price.
             val pin = pinned[n.id].orEmpty()
-            @Suppress("NAME_SHADOWING")
-            val n = if (rollsFixSeed(n)) {
+            val fixed = if (rollsFixSeed(n)) {
                 val s = pin[com.abrah.nightmare.detail.Detailer.FIX_SEED]?.toIntOrNull()?.takeIf { it > 0 }
                     ?: (java.util.Random().nextInt(Int.MAX_VALUE - 1) + 1)
                 rolledFix[n.id] = s
                 n.copy(params = n.params + (com.abrah.nightmare.detail.Detailer.FIX_SEED to s.toString()))
             } else n
+            // ⭐ The variation seed too: its 0 was sent as the real seed 0, so every Run nudged the picture the same way.
+            @Suppress("NAME_SHADOWING")
+            val n = if (rollsVariationSeed(nodeTypes()[n.type], fixed)) {
+                val s = pin[SdSampler.SUBSEED]?.toIntOrNull()?.takeIf { it > 0 } ?: (java.util.Random().nextInt(Int.MAX_VALUE - 1) + 1)
+                rolledVariation[n.id] = s
+                fixed.copy(params = fixed.params + (SdSampler.SUBSEED to s.toString()))
+            } else fixed
             // ⚠ The default comes from the node's own type: two samplers declare
             // a `seed` widget and hardcoding one would read the wrong default.
             val seedDefault = nodeTypes()[n.type]?.widgets
@@ -3155,15 +3202,20 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         if (rolled.isNotEmpty()) {
             say("rolled seed: " + rolled.entries.joinToString { "${it.key}=${it.value}" })
         }
-        com.abrah.nightmare.npu.RunResume.begun(ctx, resumeKey, rolled, rolledFix, carriesOn = !freshNextTime, resumable = resumable)
+        com.abrah.nightmare.npu.RunResume.begun(ctx, resumeKey, rolled, rolledFix, rolledVariation, carriesOn = !freshNextTime, resumable = resumable)
         try {
         return executor.run(
             Graph(nodes),
-            onStart = onStart,
+            onStart = { id, type ->
+                RunWakeLock.moved("$id starts")
+                onStart(id, type)
+            },
             onPhase = onPhase,
             onValue = onValue,
             onPreview = onPreview,
             onProgress = { id, step, total ->
+                // ⭐ A long run keeps the CPU awake for as long as it moves, not for its first hour alone.
+                RunWakeLock.moved("$id $step/$total")
                 sink.progress(step to total)
                 onProgress(id, step, total)
             },
@@ -3184,6 +3236,12 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             // MODEL rather than from anything written in the graph. This line
             // is the only place the four ever appear together.
             onNode = { n ->
+                // ⭐ Whose body this sampler's pose was drawn on, for its page and its picture on the canvas ([OwnBody.shown]).
+                if (n.outcome == Outcome.RAN && isSampler(n.type)) RunFacts.snapshot().parts.lastOrNull()?.person?.let { person ->
+                    val flow = workflow.graph
+                    val asRan = Graph(flow.nodes.map { f -> nodes.firstOrNull { it.id == f.id }?.let { f.copy(params = it.params) } ?: f })
+                    flow.byId[n.id]?.let { OwnBody.drawn(flow, asRan, n.id, person, OwnBody.prefixOf(ctx, it)) }
+                }
                 val recipe = if (n.type in com.abrah.nightmare.IMAGE_SAMPLER_TYPES) {
                     workflow.graph.byId[n.id]
                         // ⚠ This node's type supplies the defaults that actually ran.
@@ -3212,7 +3270,8 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
                     ""
                 }
                 val seeded = rolled[n.id]?.let { "seed $it  " }.orEmpty() +
-                    rolledFix[n.id]?.let { "fix seed $it  " }.orEmpty()
+                    rolledFix[n.id]?.let { "fix seed $it  " }.orEmpty() +
+                    rolledVariation[n.id]?.let { "variation seed $it  " }.orEmpty()
                 onNode(
                     if (seeded.isEmpty() && recipe.isEmpty()) n
                     else n.copy(detail = "$seeded${n.detail}$recipe")
@@ -3236,7 +3295,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         }
         } finally {
             // ⚠ However it ended (done, failed, cancelled): only a killed process, or finished frames, keeps the seeds.
-            if (hasClip) com.abrah.nightmare.npu.RunResume.ended(ctx, resumeKey, rolled, rolledFix)
+            if (hasClip) com.abrah.nightmare.npu.RunResume.ended(ctx, resumeKey, rolled, rolledFix, rolledVariation)
         }
     }
 
@@ -3360,6 +3419,10 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         // ⚠⚠ Review error-paths-2: the Music flow started an upscale-only server it never calls, which fetched the
         // QNN runtime first, so a song was refused offline and the server stayed resident beside the engine.
         if (namesNoKey && needsNoServer(graph)) return true
+        // ⚠ A cut whose picture is enlarged after it: the enlarging needs a server, not the model one may still hold
+        // ([com.abrah.nightmare.segment.Cutout.ROOM]). Mid-run it could not be stopped ([NodeCtx.freeEngine]).
+        val c = com.abrah.nightmare.segment.Cutout
+        if (namesNoKey && BackendProcess.launchedKey != null && graph.nodes.any { it.type == com.abrah.nightmare.segment.CutoutNode.name } && !c.hasRoom(ctx)) stopBackend()
         if (namesNoKey) return ensureBackend(noModel = true)
         return ensureBackend(preRunKeyFor(graph, types, BackendProcess.launchedKey))
     }
@@ -3368,10 +3431,13 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
      * ⭐ A graph that runs with no backend process at all: a song and only what a song needs (its prompt, and the
      * output its clip passes through: [MediaOutputNode] upscales pictures only). ⚠ Any other node keeps the
      * upscale-only server, as before: which of them call it is not declared anywhere.
+     * ⭐ Or a picture cut out by BiRefNet, which runs in this process: it must work offline, and with none of the NPU's files.
      */
-    internal fun needsNoServer(graph: Graph): Boolean =
-        graph.nodes.any { it.type == com.abrah.nightmare.music.MusicNode.name } &&
-            graph.nodes.all { it.type in SERVER_FREE }
+    internal fun needsNoServer(graph: Graph): Boolean = when {
+        graph.nodes.any { it.type == com.abrah.nightmare.music.MusicNode.name } -> graph.nodes.all { it.type in SERVER_FREE }
+        graph.nodes.any { it.type == com.abrah.nightmare.segment.CutoutNode.name } -> graph.nodes.all { runsWithoutEngine(it) }
+        else -> false
+    }
 
     private val SERVER_FREE = setOf(com.abrah.nightmare.music.MusicNode.name, PromptNode.name, MediaOutputNode.name)
 
@@ -4269,10 +4335,59 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
     private fun musicWhere() {
         val m = com.abrah.nightmare.music.MusicModel
         val e = com.abrah.nightmare.music.MusicEngine
-        say("music_where: build ${e.BUILD}, in this build ${e.inThisBuild}")
-        say("  engine ${e.exe(ctx).absolutePath} (${e.exe(ctx).length()} B), installed ${e.isInstalled(ctx)}")
-        say("  skels  ${e.dir(ctx).absolutePath}")
+        say("music_where: build ${e.BUILD}, YuE2 ${e.YUE_BUILD}, Flash ${e.FLASH_BUILD}")
+        for (p in listOf(e.MUSIC, e.FLASH_PACK)) {
+            say("  ${p.label}: installed ${e.isInstalled(ctx, p)}, ${if (e.bundled(ctx, p)) "in this build" else "downloaded"}, ${p.dir(ctx).absolutePath}")
+            for ((name, _, _) in p.files.filter { p.isProgram(it.first) }) say("    ${e.command(ctx, name).joinToString(" ")} (${e.exe(ctx, name).length()} B)")
+        }
         say("  model  ${m.dir(ctx).absolutePath}, installed ${m.isInstalled(ctx)} (${m.bytesOnDisk(ctx)} of ${m.bytes} B)")
+    }
+
+    /**
+     * `music_engine_sideload [remove]`: the engines' archives from the app's external files folder, under their release names, before they are
+     * hosted; `remove` takes the downloaded engines away again, as a phone that just updated the app has them.
+     */
+    private fun musicEngineSideload(arg: String?) {
+        val e = com.abrah.nightmare.music.MusicEngine
+        for (p in listOf(e.MUSIC, e.FLASH_PACK)) {
+            if (arg?.trim() == "remove") {
+                p.dir(ctx).deleteRecursively()
+                say("music_engine_sideload: ${p.label} removed, installed ${e.isInstalled(ctx, p)}")
+                continue
+            }
+            val f = java.io.File(ctx.getExternalFilesDir(null), p.url.substringAfterLast('/'))
+            if (!f.isFile) { say("music_engine_sideload: no ${f.name}", bad = true); continue }
+            try {
+                e.installFrom(ctx, p, f)
+                say("music_engine_sideload: ${p.label} from ${f.name}, installed ${e.isInstalled(ctx, p)}")
+            } catch (x: Exception) {
+                say("music_engine_sideload FAILED for ${f.name}. ${x.message}", bad = true)
+            }
+        }
+    }
+
+    /**
+     * `music_engine_start`: each program of both engines started the way a song starts it, without a model: it prints its usage and ends. What
+     * an exec() refusal or a library the linker cannot find looks like is no usage but one line of the system's.
+     */
+    private suspend fun musicEngineStart() = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val e = com.abrah.nightmare.music.MusicEngine
+        for (p in listOf(e.MUSIC, e.FLASH_PACK)) for ((name, _, _) in p.files.filter { p.isProgram(it.first) }) {
+            try {
+                val q = ProcessBuilder(e.command(ctx, name)).redirectErrorStream(true).directory(ctx.cacheDir).apply {
+                    environment()["LD_LIBRARY_PATH"] = "${p.dir(ctx).absolutePath}:/system/lib64:/vendor/lib64"
+                }.start()
+                q.outputStream.close()
+                val said = java.util.concurrent.FutureTask { q.inputStream.bufferedReader().readText() }.also { Thread(it).start() }
+                val ended = q.waitFor(20, java.util.concurrent.TimeUnit.SECONDS)
+                if (!ended) q.destroyForcibly()
+                val lines = said.get(5, java.util.concurrent.TimeUnit.SECONDS).lines().filter { it.isNotBlank() }
+                say("music_engine_start: $name ${if (ended) "exit ${q.exitValue()}" else "still running, ended"}, ${lines.size} lines: ${lines.take(3).joinToString(" | ").take(300)}")
+            } catch (x: Exception) {
+                say("music_engine_start: $name FAILED ${x.message}", bad = true)
+            }
+        }
+        say("music_engine_start: over")
     }
 
     /** `music_install`: ACE-Step 1.5's three GGUFs (3.7 GB), each to its exact size. */
@@ -4573,14 +4688,19 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
     }
 
     /**
-     * `enhance <target>[:<source>]|<idea>` (or `|@<file>`): the sparkle's own call, twice. [source] pins one installed model
-     * (TG-009: `shipped`, `vl4b`, `vl8b`, `qwen3_8b`, `qwen35_9b`), else the app's order picks; the source used and the
-     * phone's lowest free memory are printed.
+     * `enhance <target>[:<source>[:<sessions>]]|<idea>` (or `|@<file>`): the sparkle's own call, twice. [source] pins one
+     * installed model (TG-009: `shipped`, `vl4b`, `vl8b`, `qwen3_8b`, `qwen35_9b`), else the app's order picks; `one` runs it
+     * on one NPU session as the 8 Gen 2 does, `reset` goes back to the chip's own; the source used and the phone's lowest
+     * free memory are printed.
      */
     private suspend fun enhanceProbe(arg: String?) {
         val pe = com.abrah.nightmare.vlm.PromptEnhance
         val head = arg.orEmpty().substringBefore('|').trim()
-        com.abrah.nightmare.vlm.VisionDescriber.sourcePin = com.abrah.nightmare.vlm.PromptSources.kindNamed(head.substringAfter(':', "").ifEmpty { null })
+        com.abrah.nightmare.vlm.VisionDescriber.sourcePin = com.abrah.nightmare.vlm.PromptSources.kindNamed(head.split(':').getOrNull(1)?.ifEmpty { null })
+        when (head.split(':').getOrNull(2)) {
+            "one" -> com.abrah.nightmare.vlm.VisionDescriber.devicesOverride = "HTP0"
+            "reset" -> { com.abrah.nightmare.vlm.VisionDescriber.devicesOverride = null; com.abrah.nightmare.vlm.VisionDescriber.forgetDevices(ctx) }
+        }
         val target = com.abrah.nightmare.vlm.PromptEnhance.Target.entries.firstOrNull { it.name.equals(head.substringBefore(':'), ignoreCase = true) }
             ?: return say("enhance: target is one of ${com.abrah.nightmare.vlm.PromptEnhance.Target.entries.joinToString { it.name.lowercase() }}", bad = true)
         var idea = arg.orEmpty().substringAfter('|', "").trim()
@@ -4594,7 +4714,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
                 val t = System.nanoTime()
                 // ⭐ The button's own path, its screening included ([com.abrah.nightmare.vlm.PromptEnhance.write]); the raw answer kept for an unusable one.
                 var answer = ""
-                val (out, minFree) = lowestFreeDuring { runCatching { pe.write(target, idea, seed = 1000 + k) { ask -> vd.rewrite(ctx, ask).also { answer = it } } } }
+                val (out, minFree) = lowestFreeDuring { runCatching { pe.write(target, idea, seed = 1000 + k, own = com.abrah.nightmare.vlm.EnhanceSettings.own(ctx, target.instructions)) { ask -> vd.rewrite(ctx, ask).also { answer = it } } } }
                 val raw = out.map { answer }
                 val ms = (System.nanoTime() - t) / 1_000_000
                 raw.onFailure { e -> say("  enhance ${target.name.lowercase()} FAILED in $ms ms: ${e.message}", bad = true) }
@@ -4827,6 +4947,58 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
                 SnapRef.install(ctx, onProgress = { p -> if (p.total <= 0) say("  ${p.phase}") })
             }
             say("  ok   ${SnapRef.bytesOnDisk(ctx)} B at ${SnapRef.dir(ctx).absolutePath}, installed=${SnapRef.isInstalled(ctx, 2)}")
+        } catch (e: Throwable) {
+            say("  FAIL ${e.javaClass.simpleName}: ${e.message}", bad = true)
+        }
+    }
+
+    private suspend fun cutoutInstall() {
+        val c = com.abrah.nightmare.segment.Cutout
+        say("cutout_install: ${c.LABEL}, ${c.BYTES} B")
+        try {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                c.install(ctx, onProgress = { p -> if (p.total <= 0) say("  ${p.phase}") })
+            }
+            say("  ok   ${c.bytesOnDisk(ctx)} B at ${c.dir(ctx).absolutePath}")
+        } catch (e: Throwable) {
+            say("  FAIL ${e.javaClass.simpleName}: ${e.message}", bad = true)
+        }
+    }
+
+    /** ⭐ `cutout <file>[,<file>...]`: each picture's matte and cut-out, with the ms each took (every one opens the model). */
+    private suspend fun cutoutProbe(arg: String?) {
+        val paths = arg?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+        if (paths.isEmpty()) return say("cutout: give --es arg <file>[,<file>...]", bad = true)
+        val out = java.io.File(ctx.getExternalFilesDir(null), "cutout").apply { mkdirs() }
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            for (path in paths) {
+                val bmp = android.graphics.BitmapFactory.decodeFile(path)
+                if (bmp == null) { say("  $path: not a picture", bad = true); continue }
+                try {
+                    val t0 = android.os.SystemClock.elapsedRealtime()
+                    val matte = com.abrah.nightmare.segment.Cutout.matte(ctx, bmp)
+                    val t1 = android.os.SystemClock.elapsedRealtime()
+                    val cut = Matte.cut(bmp, matte)
+                    val t2 = android.os.SystemClock.elapsedRealtime()
+                    val name = java.io.File(path).nameWithoutExtension
+                    java.io.File(out, "${name}_matte.png").outputStream().use { matte.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                    java.io.File(out, "${name}_cut.png").outputStream().use { cut.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                    say("  $name ${bmp.width}x${bmp.height}: matte ${t1 - t0} ms, cut ${t2 - t1} ms, matte ${matte.width}x${matte.height}")
+                } catch (e: Throwable) {
+                    say("  $path: FAIL ${e.javaClass.simpleName}: ${e.message}", bad = true)
+                }
+            }
+            say("cutout: done")
+        }
+    }
+
+    private suspend fun mossSnapRefInstall() {
+        say("snapref_moss_install: ${MossSnapRef.LABEL}, ${MossSnapRef.BYTES} B")
+        try {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                MossSnapRef.install(ctx, onProgress = { p -> if (p.total <= 0) say("  ${p.phase}") })
+            }
+            say("  ok   ${MossSnapRef.bytesOnDisk(ctx)} B at ${MossSnapRef.dir(ctx).absolutePath}, installed=${MossSnapRef.isInstalled(ctx)}")
         } catch (e: Throwable) {
             say("  FAIL ${e.javaClass.simpleName}: ${e.message}", bad = true)
         }
@@ -6458,6 +6630,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             snapRefStrength = want?.snapRefStrength, snapRefStyle = want?.snapRefStyle == true,
             onPrepare = { say(it) },
             ownEngine = want?.ownEngine == true,
+            control = want?.control == true,
         )) {
             is BackendProcess.Start.Failed -> {
                 say("start failed. ${r.why}", bad = true)

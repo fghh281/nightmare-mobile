@@ -183,6 +183,18 @@ object CustomModels {
         }
     }
 
+    /**
+     * ⭐ The steps that LoRA was made for. ⚠ The 4-step model's has the 8-step one's old NAME: an import beside it alone ran a 4-step LoRA
+     * at 8 steps. Its length tells them apart.
+     */
+    internal fun mossSpeedSteps(dir: File): Int {
+        val name = mossSpeedLora(dir) ?: return 8
+        val donor = runCatching { File(dir, PARTS_FROM_FILE).readText().trim() }.getOrNull()?.takeIf { isValidName(it) }
+        val file = SharedFiles.resolve(dir, name) ?: donor?.let { File(File(dir.parentFile, it), name) } ?: return 8
+        val four = ModelCatalog.byId(MossModes.FOUR)
+        return if (name == ModelCatalog.MOSS_LORA && four != null && file.length() == four.files.firstOrNull { it.name == name }?.bytes) four.steps else 8
+    }
+
     fun mossSpeedOn(dir: File): Boolean = mossSpeedAvailable(dir) && !File(dir, MOSS_NO_SPEED_MARK).isFile
 
     fun setMossSpeed(dir: File, on: Boolean) {
@@ -540,7 +552,7 @@ object CustomModels {
     private fun dirDefaults(dir: File, family: Family): Defaults = when {
         family == Family.ANIMA_DIT && File(dir, ANIMA29_MARK).isFile -> Defaults("euler", 28, 4.0)
         // ⭐ The speed-up on ([mossSpeedOn]): the built-in's recipe.
-        family == Family.MOSS && mossSpeedOn(dir) -> Defaults("euler", 8, 1.0)
+        family == Family.MOSS && mossSpeedOn(dir) -> Defaults("euler", mossSpeedSteps(dir), 1.0)
         // ⭐ An imported MOSS runs without the built-in's LoRA: a base fine-tune unless its name says few-step
         // (25 steps at CFG 3, Moody Moss Mix's card and the DeBand quality variants').
         family == Family.MOSS && File(dir, MOSS_MARK).isFile && !mossIsFewStep(dir) ->
@@ -560,7 +572,7 @@ object CustomModels {
     private fun customSpec(
         dir: File, cfg: Config, family: Family, klein9b: Boolean, weights: String,
     ): ModelSpec = ModelSpec(
-        startRes = if (klein9b) Res(768, 768) else null,
+        startRes = if (klein9b) Res(768, 768) else if (family == Family.H3IMAGE) ModelCatalog.H3_IMAGE_START else null,
         // ⚠ Qwen and Krea 2 read their own directory only (backend 013/014);
         // a 9B's encoder is not the family's shared one.
         ownDitParts = klein9b || family == Family.QWEN21 || family == Family.KREA2 || family == Family.ANIMA_DIT ||
@@ -1049,6 +1061,7 @@ object CustomModels {
         // spent to learn something the first kilobyte could have said.
         onProgress(ModelInstaller.Progress("checking the file", 0, 0))
         val head = ditHeader(open)
+        if (isVideoModel(head.json)) throw IOException(videoModelText(context))
         if (isTextEncoder(head.json)) throw IOException(context.getString(R.string.import_is_text_encoder))
         val variant = checkDit(head, expect = family)
         // ⚠⚠ …and what only the file's small settings tensors say, before the engine, the parts (Qwen's are 6.6 GB) and the copy: a 4-bit
@@ -1379,11 +1392,11 @@ object CustomModels {
         onProgress: (ModelInstaller.Progress) -> Unit,
         isCancelled: () -> Boolean,
     ) {
-        runPartsPlan(ditPartsPlan(context, variant, modelDir), modelDir, onProgress, isCancelled)
+        runPartsPlan(context, ditPartsPlan(context, variant, modelDir), modelDir, onProgress, isCancelled)
     }
 
     private fun runPartsPlan(
-        plan: List<PartStep>, modelDir: File,
+        context: Context, plan: List<PartStep>, modelDir: File,
         onProgress: (ModelInstaller.Progress) -> Unit, isCancelled: () -> Boolean,
     ) {
         if (plan.isEmpty()) return
@@ -1414,9 +1427,11 @@ object CustomModels {
                 before += f.bytes
                 continue
             } else {
-                ModelInstaller.fetch(f.url, step.dest, f.bytes, "downloading the shared parts", { p ->
-                    onProgress(ModelInstaller.Progress(p.phase, before + p.done, total))
-                }, isCancelled)
+                DownloadJob.alongside(context) {
+                    ModelInstaller.fetch(f.url, step.dest, f.bytes, "downloading the shared parts", { p ->
+                        onProgress(ModelInstaller.Progress(p.phase, before + p.done, total))
+                    }, isCancelled)
+                }
             }
             if (step.dest.length() != f.bytes) {
                 throw IOException("${f.name}: got ${step.dest.length()} bytes, expected ${f.bytes}")
@@ -1462,7 +1477,7 @@ object CustomModels {
     ) {
         val plan = repairPlan(context, spec) ?: throw IOException("${spec.label}: nothing to download for what is missing")
         if (!DitEngine.isInstalled(context)) DitEngine.install(context, onProgress, isCancelled)
-        runPartsPlan(plan, spec.ownDir(context), onProgress, isCancelled)
+        runPartsPlan(context, plan, spec.ownDir(context), onProgress, isCancelled)
         scan(context)
         val still = (ModelCatalog.byId(spec.id) ?: spec).missing(context)
         if (still.isNotEmpty()) throw IOException("still missing: ${still.joinToString()}")
@@ -1679,6 +1694,29 @@ object CustomModels {
             ")\\.weight\"",
     )
 
+    /**
+     * ⭐ A video model (GitHub #229: a Wan file met the family question, whose every answer is a picture family, and died at
+     * Run), by names read off real files on 2026-12-27: Wan 1.3B, 5B and 14B (Wan's own names and Diffusers'), HunyuanVideo
+     * (it holds FLUX.2's four names and read as Klein), LTX Video, and MiniMax H3's film model.
+     * ⚠ HunyuanImage has HunyuanVideo's names too, and `byt5_in.`: a picture model, not named here.
+     */
+    fun isVideoModel(header: String): Boolean {
+        val names = tensorTable(header)
+        fun all(vararg keys: String) = keys.all(names::contains)
+        return all("patch_embedding.", "head.modulation", "time_projection.") || all("patch_embedding.", "condition_embedder.time_proj") ||
+            (all("double_blocks.", "img_in.proj.", "individual_token_refiner.") && "byt5_in." !in names) ||
+            all("patchify_proj.", "adaln_single.") || all("video_patch_proj.", "audio_patch_proj.")
+    }
+
+    /** ⭐ What a video model's import says: that it cannot be added, and the video models this phone can have. */
+    fun videoModelText(context: Context, caps: DeviceProbe.Caps = DeviceProbe.caps()): String {
+        val own = with(ModelCatalog) { listOf(WAN22, WAN22_A14B_I2V, WAN22_FUN, MINIMAX_H3) }
+            .filter { !caps.known || it.buildFor(caps) != null }.map { it.label } +
+            listOfNotNull(context.getString(R.string.video_model_neodragon).takeIf { !com.abrah.nightmare.npu.VideoGate.hidden && !com.abrah.nightmare.npu.VideoGate.belowFloor(caps) })
+        return if (own.isEmpty()) context.getString(R.string.import_is_video_none)
+        else context.getString(R.string.import_is_video, own.joinToString(", "))
+    }
+
     internal fun chromaProblem(header: String): String? =
         if (!isChroma(header)) null else "this looks like a Chroma checkpoint, which Nightmare cannot run yet"
 
@@ -1779,6 +1817,7 @@ object CustomModels {
         is ImportKind.NeedsConverting -> "${kind.what}, which needs converting first"
         is ImportKind.Chroma -> "a Chroma checkpoint, which the app cannot run"
         is ImportKind.TextEncoder -> "a text encoder, not a picture model"
+        is ImportKind.Video -> "a video model, which cannot be added"
         is ImportKind.Music -> "a music model"
         is ImportKind.Unknown -> "a file of an unknown kind"
     }
@@ -1803,6 +1842,8 @@ object CustomModels {
         object Chroma : ImportKind
         /** ⭐ A text encoder, or its vision reader ([isTextEncoder]): refused at once. */
         object TextEncoder : ImportKind
+        /** ⭐ A video model ([isVideoModel]): refused at once, with the ones the app has ([videoModelText]). */
+        object Video : ImportKind
         /** ⭐ A music GGUF (an ACE-Step DiT or YuE2, by its own header): the Music tab's ([com.abrah.nightmare.music.MusicImports]). */
         object Music : ImportKind
         object Unknown : ImportKind
@@ -1871,6 +1912,7 @@ object CustomModels {
         wrong.firstOrNull { it.first in json }?.let { return ImportKind.NeedsConverting(it.second) }
         if (EMBEDDING_KEYS.any { "\"$it\"" in json } && whole < 4096) return ImportKind.Embedding
         if (isChroma(json)) return ImportKind.Chroma
+        if (isVideoModel(json)) return ImportKind.Video
         if (isTextEncoder(json)) return ImportKind.TextEncoder
         return ImportKind.Checkpoint(ditFamilyOf(json))
     }

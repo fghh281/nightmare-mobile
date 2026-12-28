@@ -147,6 +147,8 @@ class PipelineDit : public Pipeline {
     if (handle_) dlclose(handle_);
   }
 
+  bool finishNow() override { return finish_ != nullptr && finish_(); }
+
   bool initialize() override {
     handle_ = dlopen(engine_path_.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!handle_) {
@@ -165,6 +167,16 @@ class PipelineDit : public Pipeline {
       return false;
     }
     api_->set_log_callback(&PipelineDit::forwardLog, nullptr);
+    // "Finish now" (dit/300). Null on an older engine, and left null on the MOSS runner's route, a program of its own that
+    // hands back a finished picture only: the app then offers no button.
+    {
+      const char *moss = std::getenv("NM_MOSS_EXTERN");
+      if (moss == nullptr || moss[0] == '\0') {
+        finish_ = reinterpret_cast<dit_engine_finish_fn>(dlsym(handle_, "dit_engine_finish"));
+        finished_at_ = reinterpret_cast<dit_engine_finished_at_fn>(dlsym(handle_, "dit_engine_finished_at"));
+        if (!finished_at_) finish_ = nullptr;
+      }
+    }
 
     dit_ctx_params params{};
     params.kind = kind_;
@@ -228,6 +240,11 @@ class PipelineDit : public Pipeline {
     return img2img_enabled_ && isNativeEditModel();
   }
   bool supportsUltrafix() const override { return false; }
+  // nightmare: only a launch that gave the engine the branch's weights.
+  bool supportsDepthControl() const override {
+    const char *weights = std::getenv("NM_ANIMA_CONTROL");
+    return weights && *weights;
+  }
   bool supportsVideo() const { return kind_ == DIT_MODEL_WAN; }
   // nightmare (050): MiniMax-H3 (the launch with an audio VAE): frames on its 17k+5 grid, sides multiples of 32
   // (its VAE downsamples 16x, its DiT patches 2x2), and a soundtrack.
@@ -434,6 +451,15 @@ class PipelineDit : public Pipeline {
       params.reference_heights = reference_heights.data();
       params.reference_image_count = static_cast<int>(reference_ptrs.size());
     }
+    // nightmare: the depth picture. The engine reads its weights at creation
+    // (NM_ANIMA_CONTROL), so a launch without them fails this call by name.
+    if (!req.dit_control_rgb.empty()) {
+      params.control_image_rgb = req.dit_control_rgb.data();
+      params.control_width = req.width;
+      params.control_height = req.height;
+      params.control_strength = req.control_strength;
+      params.control_end = req.control_end;
+    }
     // The engine only keeps POINTERS into these, so they have to outlive the
     // generate() call below -- the same reason reference_ptrs is declared out
     // here rather than inside the if.
@@ -550,6 +576,7 @@ class PipelineDit : public Pipeline {
       const char *moss = std::getenv("NM_MOSS_EXTERN");
       callbacks.count.jumps = moss != nullptr && moss[0] != '\0';
     }
+    callbacks.can_finish = finish_ != nullptr;
     const auto start = std::chrono::high_resolution_clock::now();
 
     // RGB8, or RGBA8 for Qwen Image 2.1, whose VAE carries a native alpha
@@ -610,6 +637,8 @@ class PipelineDit : public Pipeline {
     result.channels = out_channels;
     result.generation_time_ms = static_cast<int>(total);
     result.first_step_time_ms = callbacks.first_step_ms;
+    if (finish_ != nullptr && (result.finished_at = finished_at_()) > 0)
+      result.steps_planned = callbacks.count.steps;
     return result;
   }
 
@@ -681,6 +710,8 @@ class PipelineDit : public Pipeline {
     DitStepCount count;
     bool full_sampling_schedule = false;
     int pre_sample_steps = 0;
+    // The engine can end a picture early and keep it.
+    bool can_finish = false;
   };
 
   struct VideoCallbacks {
@@ -874,6 +905,7 @@ class PipelineDit : public Pipeline {
                              : 0;
 
     try {
+      cb->req->finish_offered = cb->can_finish && cb->count.worthFinishing();
       (*cb->progress)(reported, scale, cb->preview_b64);
       cb->preview_b64.clear();
       return true;
@@ -924,6 +956,8 @@ class PipelineDit : public Pipeline {
   const std::string audio_vae_path_;
 
   void *handle_ = nullptr;
+  dit_engine_finish_fn finish_ = nullptr;
+  dit_engine_finished_at_fn finished_at_ = nullptr;
   const dit_engine_api *api_ = nullptr;
   dit_ctx *ctx_ = nullptr;
 };

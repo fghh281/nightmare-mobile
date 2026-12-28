@@ -22,7 +22,7 @@ Each row can do what the rows above it can, unless it says otherwise.
 | 888 and newer | SD 1.5. FLUX.2 Klein 4B and NitroFusion 2 on the graphics chip | no | processor, slow, not timed yet |
 | 8 Gen 1, 8+ Gen 1 | also Anima and MOSS-Image on the NPU (being tested) | Wan 2.2 Turbo, up to 2 seconds (experimental) | processor, slow, not timed yet |
 | 8 Gen 2 | also Z-Image Turbo, FLUX.2 Klein 9B, Iris, Qwen Image 2.1 Turbo (experimental) | Wan 2.2 Turbo (experimental) | NPU |
-| 8s Gen 3, 8s Gen 4 | Z-Image Turbo, FLUX.2 Klein 4B and 9B, Anima, MOSS-Image (experimental) | Wan 2.2 Turbo (experimental) | ACE-Step 1.5 (not tried on a real one yet) |
+| 8s Gen 3, 8s Gen 4 | Z-Image Turbo, FLUX.2 Klein 4B and 9B, Anima, MOSS-Image (experimental), Qwen Image 2.1 Turbo from a prompt (experimental) | Wan 2.2 Turbo (experimental) | ACE-Step 1.5 (not tried on a real one yet) |
 | 8 Gen 3 | also SDXL, Qwen Image 2.1, FLUX.3 Klein, editing a photo by instruction. With 12 GB: Krea 2, Fibo 2.0, MiniMax H3 Image | Wan 2.2 Turbo (alpha). With 12 GB: Wan 2.2 14B, MiniMax H3 with sound | NPU |
 | 8 Elite, 8 Elite Gen 5 | also, with 12 GB: Ideogram 4 and FLUX.1 dev | also Neodragon | NPU |
 
@@ -33,7 +33,7 @@ on a real phone yet. The [full table](../features.md#what-your-phone-needs) has 
 
 ## How do I find out what my phone has?
 
-1. [Install the app](../start/install.md). It is about 42 MB, without any model.
+1. [Install the app](../start/install.md). It is about 32 MB, without any model.
 2. Tap ☰, then **Device**. It shows your chip.
 3. Open **Models**. What your phone cannot run is folded away under **Not for this phone**, and every other card shows its size.
 
@@ -77,7 +77,7 @@ Older chips are slower. The first Run after you choose a model also loads it.
 
 ## My phone has no Snapdragon
 
-The app opens, but it offers no downloads. Text to image and Image to image work with an SDXL model in MNN format that you import
+The app opens, but it has no picture or video models to download. Text to image and Image to image work with an SDXL model in MNN format that you import
 yourself. That is slow and not a good first step. Other apps are made for more kinds of phones: see our
 [comparison](../compare/offline-ai-image-apps-android.md), which says where each of them is the better choice.
 

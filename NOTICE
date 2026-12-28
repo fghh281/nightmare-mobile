@@ -228,7 +228,7 @@ acestep.cpp
     https://github.com/ServeurpersoCom/acestep.cpp
     MIT licensed. The Music engine (ace-synth, ace-lm), built with ggml's Hexagon
     backend and this project's patches (thread count, per-part device, NPU sine,
-    MLP scale), bundled in the APK.
+    MLP scale), downloaded by the app at the first use of Music.
     Its MP3 encoder (mp3enc, MIT) is also compiled into the app, unchanged, for the
     music models whose engine writes WAV only.
 
@@ -237,7 +237,7 @@ yue2.cpp
     https://github.com/ServeurpersoCom/yue2.cpp
     MIT licensed. YuE2's engine (yue-synth) and its transcriber for covers
     (yue-transcribe), built the same way with this project's patches (thread
-    count, live preview), bundled in the APK.
+    count, live preview), downloaded with the Music engine.
 
 audio.cpp
     Copyright 2026 ShugoAI LLC
@@ -245,12 +245,13 @@ audio.cpp
     Apache License 2.0. ACE-Music V1 Flash's engine (the ace_music family's CLI),
     built with ggml's Hexagon backend and this project's patches (each module on its
     own device with a capped CPU fallback; NPU kernels and layouts for the language
-    model, the DiT and the sound decoder), bundled in the APK. The patches are in the flash-ci branch.
+    model, the DiT and the sound decoder), downloaded by the app with the model. The patches are in the
+    flash-ci branch.
 
-LLVM OpenMP runtime (libflash_omp.so)
+LLVM OpenMP runtime (libomp.so)
     The LLVM Project, https://github.com/llvm/llvm-project (openmp/)
     Apache License 2.0 with LLVM Exceptions. The Android NDK's libomp.so, unchanged,
-    bundled in the APK for ACE-Music V1 Flash's engine.
+    downloaded with ACE-Music V1 Flash's engine.
 
 ACE-Music V1 Flash
     ACE Music v1 Flash is licensed under the ACE Music v1 Flash Community License
@@ -434,7 +435,18 @@ RMBG 3.0
     app at the user's request; not included here. Text encoder, vision tower and VAE as for
     Fibo 2.0 Edit Turbo.
 
-MiniMax H3 (FastH3 4-step Preview v1 Dense)
+MiniMax H3 (4 steps, lightx2v's turbo LoRA v1.3 merged)
+    MiniMax; LoRA by lightx2v; pruned weights by Comfy-Org; merged and quantized by this project
+    https://huggingface.co/MiniMaxAI/MiniMax-H3
+    https://huggingface.co/lightx2v/Minimax-h3-Turbo
+    https://huggingface.co/Comfy-Org/MiniMax-H3
+    https://huggingface.co/AbrahamPJ/minimax-h3-turbo-q4_0-gguf
+    The same licence, terms, VAEs and text encoder as the entry below. Modified: lightx2v's
+    4-step LoRA (minimax_h3_fl2v_turbo_4step_v1.3_768p) merged into Comfy-Org's BF16 weights,
+    the large matrices stored as Q4_0. Downloaded by the app at the user's request; not
+    included here.
+
+MiniMax H3 (FastH3 4-step Preview v1 Dense), the file of installs made before the one above
     MiniMax; distilled by FastVideo; GGUF by Gestura, requantized by this project
     https://huggingface.co/MiniMaxAI/MiniMax-H3
     https://huggingface.co/FastVideo/FastVideo-FastH3-4-step-Preview-v1-Dense-DataFree
@@ -586,6 +598,12 @@ TAEHV (Wan 2.2's video decoder)
     madebyollin
     https://github.com/madebyollin/taehv
     MIT licensed. Downloaded by the app at the user's request; not included here.
+
+TAEQI2.1 (tiny decoder for Qwen Image 2.1's VAE)
+    madebyollin
+    https://huggingface.co/madebyollin/taeqi2_1
+    MIT licensed. Downloaded with Qwen Image 2.1 Turbo on the Snapdragon 8s Gen 3,
+    8s Gen 4 and 7 Gen 4; not included here.
 
 taef2 and taef1 (tiny decoders for the FLUX.2 and FLUX.1 VAEs)
     madebyollin
@@ -751,6 +769,29 @@ SnapRef v3 (Anima's character from one picture)
     Downloaded from its own repository at the user's request and repacked on the phone;
     not re-hosted and not part of the app itself.
     The engine's reading of it (backend-patches/dit/190) follows the author's ComfyUI node,
+    https://github.com/ArcAnima/SnapRef, Apache 2.0.
+
+Anima ControlNet VACE Depth (Anima's ControlNet: depth and ready poses)
+    TaihoC
+    https://huggingface.co/TaihoC/Anima-ControlNet-VACE-Depth
+    CircleStone Labs Non-Commercial License (a derivative of CircleStone Labs' Anima).
+    Downloaded from its own repository at the user's request, unmodified; not re-hosted
+    and not part of the app itself.
+
+BiRefNet-lite (background remover)
+    Peng Zheng (ZhengPeng7) et al.; 512x512 ONNX re-export by Studio Ludens
+    https://huggingface.co/ZhengPeng7/BiRefNet_lite
+    https://huggingface.co/studioludens/birefnet-lite-512
+    MIT licensed. Remove background, the mask editor's subject mask and the cut-out of a
+    character's picture; downloaded from its own repository at the user's request, unmodified;
+    not included here.
+
+SnapRef v4 for MOSS-Image (a character from one picture)
+    0ppxnhximxr
+    https://huggingface.co/0ppxnhximxr/SnapRef-Moss-v4
+    Apache 2.0. Downloaded from its own repository at the user's request; the phone keeps
+    the one-character part of it, converted. Not re-hosted and not part of the app itself.
+    The engine's reading of it (backend-patches/dit/280) follows the author's ComfyUI node,
     https://github.com/ArcAnima/SnapRef, Apache 2.0.
 
 DWPose (RTMPose-L wholebody: the body, hands and face for the openpose

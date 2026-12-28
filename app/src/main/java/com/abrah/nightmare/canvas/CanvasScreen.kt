@@ -229,6 +229,9 @@ fun CanvasScreen(
     suggestedName: String = "",
     /** ⭐ Installed checkpoints as `id to label`, for a sampler's own picker. */
     installedModels: List<CheckpointChoice> = emptyList(),
+    /** ⭐ A change of mode that would replace steps or CFG set by hand, waiting for the person ([com.abrah.nightmare.ui.ModeAsk]); true = replace, false = keep, null = neither. */
+    modeAsk: com.abrah.nightmare.HarnessViewModel.ModeQuestion? = null,
+    onModeAsk: (Boolean?) -> Unit = {},
     onSetModel: (String, String) -> Unit = { _, _ -> },
     /** ⭐ Backend relaunches this graph will cost, said before Run. */
     plannedLoads: Int = 0,
@@ -364,7 +367,7 @@ fun CanvasScreen(
     /** ⭐⭐ The prompt enhancer (`docs/FLORENCE.md` §7): Qwen3-VL rewrites the prompt; done(null) when it could not. */
     onEnhance: ((node: String, param: String, seed: Int, done: (String?) -> Unit) -> Unit)? = null,
     /** ⭐ TG-009: the shipped prompt model's download popup, from the Enhance and Describe dialogs' link. */
-    onGetPromptModel: (() -> Unit)? = null,
+    onGetPromptModel: ((forEnhance: Boolean) -> Unit)? = null,
     /**
      * ⭐⭐ Describe a picture into words for the prompt (`docs/FLORENCE.md`) —
      * `HarnessViewModel.describePicture`: a canvas image id or a photo URI and a
@@ -835,6 +838,9 @@ fun CanvasScreen(
     // says nothing about it; the golden below is what will notice next time.
     pendingSwap?.let { swap ->
         ModelSwapDialog(swap, onConfirmSwap, onCancelSwap)
+    }
+    modeAsk?.let { q ->
+        com.abrah.nightmare.ui.ModeAsk(q.label, q.change, onReplace = { onModeAsk(true) }, onKeep = { onModeAsk(false) }, onDismiss = { onModeAsk(null) })
     }
 
     // ⭐ Fullscreen. A 190-unit node preview is a thumbnail; this is where a
@@ -1624,6 +1630,7 @@ private fun RunBar(
                 busy = busy, onRun = onRun, onCancelRun = onCancelRun,
                 modifier = if (sideways) Modifier.padding(horizontal = 8.dp).defaultMinSize(minWidth = RUN_WIDTH)
                 else Modifier.weight(1f),
+                wraps = sideways,
             )
             // ⭐ The seed locks and RAM, between Run and the locks. ⚠ The ONE [SeedChipRow]: it wraps inside its share.
             if (sideways) Box(Modifier.weight(1f).padding(end = 8.dp)) {
@@ -1844,6 +1851,31 @@ private fun SelectionBar(
     }
 }
 
+/** Cancel, as [RunButton] draws it alone or beside Finish now. */
+@Composable
+private fun CancelRunButton(onCancelRun: () -> Unit, modifier: Modifier) {
+    StudioButton(
+        onClick = onCancelRun,
+        shape = RoundedCornerShape(12.dp),
+        // ⚠ The SAME width as Run — it replaces it in place, and a
+        // button that resizes as it changes job makes the bar jump
+        // mid-render.
+        modifier = modifier,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer,
+            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        ),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Text(
+            stringResource(R.string.cancel_run),
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
 /**
  * ⭐⭐⭐ **Run, becoming Cancel while a render is in flight** — THE one drawing
  * of it. The canvas bar and the node sheet's pinned bar both call this (the
@@ -1856,29 +1888,28 @@ internal fun RunButton(
     onRun: () -> Unit,
     onCancelRun: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    /** Its width is its own (the sideways bar), so the two buttons of a DiT's run do not share a given one. */
+    wraps: Boolean = false,
 ) {
     val runModifier = modifier
-    if (busy && onCancelRun != null) {
-        StudioButton(
-            onClick = onCancelRun,
-            shape = RoundedCornerShape(12.dp),
-            // ⚠ The SAME width as Run — it replaces it in place, and a
-            // button that resizes as it changes job makes the bar jump
-            // mid-render.
-            modifier = runModifier,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.errorContainer,
-                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-            ),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-        ) {
-            Text(
-                stringResource(R.string.cancel_run),
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                softWrap = false,
-            )
+    // ⭐ TG-078: [FinishNow] beside Cancel, while the engine that is drawing can. Cancel first, as in every row (docs/UI.md).
+    if (busy && onCancelRun != null && com.abrah.nightmare.FinishNow.shown) {
+        val scope = androidx.compose.runtime.rememberCoroutineScope()
+        Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            val each = if (wraps) Modifier else Modifier.weight(1f)
+            CancelRunButton(onCancelRun, each)
+            StudioButton(
+                onClick = { scope.launch { com.abrah.nightmare.FinishNow.ask() } },
+                enabled = com.abrah.nightmare.FinishNow.enabled,
+                shape = RoundedCornerShape(12.dp),
+                modifier = each,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                Text(stringResource(R.string.finish_now), fontWeight = FontWeight.Medium, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            }
         }
+    } else if (busy && onCancelRun != null) {
+        CancelRunButton(onCancelRun, runModifier)
     } else {
         StudioButton(
             onClick = onRun,
