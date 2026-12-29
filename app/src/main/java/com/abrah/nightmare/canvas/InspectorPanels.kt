@@ -2,6 +2,7 @@ package com.abrah.nightmare.canvas
 
 import com.abrah.nightmare.ui.HintIconButton
 import com.abrah.nightmare.ui.IconHintBubble
+import com.abrah.nightmare.ui.StudioTextField
 import com.abrah.nightmare.ui.iconHint
 import com.abrah.nightmare.ui.rememberIconHint
 import com.abrah.nightmare.ui.studio
@@ -56,15 +57,12 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Checkbox
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.material3.Text
@@ -858,7 +856,7 @@ internal fun DescribeToggle(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        androidx.compose.material3.CircularProgressIndicator(Modifier.size(24.dp))
+                        com.abrah.nightmare.ui.StudioCircularProgress(Modifier.size(24.dp))
                         Text(stringResource(R.string.describe_working), style = MaterialTheme.typography.bodyMedium)
                     }
                     // ⭐ The vision model's answer as it is written (GitHub #120): tens of seconds of a bare spinner read as a hang.
@@ -881,14 +879,16 @@ internal fun DescribeToggle(
         )
         else -> AlertDialog(
             onDismissRequest = close,
-            title = { Text(stringResource(R.string.describe_action)) },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.describe_action), modifier = Modifier.weight(1f, fill = false))
+                    if (negative) com.abrah.nightmare.ui.InfoBubble(stringResource(R.string.describe_action), stringResource(R.string.describe_flaws_hint))
+                }
+            },
             text = {
                 // ⚠ Scrolls: an AlertDialog does not scroll its own text slot (as [BatchSheet]).
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (negative) Text(
-                        stringResource(R.string.describe_flaws_hint), style = NoteTextStyle,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    ) else {
+                    if (!negative) {
                     val words = mapOf(
                         com.abrah.nightmare.DescribeMode.SHORT to stringResource(R.string.describe_short),
                         com.abrah.nightmare.DescribeMode.DETAILED to stringResource(R.string.describe_detailed),
@@ -899,9 +899,10 @@ internal fun DescribeToggle(
                     val vision = mode.vision != null
                     Chooser(
                         label = stringResource(R.string.describe_length),
-                        hint = stringResource(
+                        hint = stringResource(R.string.describe_vlm_hint).takeIf { vision },
+                        note = stringResource(
                             when {
-                                vision -> R.string.describe_vlm_hint
+                                vision -> R.string.describe_vlm_hint_short
                                 mode == com.abrah.nightmare.DescribeMode.TAGS -> R.string.describe_tags_hint
                                 else -> R.string.describe_words_hint
                             },
@@ -1079,7 +1080,7 @@ private fun EnhanceWindow(
                 } else {
                     PromptModelLine(picture = false, onGetPromptModel = onGetPromptModel, beforeOffer = onClose)
                 }
-                androidx.compose.material3.OutlinedTextField(
+                StudioTextField(
                     value = text,
                     onValueChange = set,
                     label = { Text(stringResource(family.label)) },
@@ -1188,7 +1189,7 @@ internal fun EnhanceToggle(
             ) {
                 if (text == null) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        androidx.compose.material3.CircularProgressIndicator(Modifier.size(24.dp))
+                        com.abrah.nightmare.ui.StudioCircularProgress(Modifier.size(24.dp))
                         Text(stringResource(R.string.enhance_working), style = MaterialTheme.typography.bodyMedium)
                     }
                     val live by com.abrah.nightmare.vlm.VisionDescriber.live.collectAsState()
@@ -1351,7 +1352,7 @@ internal fun BatchDialog(
                             stringResource(R.string.inspector_sweep_prompts_note, com.abrah.nightmare.BatchParams.MAX_PER_AXIS),
                             style = NoteTextStyle,
                         )
-                        OutlinedTextField(
+                        StudioTextField(
                             value = listText,
                             onValueChange = { listText = it },
                             minLines = 4,
@@ -1370,7 +1371,7 @@ internal fun BatchDialog(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             for (o in widget.options.orEmpty()) {
-                                FilterChip(
+                                com.abrah.nightmare.ui.StudioFilterChip(
                                     selected = o in chosen,
                                     onClick = {
                                         chosen = if (o in chosen) chosen - o else chosen + o
@@ -1668,6 +1669,10 @@ internal class KeptPictures<K>(private val maxEntries: Int, private val maxBytes
 internal fun Widget.localizedHint(): String? =
     hintRes?.let { stringResource(it, *hintArgs.toTypedArray()) } ?: hint
 
+/** ⭐ [Widget.noteRes], the line that stays visible. */
+@Composable
+internal fun Widget.localizedNote(): String? = noteRes?.let { stringResource(it) }
+
 @Composable
 internal fun String.localizedKnobLabel(): String = knobLabel(LocalContext.current)
 
@@ -1800,7 +1805,7 @@ private fun DrawPanel(
     if (l == null) {
         Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
             if (unreadable) Text(stringResource(R.string.objects_this_unreadable), color = MaterialTheme.colorScheme.error)
-            else androidx.compose.material3.CircularProgressIndicator()
+            else com.abrah.nightmare.ui.StudioCircularProgress()
         }
     } else {
         DrawPanelBody(l.first, l.second, onSave, title, note, scroll)
@@ -1819,10 +1824,11 @@ internal fun DrawPanelBody(
 ) {
     // ⚠ Scrolls on a short phone; the canvas consumes its own drag, so drawing never scrolls.
     Column(if (scroll) Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()) else Modifier) {
-        DrawWindow(photo = photo, existing = layer, onSave = onSave, title = title)
-        note?.let {
-            Text(it, style = NoteTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
-        }
+        com.abrah.nightmare.ui.NameWithInfo(
+            title ?: stringResource(R.string.draw_title), note, Modifier.padding(horizontal = 16.dp),
+            style = if (title != null) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleSmall,
+        )
+        DrawWindow(photo = photo, existing = layer, onSave = onSave)
     }
 }
 
@@ -1885,7 +1891,7 @@ internal fun LoraSuggestions(
             .padding(vertical = 2.dp),
     ) {
         for (f in found) {
-            androidx.compose.material3.SuggestionChip(
+            com.abrah.nightmare.ui.StudioSuggestionChip(
                 onClick = { onPick(f) },
                 label = { Text(f.substringBeforeLast('.'), style = MaterialTheme.typography.labelMedium, maxLines = 1) },
             )
@@ -1923,7 +1929,7 @@ internal fun TagSuggestions(value: TextFieldValue, onPick: (IntRange, String) ->
             .padding(vertical = 2.dp),
     ) {
         for (s in found) {
-            androidx.compose.material3.SuggestionChip(
+            com.abrah.nightmare.ui.StudioSuggestionChip(
                 onClick = { onPick(range, s.tag) },
                 label = {
                     Text(

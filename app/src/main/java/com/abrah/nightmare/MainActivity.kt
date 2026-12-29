@@ -37,7 +37,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -756,11 +755,10 @@ fun HarnessScreen(
             runCards = vm.runOnSpec.let { spec ->
                 com.abrah.nightmare.canvas.RunCards(
                     vm.deviceCaps, spec, route = spec?.let { com.abrah.nightmare.ui.routeOf(it, vm.deviceCaps) }.orEmpty(),
-                    onDevice = { vm.setDeviceInfoVisible(true) }, onRunOn = vm::setRunOn,
+                    onDevice = { vm.setDeviceInfoVisible(true) }, onRunOn = vm::setRunOn, onDecoder = vm::setDecoder,
                     canChoose = !vm.working,
                     modes = com.abrah.nightmare.ui.stepModes(vm.runModes), modesOf = spec?.let { com.abrah.nightmare.MossModes.nameOf(it) }.orEmpty(),
-                    steps = vm.runSteps, changed = vm.modeChange?.takeIf { it.first == spec?.id }?.second,
-                    onMode = { vm.setRunMode(it.id, it.label) },
+                    onMode = { vm.setRunMode(it.id) },
                     onDownloadMode = { m -> com.abrah.nightmare.ModelCatalog.byId(m.id)?.let(vm::installModel) },
                 )
             },
@@ -872,7 +870,6 @@ fun HarnessScreen(
                     }
                 },
             onSetModel = vm::setNodeModel,
-            modeAsk = vm.modeAsk, onModeAsk = vm::answerMode,
             plannedLoads = vm.plannedLoads,
             pendingSwap = vm.pendingSwap,
             onConfirmSwap = vm::confirmSwap,
@@ -921,7 +918,7 @@ fun HarnessScreen(
     // 2026-10-10, reversing Violet Studio's destinations-under-the-shell of 2026-10-08).
     // ⚠ The sheet handles Back itself (its Dialog's dismiss), so the gesture never leaves the app.
     if (vm.libraryOpen) {
-        com.abrah.nightmare.ui.PullDownSheet(onDismiss = vm::closeLibrary, onMenu = { drawerOpen = true }, overlay = sidebar) {
+        com.abrah.nightmare.ui.PullDownSheet(onDismiss = vm::closeLibrary, onMenu = { drawerOpen = true }, overlay = sidebar, listToBar = true) {
             // ⭐⭐ Asked AT the first Download, not at launch: that is the
             // moment the answer means something. Android 13+ drops every
             // notification silently without it, and the shade is where a
@@ -980,6 +977,7 @@ fun HarnessScreen(
                     ModelsScreen(
                         onRename = vm::renameModel,
                         onRunOn = vm::setRunOn,
+                        onDecoder = vm::setDecoder,
                         onRunOnMusic = vm::setMusicRunOn,
                         onTestNpu = { vm.diagnoseBlank(it.id) },
                         onToggleSpeed = vm::toggleMossSpeed,
@@ -1109,6 +1107,7 @@ fun HarnessScreen(
                         onToggleFavourite = vm::toggleResultFavourite,
                         thumbnailFor = vm::thumbnailFor,
                         onOpenFlow = { vm.openResultFlow(it.id) },
+                        canOpenFlow = !vm.renderingNow,
                         transferFor = vm::infoTransferFor,
                         diagnoseFor = vm::diagnoseFor,
                         logFor = vm::runLogOf,
@@ -1179,12 +1178,10 @@ fun HarnessScreen(
             vm.viewingResult?.let { _ ->
                 if (vm.viewingSet.isNotEmpty()) androidx.compose.ui.window.Dialog(
                     onDismissRequest = { vm.closeResult() },
-                    properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+                    properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
                 ) {
-                    // ⚠ Sized by the window's real frame, not the display —
-                    // the full-height Dialog trap ([rememberDialogHeight]).
-                    val viewerHeight = com.abrah.nightmare.canvas.rememberDialogHeight()
-                    Box(Modifier.fillMaxWidth().height(viewerHeight)) { com.abrah.nightmare.ui.ResultViewer(
+                    // ⚠ The viewer's own `navigationBarsPadding()` is 0 inside a dialog, so its buttons are kept clear of the bar here.
+                    Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black).padding(com.abrah.nightmare.ui.fullScreenDialogPadding())) { com.abrah.nightmare.ui.ResultViewer(
                         onToggleFavourite = vm::toggleResultFavourite,
                         items = vm.viewingSet,
                         startIndex = vm.viewingIndex,
@@ -1202,6 +1199,7 @@ fun HarnessScreen(
                         logFor = vm::runLogOf,
                         onDismiss = { vm.closeResult() },
                         onOpenFlow = { r -> vm.closeResult(); vm.openResultFlow(r.id) },
+                        canOpenFlow = !vm.renderingNow,
                         onDelete = { r -> vm.deleteResult(r.id) },
                         onSave = { r -> vm.saveResultsToGallery(listOf(r.id)) },
                         onShare = { r -> vm.shareResultImage(r.id) },
@@ -1471,8 +1469,8 @@ internal fun MissingModelDialog(m: HarnessViewModel.MissingModel, vm: HarnessVie
                     }
                 )
                 if (progress != null) {
-                    androidx.compose.material3.LinearProgressIndicator(
-                        progress = { progress.fraction },
+                    com.abrah.nightmare.ui.StudioLinearProgress(
+                        { progress.fraction },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     val (done1, total1) = com.abrah.nightmare.ui.progressSizes(progress.done, progress.total, inGb)
@@ -1618,8 +1616,8 @@ private fun SampleProgress(progress: Pair<Int, Int>) {
             style = MeasureTextStyle,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        LinearProgressIndicator(
-            progress = { if (total > 0) step.toFloat() / total else 0f },
+        com.abrah.nightmare.ui.StudioLinearProgress(
+            { if (total > 0) step.toFloat() / total else 0f },
             modifier = Modifier.fillMaxWidth(),
         )
     }
@@ -1767,7 +1765,6 @@ private fun Op(label: String, busy: Boolean, modifier: Modifier, onClick: () -> 
         onClick = onClick,
         enabled = !busy,
         modifier = modifier,
-        shape = RoundedCornerShape(12.dp),
         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 12.dp),
     ) { Text(label, fontSize = 13.sp) }
 }
@@ -1783,7 +1780,6 @@ private fun Stub(
         onClick = { onNotWired(op, step) },
         enabled = !busy,
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
         colors = ButtonDefaults.outlinedButtonColors(
             contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         ),

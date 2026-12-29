@@ -40,10 +40,8 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -194,6 +192,24 @@ internal fun toolsOf(tools: List<ModelHit>, kind: ToolKind): List<ModelHit> = to
 internal fun installedTools(tools: List<ModelHit>): List<ModelHit> =
     tools.filter { h -> h.tool?.second?.let { it.installed || (it.partial && it.progress == null) } == true }
 
+/** ⭐ How the installed models and tools are listed (the user, 2026-12-28); [IN_USE] is the list as it was: the model in use, then the catalogue's order. */
+internal enum class InstalledSort(val label: Int) { IN_USE(R.string.mb_sort_in_use), LARGEST(R.string.mb_sort_largest) }
+
+/** ⭐ [items] as [sort] lists them, by the size each one's card SAYS; equal ones keep their order. */
+internal fun <T> InstalledSort.of(items: List<T>, shown: (T) -> Long): List<T> =
+    if (this == InstalledSort.LARGEST) items.sortedByDescending(shown) else items
+
+/** ⭐ The size on its card, what an installed one is sorted by. */
+internal fun ModelHit.shownBytes(): Long = tool?.second?.shownBytes ?: onDisk
+
+/** ⭐ The size on the card of a checkpoint: what it takes, or what a download brings. Null where there is neither. */
+internal fun ModelRow.shownBytes(): Long? = when {
+    installed -> onDisk
+    // ⚠ An import Repair cannot help has no size to download.
+    partial && (!spec.isCustom || repairable) -> fetchBytes
+    else -> build?.bytes
+}
+
 /** ⚠ What they take together. The IP-Adapters share one folder and each row holds its whole size ([ToolRow.sharedDisk]): counted once. */
 internal fun toolBytes(tools: List<ModelHit>): Long {
     val rows = tools.mapNotNull { it.tool?.second }
@@ -256,7 +272,7 @@ fun archLabel(arch: Int): String = when {
  */
 const val S_CHIPS_LABEL = "8s Gen 3+"
 
-/** ⭐ ...and a flow only its 8 Gen 1 route opens ([com.abrah.nightmare.canvas.Recipe.gen1Model]). ⚠ Not "8 Gen 1+": the 8 Gen 2 has no such route. */
+/** ⭐ ...and a flow only its 8 Gen 1 route opens ([com.abrah.nightmare.canvas.Recipe.gen1Model]). ⚠ "8 Gen 1+" is for a newer phone to read ([fromGen1]). */
 const val GEN1_LABEL = "8 Gen 1"
 
 /** ⭐ ...and a faster file only the 8 Elite is offered ([com.abrah.nightmare.ModelSpec.fasterOf]). ⚠ Not "8 Elite+": no newer chip has run one. */
@@ -274,9 +290,20 @@ const val V73_FP16_LABEL = "8 Gen 2, 7+ Gen 3, 8 Gen 3+"
  */
 const val SWAP_V73_LABEL = "8 Gen 2, 8s Gen 4, 8 Gen 3+"
 
+/** ⭐ ...and our SDXL models, whose smallest file needs 4 MB of it, so the 8s Gen 3 has one too. */
+const val SDXL_V73_LABEL = "8 Gen 2, 8s Gen 3+, 8 Gen 3+"
+
+/**
+ * ⭐ The badge of what every chip from the 8 Gen 1 up runs, read on a newer phone: the 8 Gen 1 by its own route, the rest on the app's
+ * engine. MOSS-Image SFT read "8 Gen 2+" on an S25 (Abraham, 2026-12-28). ⚠ Not on another v69 chip (the 7+ Gen 2): it has no such route,
+ * and "8 Gen 1+" would count it in.
+ */
+private fun fromGen1(floor: Int, gen1: Boolean, caps: com.abrah.nightmare.DeviceProbe.Caps): String =
+    archLabel(if (gen1 && floor == ModelCatalog.DIT_V73_MIN_ARCH && caps.arch >= floor) 69 else floor)
+
 /** ⭐ A flow's chip badge on this phone. */
 internal fun flowChipLabel(r: com.abrah.nightmare.canvas.Recipe, caps: com.abrah.nightmare.DeviceProbe.Caps): String =
-    if (r.gen1RunsOn(caps)) GEN1_LABEL else if (r.closedOnSChip(caps)) V73_FP16_LABEL else if (r.floorOn(caps) != r.minArch) S_CHIPS_LABEL else archLabel(r.minArch)
+    if (r.gen1RunsOn(caps)) GEN1_LABEL else if (r.closedOnSChip(caps)) V73_FP16_LABEL else if (r.floorOn(caps) != r.minArch) S_CHIPS_LABEL else fromGen1(r.minArch, r.gen1Model != null, caps)
 
 /**
  * ⭐ A model's: the LOWEST floor of any build ([StatusLine]). ⭐ ...or [GEN1_LABEL] where only its 8 Gen 1 route runs it
@@ -286,7 +313,7 @@ internal fun flowChipLabel(r: com.abrah.nightmare.canvas.Recipe, caps: com.abrah
  */
 internal fun modelChipLabel(spec: ModelSpec, caps: com.abrah.nightmare.DeviceProbe.Caps, oneOfModes: Boolean = false): String? =
     // ⭐ A card that stands for every mode of a model: the chips the model runs on, not Fast's one ([com.abrah.nightmare.MossModes]).
-    if (oneOfModes && spec.fasterOf != null) modelChipLabel(ModelCatalog.byId(spec.fasterOf) ?: spec, caps)
+    if (oneOfModes && spec.fasterOf != null) modelChipLabel(ModelCatalog.byId(spec.fasterOf)!!, caps, oneOfModes = true)
     else if (spec.hexOnly) GEN1_LABEL
     else if (spec.fasterOf != null) ELITE_LABEL
     else if (spec.buildFor(caps) != null && !routeOf(spec, caps).startsWith("NPU")) null
@@ -294,10 +321,13 @@ internal fun modelChipLabel(spec: ModelSpec, caps: com.abrah.nightmare.DevicePro
     // ⚠ "8s Gen 3+" only when no build opens v73 to every chip: SD 1.5 Swap has one, and its 8s build is not for the 8s Gen 3.
     else if (spec.builds.any { it.noFp16RunsOn(caps) } && spec.builds.none { it.minArch <= ModelCatalog.DIT_V73_MIN_ARCH }) S_CHIPS_LABEL
     else if (spec.closedOnSChip(caps)) V73_FP16_LABEL
-    // ⭐ Iris needs the right 16-bit unit too ([com.abrah.nightmare.ModelSpec.chipBlocked]).
-    else if (spec.family == Family.IRIS && caps.arch == ModelCatalog.DIT_V73_MIN_ARCH && caps.ditNoHmx) V73_FP16_LABEL
-    else if (caps.arch == ModelCatalog.DIT_V73_MIN_ARCH && spec.builds.any { it.tier == ModelCatalog.TIER_SWAP_V73 } && spec.builds.none { it.runsOn(caps) }) SWAP_V73_LABEL
-    else archLabel(spec.builds.minOfOrNull { it.minArch } ?: spec.minHtpArch)
+    else if (caps.arch == ModelCatalog.DIT_V73_MIN_ARCH && spec.builds.any { it.tier == ModelCatalog.TIER_SWAP_V73 } && spec.builds.none { it.runsOn(caps) })
+        (if (spec.builds.any { it.tier == ModelCatalog.TIER_SDXL_4MB }) SDXL_V73_LABEL else SWAP_V73_LABEL)
+    // ⭐ A card that stands for every mode: one mode with the route is enough (6 to 8 steps, for MOSS-Image SFT).
+    else fromGen1(
+        spec.builds.minOfOrNull { it.minArch } ?: spec.minHtpArch,
+        (if (oneOfModes) com.abrah.nightmare.MossModes.all(spec) else listOf(spec)).any(com.abrah.nightmare.HexAnima::runsOnGen1), caps,
+    )
 
 /** ⭐ Which group a family sits in on the Family menu. */
 fun Family.isModern(): Boolean = dit
@@ -412,7 +442,7 @@ internal fun SearchBox(
     /** ⭐ Enter — the LoRA browser searches at once instead of waiting out its debounce. */
     onSubmit: (() -> Unit)? = null,
 ) {
-    OutlinedTextField(
+    StudioTextField(
         value = query,
         onValueChange = onQuery,
         modifier = modifier.fillMaxWidth(),
@@ -442,10 +472,12 @@ internal fun SearchBox(
 @Composable
 internal fun Badge(text: String, color: Color? = null) {
     val c = color ?: MaterialTheme.colorScheme.onSurfaceVariant
+    val scheme = MaterialTheme.colorScheme
+    val onTint = if (color != null && LocalMaterial3.current) remember(color, scheme) { scheme.readableOnTint(color) } else c
     Text(
         text,
         style = MaterialTheme.typography.labelMedium,
-        color = c,
+        color = onTint,
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
             .background(if (color != null) c.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHighest)
@@ -582,7 +614,14 @@ private fun BrowserMenu(label: String, rows: @Composable (close: () -> Unit) -> 
 }
 
 @Composable
-internal fun SectionHeader(text: String, collapsed: Boolean? = null, onToggle: (() -> Unit)? = null) {
+internal fun SectionHeader(
+    text: String,
+    collapsed: Boolean? = null,
+    /** ⭐ What the section has of its own, right of its name (the installed models' sort). */
+    trailing: (@Composable () -> Unit)? = null,
+    /** ⚠ LAST: callers pass it as the block after the brackets. With [trailing] last, that block was DRAWN: it ran on every frame. */
+    onToggle: (() -> Unit)? = null,
+) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -598,6 +637,7 @@ internal fun SectionHeader(text: String, collapsed: Boolean? = null, onToggle: (
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f),
         )
+        trailing?.invoke()
         if (collapsed != null) {
             Icon(
                 if (collapsed) Icons.Filled.KeyboardArrowRight else Icons.Filled.KeyboardArrowDown,
@@ -619,6 +659,9 @@ internal fun SectionHeader(text: String, collapsed: Boolean? = null, onToggle: (
  * ⚠ Delete lives in ⋮. On the model in use it stops the backend first and selects another
  * ([com.abrah.nightmare.ModelInstaller.delete], GitHub #56).
  */
+/** ⭐ Over a card's name where a ⋮ stands beside it: the name's own 8 in the ⋮'s 40 dp line bring the rest, so names start at one height with or without a ⋮. */
+private val CARD_TOP_MENU = 4.dp
+
 /**
  * ⭐ Whether a Use button is live, provided by `MainActivity` from [com.abrah.nightmare.HarnessViewModel.canUse].
  * ⚠ Not `busy`: that includes a download, and a run goes ahead beside a download since GitHub #68, so Use must too
@@ -656,42 +699,41 @@ internal fun ModelCardV2(
         ),
         border = if (row.selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)) else null,
     ) {
-        Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = if (why == null) 12.dp else 4.dp)) {
-            Row(verticalAlignment = Alignment.Top) {
-                Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                    Text(
-                        row.name ?: spec.label,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = if (dim) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                    )
-                    FlowRow(
-                        Modifier.padding(top = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Badge(spec.family.label, familyColor(spec.family))
-                        Badge("${spec.native.width}×${spec.native.height}")
-                        // ⭐ NPU, GPU or CPU on this phone ([routeOf]).
-                        // ⚠ Not where it cannot run: "NPU INT8" stood on a card under "Not for this phone" (GitHub #226).
-                        if (!row.unsupported()) Badge(routeOf(spec, com.abrah.nightmare.DeviceProbe.caps()))
-                        if (spec.isInpaintModel()) Badge(stringResource(R.string.mb_kind_inpaint), MaterialTheme.colorScheme.primary)
-                        // ⭐ What a Swap conversion takes per render ([ModelFeatures]) — what its node offers.
-                        if (spec.family == Family.SD15_SWAP || spec.family == Family.SDXL_SWAP) {
-                            if (ModelFeatures.LORA in spec.featureSet) Badge("LoRA")
-                            if (ModelFeatures.CONTROLNET in spec.featureSet) Badge(stringResource(R.string.cn_label))
-                            if (ModelFeatures.IP_ADAPTER in spec.featureSet) Badge(stringResource(R.string.ip_label))
-                        }
-                        if (spec.isCustom && !row.fromLocalDream) Badge(stringResource(R.string.mb_sub_imported))
-                        // ⭐ An import running the built-in's 8-step LoRA ([com.abrah.nightmare.CustomModels.mossSpeedOn]).
-                        if (spec.isCustom && spec.ownLora != null) Badge(stringResource(R.string.mb_badge_8steps), MaterialTheme.colorScheme.primary)
-                        // ⭐ Converted by a community member, hosted on their page ([ModelCatalog.communityModels]).
-                        if (spec.community) Badge(stringResource(R.string.mb_sub_community), MaterialTheme.colorScheme.tertiary)
-                        // ⭐ MiniMax-H3-Image's licence asks for its name on the product, as H3's video card shows H3's.
-                        if (spec.family == com.abrah.nightmare.Family.H3IMAGE) Badge(stringResource(R.string.mb_powered_h3img))
-                        if (row.fromLocalDream) Badge(stringResource(R.string.mb_local_dream), MaterialTheme.colorScheme.tertiary)
-                    }
-                }
+        Column(Modifier.padding(start = 16.dp, end = 8.dp, top = CARD_TOP_MENU, bottom = if (why == null) 12.dp else 4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    row.name ?: spec.label,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (dim) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp).padding(vertical = 8.dp),
+                )
                 ModelMenu(row, busy, onInstall, onDelete, onRename, onTestNpu, onToggleSpeed, onRunOn)
+            }
+            FlowRow(
+                Modifier.padding(end = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Badge(spec.family.label, familyColor(spec.family))
+                Badge("${spec.native.width}×${spec.native.height}")
+                // ⭐ NPU, GPU or CPU on this phone ([routeOf]).
+                // ⚠ Not where it cannot run: "NPU INT8" stood on a card under "Not for this phone" (GitHub #226).
+                if (!row.unsupported()) Badge(routeOf(spec, com.abrah.nightmare.DeviceProbe.caps()))
+                if (spec.isInpaintModel()) Badge(stringResource(R.string.mb_kind_inpaint), MaterialTheme.colorScheme.primary)
+                // ⭐ What a Swap conversion takes per render ([ModelFeatures]) — what its node offers.
+                if (spec.family == Family.SD15_SWAP || spec.family == Family.SDXL_SWAP) {
+                    if (ModelFeatures.LORA in spec.featureSet) Badge("LoRA")
+                    if (ModelFeatures.CONTROLNET in spec.featureSet) Badge(stringResource(R.string.cn_label))
+                    if (ModelFeatures.IP_ADAPTER in spec.featureSet) Badge(stringResource(R.string.ip_label))
+                }
+                if (spec.isCustom && !row.fromLocalDream) Badge(stringResource(R.string.mb_sub_imported))
+                // ⭐ An import running the built-in's 8-step LoRA ([com.abrah.nightmare.CustomModels.mossSpeedOn]).
+                if (spec.isCustom && spec.ownLora != null) Badge(stringResource(R.string.mb_badge_8steps), MaterialTheme.colorScheme.primary)
+                // ⭐ Converted by a community member, hosted on their page ([ModelCatalog.communityModels]).
+                if (spec.community) Badge(stringResource(R.string.mb_sub_community), MaterialTheme.colorScheme.tertiary)
+                // ⭐ MiniMax-H3-Image's licence asks for its name on the product, as H3's video card shows H3's.
+                if (spec.family == com.abrah.nightmare.Family.H3IMAGE) Badge(stringResource(R.string.mb_powered_h3img))
+                if (row.fromLocalDream) Badge(stringResource(R.string.mb_local_dream), MaterialTheme.colorScheme.tertiary)
             }
             Row(
                 Modifier.fillMaxWidth().padding(top = 8.dp),
@@ -700,11 +742,15 @@ internal fun ModelCardV2(
                 StatusLine(row, Modifier.weight(1f))
                 ModelAction(row, busy, onInstall, onCancel, onUse)
             }
+            // ⭐ MOSS-Image SFT's newer weights, the only picture model with one ([ModelRow.updateBytes]).
+            if (row.updateBytes > 0 && row.installed && row.progress == null) UpdateRow(
+                stringResource(R.string.moss_update_note, addonSize(row.updateBytes)), row.queued, enabled = !busy || row.queueable,
+            ) { onInstall(row.updateSpec ?: spec) }
             row.progress?.let { p ->
                 if (p.total > 0) {
-                    LinearProgressIndicator(progress = { p.fraction }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp, end = 8.dp))
+                    StudioLinearProgress({ p.fraction }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp, end = 8.dp))
                 } else {
-                    LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp, end = 8.dp))
+                    StudioLinearProgress(null, Modifier.fillMaxWidth().padding(top = 8.dp, end = 8.dp))
                 }
                 val phase = com.abrah.nightmare.phaseText(androidx.compose.ui.platform.LocalContext.current, p.phase)
                 Text(
@@ -825,9 +871,7 @@ internal fun cardLine(row: ModelRow, caps: com.abrah.nightmare.DeviceProbe.Caps)
         )
         // ⭐ A DiT model on v85: its engine is not built for that NPU yet ([com.abrah.nightmare.ModelSpec.noEngineFor]).
         spec.noEngineFor(caps) -> Refusal(R.string.dit_no_engine_arch, listOf(caps.arch))
-        // ⭐ ...and Iris where nobody has run it: what it lacks, not "every test there gave noise" ([com.abrah.nightmare.ModelSpec.fp16Refused]).
-        spec.fp16Refused(caps) -> Refusal(R.string.video_fp16_blocked, listOf(spec.label))
-        // ⭐ Installed or not ([com.abrah.nightmare.ModelSpec.chipBlocked]): Iris on an 8s Gen 3/4.
+        // ⭐ Installed or not ([com.abrah.nightmare.ModelSpec.chipBlocked]).
         spec.chipBlocked(caps) -> Refusal(R.string.dit_chip_blocked, listOf(chip))
         row.ramTight -> Refusal(R.string.ram_tight)
         spec.isCustom && row.missing.isNotEmpty() -> Refusal(R.string.incomplete_missing, listOf(row.missing.joinToString()))
@@ -854,13 +898,7 @@ private fun StatusLine(row: ModelRow, modifier: Modifier) {
         (spec.isCustom || row.partial) && row.progress == null -> MaterialTheme.colorScheme.error to stringResource(R.string.mb_status_incomplete)
         else -> MaterialTheme.colorScheme.onSurfaceVariant to stringResource(R.string.mb_status_not_installed)
     }
-    val size = when {
-        row.installed -> gb2(row.onDisk)
-        // ⚠ An import Repair cannot help has no size to download.
-        row.partial && (!spec.isCustom || row.repairable) -> gb2(row.fetchBytes)
-        row.build != null -> gb2(row.build.bytes)
-        else -> null
-    }
+    val size = row.shownBytes()?.let(::gb2)
     Column(modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (!spec.isCustom && chip != null) {
@@ -876,12 +914,26 @@ private fun StatusLine(row: ModelRow, modifier: Modifier) {
             )
         }
         // ⚠ The facts the old card said in words, kept where they matter.
-        val note = when {
-            spec.id == com.abrah.nightmare.HexAnima.MOSS_Q8_ID -> stringResource(R.string.moss_q8_note)
-            else -> cardLine(row, com.abrah.nightmare.DeviceProbe.caps())?.let { stringResource(it.res, *it.args.toTypedArray()).trim().removePrefix("·").trim() }
-        }
+        val line = cardLine(row, com.abrah.nightmare.DeviceProbe.caps())
+        val full = line?.let { stringResource(it.res, *it.args.toTypedArray()).trim().removePrefix("·").trim() }
+        val short = when (line?.res) {
+            R.string.dit_i8_hmx -> R.string.dit_i8_hmx_short
+            R.string.dit_no_hmx -> R.string.dit_no_hmx_short
+            else -> null
+        }?.let { stringResource(it, *line!!.args.toTypedArray()) }
+        val note = if (spec.id == com.abrah.nightmare.HexAnima.MOSS_Q8_ID) stringResource(R.string.moss_q8_note) else short ?: full
         note?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (it == short && full != null) InfoBubble(spec.label, full)
+            }
+        }
+        // ⭐ What Download accepts, before it, as on the add-on cards ([downloadTerms]).
+        downloadTerms(spec)?.takeIf { !row.installed && row.build != null }?.let {
+            Text(stringResource(it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -1058,8 +1110,6 @@ internal fun AddonCard(
     /** Some files present, some not: an "Incomplete" dot and Repair. */
     partial: Boolean = false,
     unsupportedNote: String? = null,
-    /** ⭐ False: [detail] stays written on the card. Only where a tool is offered beside the work it is for ([ToolCard]), never in Models. */
-    detailInInfo: Boolean = true,
     /** ⭐ What a person agrees to by tapping Download ([downloadTerms]): on the card while it is not installed, never only behind the (i). */
     terms: String? = null,
     /** ⭐ A plain line over the status, on a card that works ([int8VideoNote]). */
@@ -1084,40 +1134,28 @@ internal fun AddonCard(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
-        Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = if (why == null) 12.dp else 4.dp)) {
-            Row(verticalAlignment = Alignment.Top) {
-                Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                    // ⭐ What it is, behind the (i) (the user, 2026-12-28: "huge text like this is annoying").
-                    val about = detail?.takeIf { it.isNotBlank() }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            title, style = MaterialTheme.typography.titleMedium,
-                            color = if (unsupportedNote != null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (detailInInfo && about != null) InfoBubble(title, about)
-                    }
-                    if (badges.isNotEmpty()) {
-                        FlowRow(
-                            Modifier.padding(top = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) { badges.forEach { Badge(it) } }
-                    }
-                    about?.takeIf { !detailInInfo }?.let {
-                        Text(
-                            it, style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp),
-                        )
-                    }
-                }
-                if ((installed || partial) && progress == null) {
+        // ⭐ No empty slot where a card has no ⋮: its (i) ends where its Download button ends.
+        val menu = (installed || partial) && progress == null
+        Column(Modifier.padding(start = 16.dp, end = 8.dp, top = if (menu) CARD_TOP_MENU else 12.dp, bottom = if (why == null) 12.dp else 4.dp)) {
+            // ⭐ Name, (i) and ⋮ on one line, whatever the name's height (measured on the S25: the ⋮ hung 8 dp under the (i)).
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // ⭐ What it is, behind the (i) (the user, 2026-12-28: "huge text like this is annoying").
+                NameWithInfo(
+                    title, detail, if (menu) Modifier.weight(1f).padding(end = 8.dp).padding(vertical = 8.dp) else Modifier.weight(1f), enabled = unsupportedNote == null,
+                    style = MaterialTheme.typography.titleMedium, column = true,
+                )
+                if (menu) {
                     DeleteMenu(busy = busy, onDelete = onDelete) { close ->
                         if (runOn != null) RunOnMenuItem(runOn, enabled = !busy) { close(); onRunOn(runOn) }
                         if (musicRunOn != null && installed) RunOnMenuItem(musicRunOn, MUSIC_AUTO, enabled = !busy) { close(); onMusicRunOn() }
                     }
-                } else Spacer(Modifier.width(40.dp))
+                }
             }
+            if (badges.isNotEmpty()) FlowRow(
+                Modifier.padding(top = if (menu) 0.dp else 6.dp, end = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) { badges.forEach { Badge(it) } }
             // ⭐ Over the status and its button, across the whole card: beside the button a line became seven on a 320dp phone.
             listOfNotNull(unsupportedNote ?: note, terms?.takeIf { !installed && onInstall != null }).forEach {
                 Text(
@@ -1156,21 +1194,12 @@ internal fun AddonCard(
                     }
                 }
             }
-            if (update != null && installed && progress == null) {
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        update, style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f).padding(end = 8.dp),
-                    )
-                    if (queued) QueuedButton(onUpdate)
-                    else StudioOutlinedButton(onClick = onUpdate, enabled = !busy || queueable) { Text(stringResource(R.string.update)) }
-                }
-            }
+            if (update != null && installed && progress == null) UpdateRow(update, queued, enabled = !busy || queueable, onUpdate)
             progress?.let { p ->
                 if (p.total > 0) {
-                    LinearProgressIndicator(progress = { p.fraction }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp, end = 8.dp))
+                    StudioLinearProgress({ p.fraction }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp, end = 8.dp))
                 } else {
-                    LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp, end = 8.dp))
+                    StudioLinearProgress(null, Modifier.fillMaxWidth().padding(top = 8.dp, end = 8.dp))
                 }
                 val phase = com.abrah.nightmare.phaseText(androidx.compose.ui.platform.LocalContext.current, p.phase)
                 Text(
@@ -1180,6 +1209,19 @@ internal fun AddonCard(
             }
             why?.let { WhyRow(it) }
         }
+    }
+}
+
+/** ⭐ A newer file of an installed model: what it does better, and its button. */
+@Composable
+private fun UpdateRow(text: String, queued: Boolean, enabled: Boolean, onUpdate: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text, style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f).padding(end = 8.dp),
+        )
+        if (queued) QueuedButton(onUpdate)
+        else StudioOutlinedButton(onClick = onUpdate, enabled = enabled) { Text(stringResource(R.string.update)) }
     }
 }
 
@@ -1212,7 +1254,7 @@ internal fun FamilyHeader(family: Family, count: Int, note: String, needs: Strin
  * 2026-12-28); ⚠ [needs], the free space an install takes beyond the download, stays in sight.
  */
 @Composable
-internal fun PageHeader(title: String, subtitle: String, color: Color, note: String, needs: String? = null, onBack: () -> Unit) {
+internal fun PageHeader(title: String, subtitle: String, color: Color, note: String?, needs: String? = null, onBack: () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         BackRow(title, subtitle, onBack, info = note) {
             Box(Modifier.padding(end = 8.dp).size(12.dp).clip(CircleShape).background(color))

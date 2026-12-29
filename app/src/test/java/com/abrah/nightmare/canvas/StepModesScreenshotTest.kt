@@ -21,7 +21,6 @@ import com.abrah.nightmare.RunOn
 import com.abrah.nightmare.goldenPath
 import com.abrah.nightmare.ui.LibraryScreen
 import com.abrah.nightmare.ui.LibraryTab
-import com.abrah.nightmare.ui.ModeChange
 import com.abrah.nightmare.ui.ModeContent
 import com.abrah.nightmare.ui.ModelRow
 import com.abrah.nightmare.ui.ModelsScreen
@@ -32,7 +31,7 @@ import com.abrah.nightmare.ui.Radius
 import com.abrah.nightmare.ui.SCREEN_GUTTER
 import com.abrah.nightmare.ui.StepMode
 import com.abrah.nightmare.ui.StudioOutlinedButton
-import com.github.takahirom.roborazzi.captureRoboImage
+import com.abrah.nightmare.drawGolden
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -41,7 +40,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/** ⭐ A model with modes: the card right of the seed, its window's two tabs, and the line after a change. */
+/** ⭐ A model with modes: the card right of the seed and its window's two tabs. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(qualifiers = "w412dp-h900dp-xxhdpi")
@@ -58,19 +57,21 @@ class StepModesScreenshotTest {
     private fun modes(eight: Long = 0, fast: Long = 0, coming: Float? = null) = com.abrah.nightmare.ui.stepModes(listOf(
         MossModes.State(MossModes.FOUR, MossModes.Kind.FOUR, 0L, null, false),
         MossModes.State(MossModes.SIX, MossModes.Kind.SIX, eight, coming, false),
+        // ⭐ Where the parts are missing the phone has the older weights: Full needs the newer.
+        MossModes.State(MossModes.FULL, MossModes.Kind.FULL, if (eight > 0) ModelCatalog.MOSS_SFT_DIT.bytes else 0L, null, false),
         MossModes.State(MossModes.FAST, MossModes.Kind.FAST, fast, null, coming != null),
     ))
 
-    private fun bar(name: String, dark: Boolean = true) = captureRoboImage(filePath = goldenPath(this, name)) {
+    private fun bar(name: String, dark: Boolean = true) = drawGolden(filePath = goldenPath(this, name)) {
         NightmareTheme(darkTheme = dark) { Surface {
             Column(Modifier.padding(SCREEN_GUTTER), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val random = SeedState(null, nodeId = "a"); val locked = random.copy(value = "1312268168")
                 val ram = "RAM 2.8 / 11.6 GB free · CPU 40° GPU 40° NPU 38° · Battery 31°"
-                val card = RunCards(S25_CAPS, four, "NPU INT8", modes = modes(), modesOf = "MOSS-Image SFT", steps = 4)
+                val card = RunCards(S25_CAPS, four, "NPU INT8", modes = modes(), modesOf = "MOSS-Image SFT")
+                val six = card.copy(spec = sft); val full = card.copy(spec = ModelCatalog.byId(MossModes.FULL)!!); val fast = card.copy(spec = ModelCatalog.byId(MossModes.FAST)!!)
                 for ((seed, cards, r) in listOf(
                     Triple(random, card, null), Triple(locked, card, null), Triple(random, card, ram),
-                    Triple(random, card.copy(steps = 6, changed = ModeChange(4 to 6, 1.0 to 1.0)), null),
-                    Triple(locked, card.copy(steps = 6, changed = ModeChange(4 to 6, 1.0 to 1.0)), ram),
+                    Triple(locked, six, null), Triple(random, six, ram), Triple(locked, full, null), Triple(locked, fast, null),
                     // A model with one way to run: as before.
                     Triple(random, RunCards(S25_CAPS, ModelCatalog.byId("z_image_turbo"), "NPU INT8"), null),
                 )) PanelCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(PANEL_PAD)) { SeedChipRow(listOf(seed), {}, emptyList(), {}, r, cards) } }
@@ -84,31 +85,17 @@ class StepModesScreenshotTest {
     @Test @Config(qualifiers = "w320dp-h1000dp-xxhdpi") fun barAt320() = bar("modes-bar-w320")
 
     /** The window as [com.abrah.nightmare.ui.ModeDialog] has it, drawn in place: Roborazzi cannot reach a dialog. */
-    private fun window(name: String, tab: Int, dark: Boolean, eight: Long = 0, fast: Long = 0, coming: Float? = null) = captureRoboImage(filePath = goldenPath(this, name)) {
+    private fun window(name: String, tab: Int, dark: Boolean, eight: Long = 0, fast: Long = 0, coming: Float? = null) = drawGolden(filePath = goldenPath(this, name)) {
         NightmareTheme(darkTheme = dark) { Surface {
             Surface(Modifier.padding(16.dp), shape = RoundedCornerShape(Radius.sheet), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                 Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     Text("MOSS-Image SFT", style = MaterialTheme.typography.headlineSmall)
-                    ModeContent(four, S25_CAPS, RunOn.AUTO, modes(eight, fast, coming), four.id, tab, {}, {}, {}, {})
+                    ModeContent(four, S25_CAPS, RunOn.AUTO, false, modes(eight, fast, coming), four.id, tab, {}, {}, {}, {}, {})
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { StudioOutlinedButton(onClick = {}) { Text(stringResource(R.string.cancel)) } }
                 }
             }
         } }
     }
-
-    /** Steps and CFG were set by hand before the change. */
-    private fun ask(name: String, dark: Boolean) = captureRoboImage(filePath = goldenPath(this, name)) {
-        NightmareTheme(darkTheme = dark) { Surface {
-            Surface(Modifier.padding(16.dp), shape = RoundedCornerShape(Radius.sheet), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Text(stringResource(R.string.mode_ask_title, stringResource(R.string.mode_8_steps)), style = MaterialTheme.typography.headlineSmall)
-                    com.abrah.nightmare.ui.ModeAskContent(ModeChange(5 to 6, 1.5 to 1.0), {}, {}, {})
-                }
-            }
-        } }
-    }
-    @Test fun askDark() = ask("modes-ask", true)
-    @Test fun askLight() = ask("modes-ask-light", false)
 
     @Test fun steps() = window("modes-steps", 0, true)
     @Test fun stepsLight() = window("modes-steps-light", 0, false)
@@ -126,7 +113,7 @@ class StepModesScreenshotTest {
     @Test @Config(qualifiers = "ja-w360dp-h1000dp-xxhdpi") fun missingInJapanese() = window("modes-missing-ja", 0, true, eight = bytes(ModelCatalog.MOSS_SFT_LORA), fast = bytes("dit.gguf"))
     @Test @Config(qualifiers = "ru-w412dp-h900dp-xxhdpi") fun barInRussian() = bar("modes-bar-ru")
 
-    private fun models(name: String, dark: Boolean, rows: List<ModelRow>) = captureRoboImage(filePath = goldenPath(this, name)) {
+    private fun models(name: String, dark: Boolean, rows: List<ModelRow>) = drawGolden(filePath = goldenPath(this, name)) {
         NightmareTheme(darkTheme = dark) { Surface {
             LibraryScreen(tab = LibraryTab.MODELS, onTab = {}, models = {
                 ModelsScreen(rows = rows, busy = false, error = null, onInstall = {}, onCancel = {}, onDelete = {}, onSelect = {})
@@ -142,5 +129,9 @@ class StepModesScreenshotTest {
     ), S25_CAPS)
 
     @Test @Config(qualifiers = "w412dp-h1300dp-xxhdpi") fun modelsPage() = models("modes-models", true, rows)
+    /** ⭐ The older weights are here: the card offers the newer ones. */
+    @Test @Config(qualifiers = "w360dp-h1300dp-xxhdpi") fun modelsPageUpdate() = models("modes-models-update", true, MossModes.oneCard(listOf(
+        row(four.id, here = true, size = four.builds[1].bytes).copy(updateBytes = ModelCatalog.MOSS_SFT_DIT.bytes), row(MossModes.SIX), row("moss_image_base"),
+    ), S25_CAPS))
     @Test @Config(qualifiers = "w412dp-h1300dp-xxhdpi") fun modelsPageLight() = models("modes-models-light", false, rows)
 }

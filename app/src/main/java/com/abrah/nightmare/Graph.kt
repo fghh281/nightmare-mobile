@@ -288,6 +288,13 @@ data class ContextKey(
     /** ⭐ This render is steered by a depth picture ([AnimaControl]): the engine takes the weights for it at launch. */
     val control: Boolean = false,
 ) {
+    /**
+     * ⭐ The clip this launch is for: a Wan clip streams when little memory is free AT LAUNCH ([DitMemoryPlan.footprint]).
+     * ⚠ In the body on purpose, so it is no part of the key: free memory falls once the model is loaded, and a key that followed it
+     * would relaunch the backend for the second clip. A copy() loses it, and that launch holds the clip whole, as before.
+     */
+    var clip: DitMemoryPlan.Clip? = null
+
     override fun toString() = "$type/$model/${width}x$height" + (memoryBudget?.let { " (budget $it GiB)" } ?: "") +
         (if (npu) " (NPU)" else "") + (flowShift?.let { " (shift $it)" } ?: "") + (if (plainStart) " (image to image)" else "") +
         (when (snapRef) { 0 -> ""; 1 -> if (snapRefStyle) " (SnapRef, style)" else " (SnapRef)"; else -> " (SnapRef, $snapRef characters)" }) +
@@ -334,7 +341,7 @@ data class Widget(
      */
     val locked: String? = null,
     /**
-     * One line saying what this knob is FOR, shown under the field.
+     * What this knob is FOR, behind the (i) beside its name (the user, 2026-12-28); a line to be seen at once is [noteRes].
      *
      * ⚠ Needed because two nodes can carry a knob of the same name doing
      * different jobs -- `sample` and `vae_encode` both have a `seed`, and only
@@ -342,6 +349,8 @@ data class Widget(
      * expected to infer that from the name.
      */
     val hint: String? = null,
+    /** ⭐ The one short line that stays visible under the control (a time, a limit), where [hintRes] is behind the (i). */
+    @androidx.annotation.StringRes val noteRes: Int? = null,
     /**
      * The values this knob may take, when they are a short fixed set.
      *
@@ -661,6 +670,9 @@ fun nodeNameOf(node: Node, types: Map<String, NodeType> = NODE_TYPES): NodeName 
         // ([SdSampler.jobFor]). The family is the half a person can also read
         // off the checkpoint field, so it is the half that gives way.
         NodeName(sampler.jobFor(node), sampler.family.label)
+    } else if (type != null && node.type in VIDEO_SAMPLER_TYPES && isAutoNodeId(node.id, types)) {
+        // ⭐ The video, H3 and Music nodes the same: "Text to video", not "video" (2026-12-29). Their titles carry no family.
+        NodeName(title, null)
     } else {
         NodeName(node.id, title.takeIf { it != node.id })
     }

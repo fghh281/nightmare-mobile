@@ -77,7 +77,11 @@ open class RecommendedScreenshotTest {
 
     private fun text(id: Int, vararg a: Any) = ctx.getString(id, *a)
     private fun count(t: String) = rule.onAllNodesWithText(t).fetchSemanticsNodes().size
-    private fun scrollTo(t: String) = rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(t))
+    /** ⚠ To the whole list row that holds [t], not to the words alone: Compose's tests (1.13, not 1.7) stop at the words. */
+    private fun scrollTo(t: String) {
+        val row = androidx.compose.ui.test.hasParent(hasScrollToNodeAction()) and androidx.compose.ui.test.hasAnyDescendant(hasText(t))
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(row or hasText(t))
+    }
 
     @Test
     @Config(qualifiers = "+h2300dp")
@@ -139,7 +143,7 @@ open class RecommendedScreenshotTest {
                 })
             }
             assertEquals(2, count(text(R.string.wan_int8_experimental, "8s Gen 3")))
-            assertEquals(0, count(text(R.string.dit_i8_hmx, "8s Gen 3")))
+            assertEquals(0, count(text(R.string.dit_i8_hmx_short, "8s Gen 3")))
             capture("models-video-8s")
         } finally {
             DeviceProbe.measuredForTest(null)
@@ -189,11 +193,14 @@ open class RecommendedScreenshotTest {
                     )
                 })
             }
-            rule.onNodeWithText(text(R.string.mb_section_unsupported, 1)).performClick()
-            rule.waitForIdle()
-            assertEquals(1, count(text(R.string.not_on_chip, "8s Gen 3")))
+            // One tap, one turn: open, shut, open.
+            for (shown in listOf(1, 0, 1)) {
+                rule.onNodeWithText(text(R.string.mb_section_unsupported, 1)).performClick()
+                rule.waitForIdle()
+                assertEquals(shown, count(text(R.string.not_on_chip, "8s Gen 3")))
+            }
             assertEquals(1, count(text(R.string.wan_int8_experimental, "8s Gen 3")))
-            assertEquals(0, count(text(R.string.dit_i8_hmx, "8s Gen 3")))
+            assertEquals(0, count(text(R.string.dit_i8_hmx_short, "8s Gen 3")))
             assertEquals(1, count("8 Gen 2+"))
             capture("models-qwen-8s")
         } finally {

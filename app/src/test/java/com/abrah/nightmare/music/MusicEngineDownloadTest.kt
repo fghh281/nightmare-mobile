@@ -42,9 +42,9 @@ class MusicEngineDownloadTest {
     }
 
     /** A program of 7 bytes and a skel of 4, as [zip] makes them. */
-    private fun pack(zip: File, bytes: Long = zip.length(), sha: String = if (zip.isFile) SharedFiles.sha256(zip) else "") = MusicEngine.Pack(
+    private fun pack(zip: File, bytes: Long = zip.length(), sha: String = if (zip.isFile) SharedFiles.sha256(zip) else "", before: Pair<String, Map<String, Long>>? = null) = MusicEngine.Pack(
         "Test engine", "https://github.com/x/test-engine-1.zip", bytes, sha,
-        listOf(Triple(MusicEngine.MAIN, 7L, ""), Triple(skel, 4L, "")), "ci-1", "test-engine", ".test-engine", MusicEngine::jniName,
+        listOf(Triple(MusicEngine.MAIN, 7L, ""), Triple(skel, 4L, "")), "ci-1", "test-engine", ".test-engine", MusicEngine::jniName, before,
     )
 
     @Test fun githubFirstAndTheMirrorSettingHuggingFaceFirst() {
@@ -98,6 +98,60 @@ class MusicEngineDownloadTest {
         assertFalse(MusicEngine.isInstalled(app, p))
     }
 
+    /** ⭐ After an update that brings a new archive: the one from before is an engine still, offline too, and only [MusicEngine.refresh] replaces it. */
+    @Test fun theArchiveBeforeStaysAnEngineUntilTheNewOneCame() {
+        val z = zip("libace_synth.so" to "program", skel to "skel")
+        val old = "https://github.com/x/test-engine-0.zip"
+        val p = pack(z, before = old to mapOf(MusicEngine.MAIN to 5L, skel to 4L))
+        p.dir(app).mkdirs()
+        p.file(app, MusicEngine.MAIN).writeText("older")
+        p.file(app, skel).writeText("skel")
+        p.stamp(app).writeText(old)
+        assertTrue("a song starts with it", MusicEngine.isInstalled(app, p))
+        assertFalse(MusicEngine.isNewest(app, p))
+        MusicEngine.withEngine(app, p, 100, {}, { false }) {}
+        assertEquals("a model's download leaves it", "older", p.file(app, MusicEngine.MAIN).readText())
+        // The new one cannot be had (here for want of space, as with no network an IOException): the old one stays whole and the song goes on.
+        val none = pack(z, bytes = 1L shl 60, before = p.before)
+        assertFalse(MusicEngine.refresh(app, none, { error("nothing was fetched") }))
+        assertTrue(MusicEngine.isInstalled(app, none))
+        assertEquals("older", p.file(app, MusicEngine.MAIN).readText())
+        // A new archive that is not whole changes no file, and one cut off between two renames leaves an engine too.
+        val short = zip("libace_synth.so" to "program")
+        assertThrows(IOException::class.java) { MusicEngine.installFrom(app, pack(short, before = p.before), short) }
+        assertEquals("older", p.file(app, MusicEngine.MAIN).readText())
+        p.file(app, MusicEngine.MAIN).writeText("program")
+        assertTrue(MusicEngine.isInstalled(app, p))
+        assertFalse(MusicEngine.isNewest(app, p))
+        MusicEngine.installFrom(app, p, zip("libace_synth.so" to "program", skel to "skel"))
+        assertTrue(MusicEngine.isNewest(app, p))
+        assertTrue(MusicEngine.refresh(app, p, { error("nothing to fetch") }))
+        // Another older archive, or one with a file cut short, is no engine.
+        p.stamp(app).writeText("https://github.com/x/test-engine-00.zip")
+        assertFalse(MusicEngine.isInstalled(app, p))
+    }
+
+    /** ⭐ Archive 2 is archive 1 with another `yue-synth`: a phone with 1 (1.6.489 to 1.6.491) is asked for nothing. */
+    @Test fun aPhoneWithMusicEngineOneIsAskedForNothing() {
+        val p = MusicEngine.MUSIC
+        assertTrue(p.url.endsWith("/music-engine-2/music-engine-2.zip"))
+        val (url, sizes) = p.before!!
+        assertEquals("https://github.com/AbrahamPaulJ/nightmare-mobile/releases/download/music-engine-1/music-engine-1.zip", url)
+        assertEquals(listOf(MusicEngine.YUE), p.files.filter { sizes[it.first] != it.second }.map { it.first })
+        p.dir(app).mkdirs()
+        for ((n, size) in sizes) sparseFile(p.file(app, n), size)
+        p.stamp(app).writeText(url)
+        assertTrue(MusicEngine.isInstalled(app))
+        assertFalse(MusicEngine.isNewest(app, p))
+        assertEquals("ace-ci-52038692320", MusicEngine.yueBuild(app))
+        // Only YuE2 with its notes on the processor fetches the new one, and never as a condition.
+        val src = File("src/main/java/com/abrah/nightmare/music/MusicNode.kt").readText()
+        assertEquals(1, Regex("MusicEngine\\.refresh\\(").findAll(src).count())
+        assertTrue("if (split && !MusicEngine.isNewest(context, MusicEngine.MUSIC))" in src)
+        sparseFile(p.file(app, MusicEngine.YUE), 5)
+        assertFalse("a file cut short", MusicEngine.isInstalled(app))
+    }
+
     @Test fun aWrongArchiveIsRefusedAndNotKept() {
         val z = zip("libace_synth.so" to "program", skel to "skel")
         for (p in listOf(pack(z, sha = "0".repeat(64)), pack(z, bytes = z.length() + 1))) {
@@ -119,7 +173,7 @@ class MusicEngineDownloadTest {
         MusicEngine.withEngine(app, p, 100, { seen += it }, { false }) { it(ModelInstaller.Progress("downloading", 40, 100)) }
         assertEquals(listOf(ModelInstaller.Progress("downloading", 40, 100)), seen)
         val model = File("src/main/java/com/abrah/nightmare/music/MusicModel.kt").readText()
-        assertEquals("ACE-Step, XL, YuE2, its VAE and its covers", 5, Regex("MusicEngine\\.MUSIC, ").findAll(model).count())
+        assertEquals("ACE-Step, XL, YuE2, its VAE and its covers", 5, Regex("MusicEngine\\.music, ").findAll(model).count())
         assertEquals(1, Regex("MusicEngine\\.FLASH_PACK, ").findAll(model).count())
     }
 

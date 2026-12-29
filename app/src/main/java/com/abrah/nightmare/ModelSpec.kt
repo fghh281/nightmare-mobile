@@ -136,13 +136,6 @@ enum class Family(
      */
     ANIMA_DIT("Anima DiT", GP_ANIMA, GP_ANIMA_NEG, "animadit", dit = true),
     /**
-     * ⭐⭐ **Iris 3B Turbo** on the DiT engine (`docs/IRIS.md`, engine `dit/022`): a pixel-space
-     * model, so NO VAE, the Qwen3-VL-4B text encoder Krea 2 uses, and 4 steps on Turbo's own
-     * schedule (the engine's Iris default). ⚠ Text to image only, and only at its trained sizes
-     * ([ModelSpec.fixedSizes]).
-     */
-    IRIS("Iris", GP_DIT, GP_DIT_NEG, "iris", dit = true),
-    /**
      * ⭐⭐ **MOSS-Image** (OpenMOSS, Apache 2.0) on the DiT engine (`docs/MOSS.md`, engine `dit/028`): a 5B DiT,
      * Qwen3.5 9B as its text encoder, the FLUX.2 VAE, and lodestones' 8-step DMD LoRA applied on EVERY render
      * ([ModelSpec.ownLora]). Text to image and inpaint ([SdSampler.MOSS_INPAINT]).
@@ -265,9 +258,6 @@ internal const val GP_SDXL_NEG =
     "lowres, bad anatomy, bad hands, text, error, missing fingers, extra digit, " +
         "fewer digits, cropped, worst quality, low quality, normal quality, " +
         "jpeg artifacts, signature, watermark, username, blurry,"
-
-/** ⭐ The chips where Iris was run and every leg gave noise ([ModelSpec.fp16Refused]). */
-private val IRIS_NOISE_SOCS = setOf("SM8735", "SM8635")
 
 /**
  * Where a model runs.
@@ -415,6 +405,13 @@ data class Build(
     val needsFp16: Boolean = false,
     /** ⭐ The build of the chips whose 16-bit unit is wrong ([DeviceProbe.DIT_FP16_WRONG_SOCS]) and of no other: Qwen Image 2.1 Turbo with its small decoder. */
     val fp16WrongOnly: Boolean = false,
+    /**
+     * ⭐ What THIS build takes per render where it differs from the model's other builds ([ModelSpec.features]); null = the model's own.
+     * Illustrious XL Swap has ControlNet and IP-Adapter in its v79 file and LoRA alone in its v73 ones.
+     */
+    val features: Set<String>? = null,
+    /** ⭐ Where this archive is when it is not in the model's own repo ([ModelSpec.baseUrl]): the SDXL Swap models' v73 files. */
+    val archiveBase: String? = null,
 ) {
     fun runsOn(caps: DeviceProbe.Caps): Boolean =
         (!fp16WrongOnly || caps.ditFp16Wrong) && ((caps.supportsArch(minArch) && caps.vtcmMb >= minVtcmMb && !(needsFp16 && caps.noNpuFp16)) || noFp16RunsOn(caps)) && ramOk(caps)
@@ -675,6 +672,8 @@ data class ModelSpec(
      * about 1/1000 of a Q4_0 rounding step, so a merge into the shipped Q4_0 erases it (measured 2026-10-18).
      */
     val ownLora: String? = null,
+    /** ⭐ The name of the LoRA [ownLora] replaced: it is sent where the newer one is not here yet ([ownLoraFile], H3 Reference). */
+    val ownLoraOlder: String? = null,
     /**
      * ⭐ Anima 2.9B (40 blocks), built-in or imported ([CustomModels.ANIMA29_MARK]): its LoRAs are filed apart from
      * Anima 2B's ([LoraLibrary.Base.ANIMA29], Telegram #8323, 2026-11-20: 2B LoRAs do not all work on it).
@@ -701,9 +700,8 @@ data class ModelSpec(
      */
     val startRes: Res? = null,
     /**
-     * ⭐⭐ A DiT that renders ONLY its [resolutions], not the 64-px grid. Iris 3B Turbo was distilled
-     * at ~1 MP in seven shapes, and below that its 16-px patches decode apart into visible blocks
-     * (512² blocky on the CPU and the NPU alike, 1024² clean; `docs/IRIS.md`). So the size panel
+     * ⭐⭐ A DiT that renders ONLY its [resolutions], not the 64-px grid. For one distilled
+     * at a few shapes, which decodes apart into blocks at any other. So the size panel
      * offers the list, and [ModelCatalog.keptSize] / `runDit` pick from it instead of snapping.
      */
     val fixedSizes: Boolean = false,
@@ -727,19 +725,23 @@ data class ModelSpec(
     val features: Set<String>? = null,
 ) {
     /** ⭐ [features], or the family's default when the spec does not say ([ModelFeatures]). */
-    val featureSet: Set<String> get() = ModelFeatures.installed(id) ?: features ?: ModelFeatures.defaultFor(family)
+    val featureSet: Set<String> get() = ModelFeatures.installed(id) ?: offeredFeatures(DeviceProbe.caps())
+
+    /** ⭐ What the file this phone would download takes ([Build.features]), whatever is installed. */
+    fun offeredFeatures(caps: DeviceProbe.Caps): Set<String> =
+        (if (builds.any { it.features != null }) buildFor(caps)?.features else null) ?: features ?: ModelFeatures.defaultFor(family)
 
     /** ⭐ Rendered by the DiT engine through `/generate` — see [Family.dit]. */
     val isDit: Boolean get() = family.dit
 
     /**
      * ⭐ A chip where this model runs with the NPU's matrix unit off ([DeviceProbe.DIT_NO_HMX_SOCS]): a note on the row.
-     * ⚠⚠ Not Iris: with HMX off it ABORTS (`dsp-rsp NO-SUPPORT`, the S25 at v79, 2026-10-18): HVX matmuls take only
-     * Q4_0 / Q4_1 / Q8_0 / IQ4_NL / MXFP4 weights (`matmul-ops.c`) and Iris keeps BF16 rows (`docs/IRIS.md` §4).
+     * ⚠⚠ With HMX off a model that keeps BF16 rows ABORTS (`dsp-rsp NO-SUPPORT`): HVX matmuls take only
+     * Q4_0 / Q4_1 / Q8_0 / IQ4_NL / MXFP4 weights (`matmul-ops.c`).
      * ⚠ Of the video models, only those with an INT8 route ([int8VideoOn]).
      */
     fun noHmxOn(caps: DeviceProbe.Caps): Boolean =
-        isDit && family != Family.IRIS && caps.ditNoHmx && (family != Family.WAN || int8VideoOn(caps))
+        isDit && caps.ditNoHmx && (family != Family.WAN || int8VideoOn(caps))
 
     /**
      * ⭐ Wan 2.2 Turbo and Fun Control where fp16 HMX is wrong: they run on INT8 HMX alone ([BackendProcess.hmxEnv], engine `dit/211`),
@@ -805,7 +807,7 @@ data class ModelSpec(
     fun i8HmxOn(caps: DeviceProbe.Caps): Boolean = noHmxOn(caps) && caps.ditI8Hmx
 
     /**
-     * ⭐ ⋮ Test the NPU on this chip: every [noHmxOn] model, and Iris, whose static there was the DiT's.
+     * ⭐ ⋮ Test the NPU on this chip: every [noHmxOn] picture model.
      * ⚠ Not below v73: the 8 Gen 1's skel has no HMX to test (`dit/034`), so the legs would only fail.
      */
     fun npuTestOn(caps: DeviceProbe.Caps): Boolean =
@@ -885,7 +887,10 @@ data class ModelSpec(
         // made from exactly these files on the phone, whatever arch the ggml builds ask. A tester's 8 Gen 1 "cannot
         // download it" (2026-12-13). Streamed by `mossrun`, so no RAM floor beyond the build's own.
         // ⭐ Wan 2.2 Turbo the same: its pack is made from this very `dit.gguf` ([HexAnima.prepareWan]).
-        if ((family == Family.MOSS || family == Family.WAN) && DitRoute.hexAnima(this, caps)) builds.firstOrNull { it.ramOk(caps) }?.let { return it }
+        // ⚠ MOSS's OLDER build there: the pack is made from that file, and nobody has made one from the newer ([ModelCatalog.MOSS_SFT_DIT]).
+        if ((family == Family.MOSS || family == Family.WAN) && DitRoute.hexAnima(this, caps)) {
+            (if (family == Family.MOSS) builds.asReversed() else builds).firstOrNull { it.ramOk(caps) }?.let { return it }
+        }
         // ⭐⭐ The CPU route ([BackendProcess.ditOnCpu]): a Snapdragon below v73 renders a DiT on the CPU, so the NPU's
         // arch says nothing about it. The 888 (v68) was refused Anima Turbo and 2.9B as "needs v69" while the 8 Gen 1
         // ran them on the same CPU route (the user's S21 FE, 2026-11-21). The v69-tier builds, on RAM alone.
@@ -896,9 +901,9 @@ data class ModelSpec(
         return (mine.firstOrNull { it.fp16WrongOnly } ?: mine.firstOrNull())?.takeIf { !chipBlocked(caps) }
     }
 
-    /** ⚠ The smallest build whose DiT is a GGUF (`dit.gguf`): Q4_0 for Klein 4B and Z-Image. */
+    /** ⚠ The smallest build whose DiT is a GGUF (`dit.gguf`): Q4_0 for Klein 4B and Z-Image. ⚠ Not where the second is only the older file ([offersUpdate]). */
     private fun gpuBuild(): Build? =
-        builds.filter { b -> b.files.any { it.name == "dit.gguf" } }.minByOrNull { it.bytes }
+        builds.filter { b -> b.files.any { it.name == "dit.gguf" } }.let { l -> if (offersUpdate) l.firstOrNull() else l.minByOrNull { it.bytes } }
 
     /** ⭐ Not even listed as "cannot run it": a [hexOnly] model on a phone without the route, a [fasterOf] file elsewhere than where it was measured, and a [retired] one, unless some of it is on the phone. */
     fun hiddenHere(caps: DeviceProbe.Caps, here: Boolean): Boolean = !here &&
@@ -908,23 +913,11 @@ data class ModelSpec(
     private fun mergedFileOn(caps: DeviceProbe.Caps): Boolean = caps.qualcomm && caps.arch == 79 && !caps.ditNoHmx
 
     /**
-     * ⭐ This chip cannot run this model in any way we have: Iris 3B Turbo on a [DeviceProbe.DIT_NO_HMX_SOCS] chip. ⚠ Iris is a DiT on our
-     * engine, not a QNN context, so [DeviceProbe.NO_FP16_SOCS] says nothing about it: a 7+ Gen 3 is offered it until its self-test fails.
-     * ⚠⚠ Why (an 8s Gen 4's ⋮ Test the NPU, 1.6.195, 2026-10-18, `docs/DEVICES.md` §3b): noise in every leg, and with
-     * HMX off it aborts (its BF16 rows, [noHmxOn]); made to run, HVX alone would be ~an hour a picture. So [buildFor]
-     * offers no build (dimmed, install refused), an installed copy is told so, and its launch is refused
-     * ([BackendProcess]) except under Diagnose. Lift it if an engine makes HMX right there (the HMX self-test).
+     * ⭐ This chip cannot run this model in any way we have. So [buildFor] offers no build (dimmed, install refused), an installed
+     * copy is told so, and its launch is refused ([BackendProcess]) except under Diagnose.
      */
     fun chipBlocked(caps: DeviceProbe.Caps): Boolean =
-        (family == Family.IRIS && caps.ditNoHmx) || int8Blocked(caps) || videoFp16Blocked(caps) || noEngineFor(caps)
-
-    /**
-     * ⭐ [chipBlocked] because the model needs the 16-bit mode this phone gets wrong, and nobody has run it there: the sentence says that
-     * and not "every test there gave noise", which was measured for Iris on the 8s chips alone ([IRIS_NOISE_SOCS]). The video models
-     * ([videoFp16Blocked]), and Iris on a 7 Gen 4 or a phone whose self-test failed. ⚠ Not v69 to v72: no matrix unit there by design.
-     */
-    fun fp16Refused(caps: DeviceProbe.Caps): Boolean = videoFp16Blocked(caps) ||
-        (family == Family.IRIS && caps.ditNoHmx && caps.arch !in 69 until ModelCatalog.DIT_V73_MIN_ARCH && caps.soc.uppercase() !in IRIS_NOISE_SOCS)
+        int8Blocked(caps) || videoFp16Blocked(caps) || noEngineFor(caps)
 
     /**
      * ⭐ A DiT model on an NPU the engine has no skel for. ⚠ v85 (the 8 Elite Gen 6) was the case (Hexagon SDK 6.6
@@ -955,7 +948,9 @@ data class ModelSpec(
 
     /** ⭐ [ownLora] on disk: this model's own copy, else its donor's (a MOSS import's speed-up). Null when neither. */
     fun ownLoraFile(modelDir: File): File? = ownLora?.let { name ->
-        SharedFiles.resolve(modelDir, name) ?: donorDir(modelDir)?.let { File(it, name) }?.takeIf { it.isFile }
+        // ⚠ Whole by its size: the newer one is downloaded in place, and half of it must not take over from the older.
+        fun whole(n: String) = SharedFiles.resolve(modelDir, n)?.takeIf { f -> ownLoraOlder == null || builds.flatMap { it.files }.any { it.name == n && it.bytes == f.length() } }
+        whole(name) ?: ownLoraOlder?.let { whole(it) } ?: donorDir(modelDir)?.let { File(it, name) }?.takeIf { it.isFile }
     }
 
     /**
@@ -1012,7 +1007,8 @@ data class ModelSpec(
         // miss its 10 s start budget (WorkflowRestoreTest, 2026-11-29).
         for (other in ModelCatalog.listers(f)) {
             if (other.id == id || other.isCustom || weights && MossModes.groupOf(other.id) == null) continue
-            if (other.active.none { it.name == f.name && it.url == f.url && it.bytes == f.bytes }) continue
+            // ⭐ A mode's older weights are lent too ([olderHere]): 6 to 8 steps goes on with the file 4 steps came with.
+            if ((if (weights) other.files + other.builds.flatMap { it.files } else other.active).none { it.name == f.name && it.url == f.url && it.bytes == f.bytes }) continue
             val copy = File(File(modelDir.parentFile, other.id), f.name)
             if (copy.length() == f.bytes) return copy
         }
@@ -1020,14 +1016,31 @@ data class ModelSpec(
     }
 
     /**
+     * ⭐ The older build of a mode ([MossModes], [offersUpdate]) while its weights are on the phone, here or in another mode's folder, and the newer
+     * ones are nowhere. ⚠ Everything that asks what is missing, fetched or launched goes by [filesHere], so nothing is downloaded over a file
+     * that works; Update alone asks for the newer one. ⚠ Full has no older build: it never runs on that file.
+     */
+    private fun olderHere(modelDir: File): Build? {
+        if (!offersUpdate || MossModes.groupOf(id) == null) return null
+        fun at(f: RemoteFile) = File(modelDir, f.name).length() == f.bytes || lentBy(modelDir, f) != null
+        val now = active.firstOrNull { it.name == CustomModels.DIT_GGUF } ?: return null
+        if (at(now)) return null
+        val caps = DeviceProbe.caps()
+        return builds.firstOrNull { b -> now !in b.files && b.runsOn(caps) && b.files.any { it.name == now.name && at(it) } }
+    }
+
+    /** ⭐ What this phone runs the model from: [active], or an older mode's files ([olderHere]). */
+    internal fun filesHere(modelDir: File): List<RemoteFile> = olderHere(modelDir)?.files ?: active
+
+    /**
      * ⭐ The files this model's backend type reads from `--wan_parts` when its own folder lacks them (`main.cpp`:
-     * 040 for krea2 / Qwen / Iris and their tokenizer, 055 for H3, 033 for Wan). ⚠⚠ Only these may be lent by a
+     * 040 for krea2 / Qwen and their tokenizer, 055 for H3, 033 for Wan). ⚠⚠ Only these may be lent by a
      * model that is not a declared donor: FLUX.2 Klein and Z-Image read their own folder or `_dit_shared` and
      * never the parts folder, so Klein borrowing Fibo's identical VAE would install fine and fail to launch.
      */
     internal val readsFromParts: Set<String>
         get() = when (backendType) {
-            ModelCatalog.KREA2, ModelCatalog.QWEN21, ModelCatalog.IRIS ->
+            ModelCatalog.KREA2, ModelCatalog.QWEN21 ->
                 setOf("llm.gguf", "llm_vision.gguf", "vae.safetensors", "tokenizer.json")
             ModelCatalog.H3 -> setOf("llm.gguf", "llm_vision.gguf", "vae.gguf", "audio_vae.safetensors", "clipproj.safetensors")
             ModelCatalog.WAN -> setOf("umt5.gguf", "tae.safetensors")
@@ -1038,7 +1051,7 @@ data class ModelSpec(
      * ⭐ The `--wan_parts` folders a launch passes: [donorDirs] as before, unless a part is lent by a model that is
      * not a declared donor ([lentBy]); then FIRST a folder of symbolic links to every borrowed part, app-private
      * (`/sdcard`'s FUSE makes no links), which backend 040 / 055 read like any donor folder. ⚠ Single-folder
-     * families (krea2, Qwen, Iris, Wan) read only the first, so the link folder holds every borrowed part.
+     * families (krea2, Qwen, Wan) read only the first, so the link folder holds every borrowed part.
      */
     fun partsDirs(context: Context, modelDir: File): List<File> {
         val declared = donorDirs(modelDir)
@@ -1065,7 +1078,7 @@ data class ModelSpec(
                 if (other.id == id || other.isCustom) continue
                 val theirs = File(modelDir.parentFile, other.id)
                 if (!theirs.isDirectory) continue
-                val want = other.active.firstOrNull { it.name == f.name && it.url == f.url && it.bytes == f.bytes } ?: continue
+                val want = other.filesHere(theirs).firstOrNull { it.name == f.name && it.url == f.url && it.bytes == f.bytes } ?: continue
                 if (File(theirs, want.name).length() == want.bytes) continue
                 // ⚠ Still lent by someone else once this folder goes: nothing to do.
                 val elsewhere = other.lenderOf(theirs, want)
@@ -1096,10 +1109,11 @@ data class ModelSpec(
      * launch exited with its usage text (S25, 2026-11-09). [ownLoraFile] still finds this model's own LoRA first.
      */
     fun launchDir(modelDir: File): File =
-        active.firstOrNull { it.name == "dit.gguf" }?.takeIf { borrows(modelDir, it) }?.let { lenderOf(modelDir, it)?.parentFile } ?: modelDir
+        filesHere(modelDir).firstOrNull { it.name == "dit.gguf" }?.takeIf { borrows(modelDir, it) }?.let { lenderOf(modelDir, it)?.parentFile } ?: modelDir
 
-    /** ⭐ What an install must fetch: [active] less what the donor holds whole. */
-    fun toFetch(context: Context): List<RemoteFile> = ownDir(context).let { d -> active.filterNot { borrows(d, it) } }
+    /** ⭐ What an install must fetch: [filesHere], or for an [update] the newest files, less what the donor holds whole. */
+    fun toFetch(context: Context, update: Boolean = false): List<RemoteFile> =
+        ownDir(context).let { d -> (if (update) active else filesHere(d)).filterNot { borrows(d, it) } }
 
     /**
      * ⭐ The RAM this model needs when RAM is the ONLY reason [buildFor] is null
@@ -1122,7 +1136,7 @@ data class ModelSpec(
      */
     val best: Build? get() = builds.firstOrNull()
 
-    fun url(b: Build): String = baseUrl + b.archive
+    fun url(b: Build): String = (b.archiveBase ?: baseUrl) + b.archive
 
     /**
      * ⭐⭐ Where this model's files are: [home] if it has one; else this app's own folder — unless
@@ -1156,7 +1170,8 @@ data class ModelSpec(
      */
     fun missing(context: Context): List<String> {
         val d = dir(context)
-        val want = missingIn(d, active)
+        // ⭐ The small decoder alone is no reason for Repair: the launch fetches it ([DitGpu.launchTinyDecoder]) and decodes with the full one meanwhile.
+        val want = missingIn(d, filesHere(d)).let { if (it == listOf(ModelCatalog.QWEN21_TAE.name)) emptyList() else it }
         if (want.isEmpty() || !isDit || builds.size < 2 || DitGpu.runs(this)) return want
         val caps = DeviceProbe.caps()
         // ⚠ A build made for this chip has no stand-in: the other one lacks the small decoder, and only that is fetched (31 MB).
@@ -1221,7 +1236,8 @@ data class ModelSpec(
                     // the Adreno rendered with weights the catalogue measured as wrong there. [missing]'s stand-in
                     // rule still calls it installed off the GPU route. ⚠ The Q4_0 then downloads OVER `dit.gguf`:
                     // back on the NPU the Q4_0 stands in, and the Q8_0 is gone until a repair.
-                    it.name == CustomModels.DIT_GGUF && builds.any { b -> b.files.any { o -> o.name == it.name && o.bytes == len } } -> true
+                    // ⚠ …nor in the size another mode came with: Full refuses the older weights, whatever folder they are in.
+                    it.name == CustomModels.DIT_GGUF && MossModes.all(this).flatMap { m -> m.builds }.any { b -> b.files.any { o -> o.name == it.name && o.bytes == len } } -> true
                     it.name.endsWith(".gguf", ignoreCase = true) && len > 0L -> !GgufHeader.isComplete(f)
                     else -> true
                 }
@@ -1287,7 +1303,8 @@ data class ModelSpec(
      */
     fun wanted(name: String): Boolean =
         name in requiredFiles || name == "vae_encoder.bin" || name.endsWith(".patch") ||
-            name == IpAdapter.TARGETS_FILE || name == ModelFeatures.FILE
+            // ⚠ An empty file: without it a v-prediction model is run as an ordinary one and draws noise.
+            name == IpAdapter.TARGETS_FILE || name == ModelFeatures.FILE || name == BackendProcess.V_PRED_MARKER
 
     fun installed(context: Context): Boolean = missing(context).isEmpty()
 
@@ -1314,7 +1331,8 @@ data class ModelSpec(
             // promised ~5.6 GB more than it fetched, and the free-space story disagreed with the bar.
             val own = ownDir(context)
             toFetch(context).sumOf { f ->
-                val have = File(own, f.name).takeIf { it.isFile }?.length() ?: 0L
+                // ⚠ A file with a sha256 is downloaded under another name ([ModelInstaller.checked]): one of another size here is no part of it.
+                val have = File(own, f.name).takeIf { it.isFile }?.length()?.takeIf { f.sha256 == null || it == f.bytes } ?: 0L
                 (f.bytes - have).coerceAtLeast(0L)
             }
         } else build?.bytes ?: 0L
@@ -1395,7 +1413,7 @@ data class ModelSpec(
         // ([backendContextKey]). ⚠ [native] is untouched — it stays
         // [ModelCatalog.DIT_RES], because that is what the context key is
         // pinned to and what a new node is born at.
-        // ⭐ ...except a [fixedSizes] DiT (Iris), which serves exactly its list.
+        // ⭐ ...except a [fixedSizes] DiT, which serves exactly its list.
         if (isDit) return if (fixedSizes) resolutions else listOf(native)
         if (!servesPatches) return resolutions
         val found = dir(context).listFiles().orEmpty()
@@ -1433,9 +1451,9 @@ data class ModelSpec(
             (ModelCatalog.ditMaxPixels(family)?.let { ", up to ${it / 1_000_000.0} megapixels" } ?: "")
         else availableResolutions(context).joinToString(", ")
 
-    /** What this model occupies on disk, or 0 when it is not installed. */
+    /** What this model occupies on disk, or 0 when it is not installed. ⚠ Not a half download beside it: [loadedBytes] counts from this. */
     fun bytesOnDisk(context: Context): Long =
-        dir(context).walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        dir(context).walkTopDown().filter { it.isFile && !ModelInstaller.isPartial(it.name) }.sumOf { it.length() }
 
     /**
      * ⭐⭐⭐ **What a LAUNCH of this model brings into memory** — which is

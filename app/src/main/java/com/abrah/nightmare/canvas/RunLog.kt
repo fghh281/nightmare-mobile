@@ -22,7 +22,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
@@ -621,8 +620,8 @@ fun RunLogPanel(
                     }
                     shown?.let {
                         com.abrah.nightmare.ui.ErrorDetails(
-                            it, onDismiss = { shown = null },
-                            title = if (failed != null) R.string.err_details else R.string.full_log,
+                            it, if (failed != null) com.abrah.nightmare.ErrorReport.Kind.ERROR else com.abrah.nightmare.ErrorReport.Kind.LOG,
+                            onDismiss = { shown = null },
                         )
                     }
                 }
@@ -655,9 +654,9 @@ fun RunLogPanel(
         // ⭐⭐ Item 88 (the user, 2026-11-19): ONE determinate bar for the whole run ([RunLogState.fraction]), no
         // indeterminate sweep (a tester read it as a jump to 80 %).
         if (state.running) {
-            LinearProgressIndicator(
-                progress = { state.fraction(elapsed) },
-                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+            com.abrah.nightmare.ui.StudioLinearProgress(
+                { state.fraction(elapsed) },
+                modifier = Modifier.fillMaxWidth(), thickness = 6.dp,
             )
         }
 
@@ -956,7 +955,7 @@ internal fun SeedChipRow(
     if (seeds.map { it.nodeId }.distinct().size == 1) seeds.forEach { chip(it) } else SeedsSummary(seeds, chip)
     cards?.let { RunBarCards(it) }
     ram?.let { RamPill(it) }
-    cards?.changed?.let { Text(com.abrah.nightmare.ui.modeChangeLine(it), Modifier.fillMaxWidth().padding(start = 10.dp), style = com.abrah.nightmare.ui.NoteTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
+    }
 }
 
 /**

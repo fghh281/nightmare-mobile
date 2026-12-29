@@ -148,7 +148,8 @@ fun ShellDrawer(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
             ) {
                 Column(
-                    Modifier.statusBarsPadding().navigationBarsPadding()
+                    // ⚠ Over an open sheet Compose's insets are 0: the sheet says where its bars are.
+                    (LocalSheetBars.current?.let { Modifier.padding(it) } ?: Modifier.statusBarsPadding().navigationBarsPadding())
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -187,7 +188,6 @@ fun ShellDrawer(
                         StudioOutlinedButton(
                             onClick = go(onSaveFlow),
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.5.dp, MaterialTheme.studio.accentText),
                         ) {
                             Icon(SaveIcon, contentDescription = null, modifier = Modifier.size(18.dp))

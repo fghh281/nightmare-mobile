@@ -121,6 +121,10 @@ object MusicNode : NodeType {
      * ([com.abrah.nightmare.ui.musicCardOffer]) both show.
      */
     fun runsOn(model: String?, caps: DeviceProbe.Caps): Boolean = when {
+        // ⭐ Cores without the int8 matrix instructions: only ACE-Step 1.5 has a build for them ([MusicEngine.MUSIC_V82]); XL there has never been run.
+        !com.abrah.nightmare.CpuFeatures.hasI8mm && (isFlash(model) || isYue(model) || model == XL) -> false
+        // ⚠ ...and cores older than that build's (no dotprod or no fp16) have none at all.
+        !MusicEngine.startsHere(MusicEngine.MAIN) -> false
         isFlash(model) -> MusicModel.flashRuns(caps.arch, caps.known, caps.musicNpuWrong)
         isYue(model) -> MusicModel.yueRuns(caps.arch, caps.musicNpuWrong, caps.musicInt8)
         model == XL -> MusicModel.xlRuns(caps.arch, caps.known, caps.musicNpuWrong)
@@ -128,7 +132,7 @@ object MusicNode : NodeType {
     }
 
     /** ⚠ Pure: whether this chip runs YuE2's covers ([MusicModel.coversRun]): not where YuE2 itself is made in INT8. */
-    fun coversOn(caps: DeviceProbe.Caps): Boolean = MusicModel.coversRun(caps.arch, caps.musicNpuWrong)
+    fun coversOn(caps: DeviceProbe.Caps): Boolean = MusicEngine.startsHere(MusicEngine.TRANSCRIBE) && MusicModel.coversRun(caps.arch, caps.musicNpuWrong)
 
     /** ⚠ Pure: whether the page shows YuE2's Cover: where covers run ([coversOn]), and wherever one is set, so it can be cleared. */
     fun showsCover(params: Map<String, String>, caps: DeviceProbe.Caps): Boolean =
@@ -154,6 +158,7 @@ object MusicNode : NodeType {
      */
     fun saysNotHere(model: String?, caps: DeviceProbe.Caps, installed: Boolean): Boolean = when {
         runsOn(model, caps) -> false
+        !com.abrah.nightmare.CpuFeatures.hasI8mm -> false  // the processor, not the NPU: "this device cannot run it"
         isYue(model) -> true
         model == XL -> installed
         isFlash(model) -> installed && MusicModel.npuWrong(caps.arch, caps.musicNpuWrong)
@@ -221,13 +226,13 @@ object MusicNode : NodeType {
     // ⚠ A getter: the Model choices grow with the user's imports ([MusicImports.ids], P3).
     override val widgets get() = listOf(
         // ⭐ The DiT: the 2B turbo, or XL turbo, a separate 5.3 GB download (Saved #8745); then any imported music GGUF.
-        Widget(MODEL, "string", TURBO, options = listOf(TURBO, XL, YUE, FLASH) + MusicImports.ids, hintRes = R.string.hint_music_model),
-        Widget(LYRICS, "string", "", hintRes = R.string.hint_music_lyrics),
-        Widget(SECONDS, "string", DEFAULT_SECONDS, options = LENGTHS, hintRes = R.string.hint_music_seconds),
+        Widget(MODEL, "string", TURBO, options = listOf(TURBO, XL, YUE, FLASH) + MusicImports.ids),
+        Widget(LYRICS, "string", "", hintRes = R.string.hint_music_lyrics, noteRes = R.string.hint_music_lyrics_short),
+        Widget(SECONDS, "string", DEFAULT_SECONDS, options = LENGTHS, hintRes = R.string.hint_music_seconds, noteRes = R.string.hint_music_seconds_short),
         // ⭐ 1 to 29 run at 30, and the slider says so ([BPM_MIN], review knob-parity-8).
         Widget(BPM, "int", "0", 0.0, 300.0, hintRes = R.string.hint_music_bpm, leastAboveZero = BPM_MIN),
         Widget(KEY, "string", MusicAudio.AUTO_KEY, options = MusicAudio.KEYS, hintRes = R.string.hint_music_key),
-        Widget("seed", "int", "0", hintRes = R.string.hint_music_seed),
+        Widget("seed", "int", "0", hintRes = R.string.hint_seed),
         // ⭐ Testers' asks (Saved #8752-8754): skip the planner, the steps, and the song as an MP3 file.
         Widget(PLANNER, "bool", "true", hintRes = R.string.hint_music_planner),
         // ⭐ 0 = the model's own: 8 for ACE-Step, 32 for YuE2 (the user, 2026-12-09: params by the exact model). It was 8 for
@@ -672,6 +677,10 @@ object MusicNode : NodeType {
     /** ⭐ Said when a Cover is set where YuE2 runs and its covers do not ([coversOn]), before any download. */
     internal const val COVER_NOT_HERE = "covers do not run on this phone: this chip's NPU gets them wrong. Clear the Cover in the Music node to make a song without it"
 
+    /** ⭐ Said when YuE2, XL or Flash is chosen on cores without the int8 matrix instructions ([MusicEngine.startsHere]), before any download. */
+    internal fun oldCores(): String = "this music model does not run on this phone" +
+        if (MusicEngine.startsHere(MusicEngine.MAIN)) ". Choose ACE-Step 1.5 in the Music node's Model" else ""
+
     /** ⭐ Said when XL is chosen where the NPU gets its sound wrong ([MusicModel.xlRuns]), before any download. */
     internal const val XL_NOT_HERE = "ACE-Step 1.5 XL does not run on this phone: this chip's NPU gets the sound wrong. " +
         "Choose ACE-Step 1.5 in the Music node's Model"
@@ -759,6 +768,8 @@ object MusicNode : NodeType {
         /** ⭐ ACE-Step on the processor whatever its route: the INT8 one just failed. */
         forceCpu: Boolean = false,
     ): Value.Video = withContext(Dispatchers.IO) {
+        // ⚠ Before any download and any engine: a saved graph or a song made elsewhere can name a model these cores cannot run ([runsOn]).
+        if (!com.abrah.nightmare.CpuFeatures.hasI8mm && (r.yue || r.flash || r.xl) || !MusicEngine.startsHere(MusicEngine.MAIN)) throw IllegalStateException(oldCores())
         // ⭐ YuE2 reads only its own files ([MusicModel.YUE_FILES]): it must not ask for ACE-Step's 4.4 GB (Saved #8958).
         if (r.yue) return@withContext renderYue(context, r, images, say, onProgress, forceCpu)
         if (r.flash) return@withContext renderFlash(context, r, images, say, onProgress)
@@ -795,7 +806,7 @@ object MusicNode : NodeType {
         if (out.length() > 0) {
             posterFrom(out)?.let { say(MusicLog.KEPT); return@withContext Value.Video(out.absolutePath, frames, SIDE, SIDE, images.put(it)) }
         }
-        needEngine(context, MusicEngine.MUSIC)
+        needEngine(context, MusicEngine.music)
         if (r.xl && caps != null && MusicModel.xlChecksRam(caps.arch, chipDevice(caps))) requireRam(context, MusicModel.XL_LABEL, MusicModel.XL_RAM, say)
         else freeMemoryFor(context, say, if (r.xl) MusicModel.unloadBelow(MusicModel.XL_RAM) else 4L shl 30)
         val adapters = adaptersFor(context, r, dir, key, say)
@@ -982,7 +993,7 @@ object MusicNode : NodeType {
         if (out.length() > 0) {
             posterFrom(out)?.let { say(MusicLog.KEPT); return@withContext Value.Video(out.absolutePath, MusicAudio.frames(r.seconds.toDouble(), FPS), SIDE, SIDE, images.put(it)) }
         }
-        needEngine(context, MusicEngine.MUSIC)
+        needEngine(context, MusicEngine.music)
         requireRam(context, MusicModel.YUE_LABEL, MusicModel.yueRam((yueModel ?: MusicModel.yueFile(context, MusicModel.YUE_LM)).length(), MusicAudio.yueCacheBytes(r)), say, MusicModel.YUE_FLOOR)
         val adapters = adaptersFor(context, r, dir, key, say)
         val reqFile = File(dir, "yue_$key.json").apply { writeText(json) }
@@ -990,6 +1001,17 @@ object MusicNode : NodeType {
         val device = deviceOverride ?: if (route == Route.CPU) "CPU" else "HTP0"
         val int8 = route == Route.INT8 && device != "CPU"
         val split = int8
+        // ⭐ Archive 2's one gain is here, where the notes are written on the processor ([MusicEngine.YUE_BUILD]); every other song keeps archive 1.
+        if (split && !MusicEngine.isNewest(context, MusicEngine.MUSIC)) {
+            val run = currentCoroutineContext()
+            onProgress(Ops.Progress(0, 0, 0L, phase = "getting a faster music engine (${MusicEngine.MUSIC.bytes / 1_000_000} MB)"))
+            val came = try {
+                MusicEngine.refresh(context, MusicEngine.MUSIC, {}) { !run.isActive }
+            } catch (e: com.abrah.nightmare.ModelInstaller.Cancelled) {
+                throw CancellationException("stopped").apply { initCause(e) }
+            }
+            say(if (came) "  a faster music engine came" else "  a faster music engine could not be fetched now: this song uses the one on the phone")
+        }
         if (deviceOverride == null) cpuLine(caps, route)?.let { say(it) }
         // ⭐ The sung score carries the lyrics, so no report may ([RunFacts.keepPrivate]).
         RunFacts.keepPrivate(r.score)
@@ -1003,7 +1025,7 @@ object MusicNode : NodeType {
                     else -> "no score"
                 },
             ) + (if (split) listOf("composing on CPU") else emptyList()),
-            engine = MusicEngine.YUE_BUILD,
+            engine = MusicEngine.yueBuild(context),
         )))
         onProgress(Ops.Progress(0, 0, 0L, phase = if (r.score.isNotBlank()) "singing your score" else if (r.planner) "writing the score" else "composing"))
         // ⭐ The score YuE2 writes, kept to show in the run log (P4), when it writes one.
@@ -1065,7 +1087,7 @@ object MusicNode : NodeType {
             say("the cover's score, transcribed before")
             return abc.readText().also { RunFacts.keepPrivate(it) }
         }
-        needEngine(context, MusicEngine.MUSIC)
+        needEngine(context, MusicEngine.music)
         // ⚠ `yue-transcribe` reads WAV only ("Not a valid WAV buffer" on a tester's MP3s, 1.6.409), and not every WAV: any other song is
         // streamed into a 16-bit WAV file here first ([MusicAudio.decodeToWav]).
         val audio = File(dir, "cover_$key.wav")

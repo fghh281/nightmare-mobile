@@ -9,6 +9,7 @@ import com.abrah.nightmare.Graph
 import com.abrah.nightmare.GraphRun
 import com.abrah.nightmare.HarnessOps
 import com.abrah.nightmare.HexMossKnobs
+import com.abrah.nightmare.NegativePrompt
 import com.abrah.nightmare.ImageStore
 import com.abrah.nightmare.MediaOutputNode
 import com.abrah.nightmare.ModelCatalog
@@ -121,7 +122,7 @@ class ApiCore(internal val ctx: Context, val ops: HarnessOps, private val holder
                     .put("inputs", JSONObject(n.inputs.mapValues { it.value.node }))
                     // ⭐ Never a knob nothing reads (MOSS on the 8 Gen 1, [HexMossKnobs]): the caller would set it and trust it.
                     .put("params", JSONObject(HexMossKnobs.told(t?.let { applyDefaults(it.widgets, n) } ?: n.params,
-                        HexMossKnobs.on(n) || HexMossKnobs.negativeUnread(wf.graph, n.id))))
+                        HexMossKnobs.on(n) || NegativePrompt.unread(wf.graph, n.id))))
                     .put("widgets", JSONArray(HexMossKnobs.offered(wf.graph, n, t?.widgets.orEmpty()).map { w ->
                         // ⚠ The range the API takes, so a frame's says it may hang off the photo (an outpaint).
                         val (lo, hi) = apiRange(t!!, w)
@@ -398,6 +399,61 @@ class ApiCore(internal val ctx: Context, val ops: HarnessOps, private val holder
         val f = File(File(resultsDir, runId), file)
         if (!f.isFile) throw ApiError(404, "no such result")
         return f
+    }
+
+    /** What [describe] asks of the vision model. ⚠ A test's own in its place: no phone model runs on a PC. */
+    internal var vision: Vision = AppVision(ctx)
+
+    /**
+     * ⭐ `POST /describe` (GitHub #233): the app's Describe for a caller on the network. The same model, memory rule
+     * ([com.abrah.nightmare.vlm.VisionDescriber.unloadFor]) and [MinorSafety][com.abrah.nightmare.MinorSafety]: typed words are read
+     * before the model sees them, as Enhance's idea is, and the answer before anyone gets it. ⚠ 409 only for what passes by itself;
+     * a model that is not here is a 503, and nothing is downloaded. A `/run` that comes meanwhile waits for the answer
+     * ([com.abrah.nightmare.vlm.VisionDescriber.release]), then renders.
+     */
+    fun describe(req: DescribeRequest): JSONObject {
+        val safety = com.abrah.nightmare.MinorSafety
+        val vd = com.abrah.nightmare.vlm.VisionDescriber
+        try {
+            req.prompt?.let(safety::require)
+            vision.missing()?.let { throw ApiError(503, it) }
+            val t0 = System.nanoTime()
+            val text = vd.onlyIfIdle {
+                // ⚠ As a render's: with the screen off the phone would sleep in the middle of the answer.
+                com.abrah.nightmare.RunWakeLock.begin(ctx)
+                try {
+                    val raw = vision.look(pictureOf(req.image), req.ask)
+                    val said = if (req.style != null) com.abrah.nightmare.vlm.VisionPrompts.finish(req.style, raw) else raw.trim()
+                    safety.require(said?.takeIf { it.isNotBlank() } ?: throw ApiError(500, "the model gave no usable answer. Try again, or another picture"))
+                } finally {
+                    com.abrah.nightmare.RunWakeLock.end()
+                    // ⚠ Asked under the answer, so it is done as this one ends, and never under someone else's.
+                    if (req.unload) vision.unload()
+                }
+            }
+            return JSONObject().put("text", text).put("ms", (System.nanoTime() - t0) / 1_000_000)
+        } catch (e: com.abrah.nightmare.MinorSafety.Refused) {
+            throw ApiError(400, ctx.getString(com.abrah.nightmare.R.string.minor_refused))
+        } catch (e: com.abrah.nightmare.vlm.VisionDescriber.Busy) {
+            throw ApiError(409, e.message!!)
+        } catch (e: java.util.concurrent.CancellationException) {
+            throw ApiError(409, "the answer was cancelled in the app")
+        }
+    }
+
+    /** The picture [image] names or holds, at the size Describe reads one. ⚠ A path is one of this API's results, nothing else on the phone. */
+    private fun pictureOf(image: String): android.graphics.Bitmap {
+        val bytes = if (image.startsWith("/results/")) {
+            val f = resultFileOf(image)
+            if (f.name.endsWith(".mp4")) throw ApiError(400, "that result is a clip. Send one of its frames as a picture")
+            f.readBytes()
+        } else try {
+            Base64.decode(image.substringAfter("base64,"), Base64.DEFAULT)
+        } catch (e: IllegalArgumentException) {
+            throw ApiError(400, "image is neither base64 nor a /results/ path")
+        }
+        return runCatching { ImageStore().decode(bytes, com.abrah.nightmare.LoadImageNode.MAX_EDGE) }.getOrNull()
+            ?: throw ApiError(400, "image is not a picture this phone can read. Send a PNG or a JPEG")
     }
 
     companion object {

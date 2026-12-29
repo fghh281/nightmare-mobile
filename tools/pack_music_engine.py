@@ -24,16 +24,22 @@ SRC = os.path.join(ROOT, "app", "src", "main", "java", "com", "abrah", "nightmar
 CC = os.path.join(ROOT, "..")
 
 # (folder option, file of the CI run, its sha256 there, name in the archive). `ace` is run 51776487689, `yue` 51491233958, `yue_synth`
-# 52038692320, `flash` 51491687746 (flash-ci).
+# built by hand with run 52038692320's source, patches and flags and yue patch 009 (docs/MUSIC.md 7a), `flash` 51491687746 (flash-ci).
 MUSIC = [
     ("ace", "ace-synth", "d9438a6ca4d4be5ef408b5e7013b1a45a2a935872c5409f6e0a8e049eae8769e", "libace_synth.so"),
     ("ace", "ace-lm", "823638118f1667a7a42b53c031bd45c60b93af2d20e786faa960b8a5896f1a0a", "libace_lm.so"),
-    ("yue_synth", "yue-synth", "631283c4cef9d5bcae98e0a6d8a6ec99b7d01776399422b01ff47d7401f0eae4", "libyue_synth.so"),
+    ("yue_synth", "yue-synth", "beedcbdcea33242de0e7e6f51750e2a8edb7cd8c424e1a14c658cb20e9cc257e", "libyue_synth.so"),
     ("yue", "yue-transcribe", "1e8e19195ca78acc4955926b3008a6ba905628657988928d337d4d2d42fd1cb6", "libyue_transcribe.so"),
     ("ace", "libggml-htp-v73.so", "fbad3966e5d719e49c9cdd2066560251e4d13b4554babf5cc60317aab0b3a958", None),
     ("ace", "libggml-htp-v75.so", "b0daf0c699093e41faa0ad16f7e191bec1b5f8bea2dcc10547ac2f5850e6b7c7", None),
     ("ace", "libggml-htp-v79.so", "c4f254eb37e06b2f7c610ce2abd07dea7f4d6bd7ad3ccf618daba020d11f95e0", None),
     ("ace", "libggml-htp-v81.so", "fe4ee4731a28001567cb28347bad4385b8bb8782f762e7f873553fc6df931679", None),
+]
+# ACE-Step 1.5's two programs for cores without the int8 matrix instructions (`MusicEngine.V82_FILES`): the same source, patches and flags as `ace`
+# but `-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16`, built and stripped by hand (docs/MUSIC.md). Never staged: no build carries them.
+V82 = [
+    ("ace_v82", "v82-ace-synth", "0a3caae81297d8f5f61b19a4d22b1f677a4fcbe02418c93494dd1f9199e7385d", "libace_synth.so"),
+    ("ace_v82", "v82-ace-lm", "ad024a0534359557c5a278fec98698f4bd2d530da615a155886a086089478729", "libace_lm.so"),
 ]
 FLASH = [
     ("flash", "audiocpp_cli", "eade229367e044baf94bd1a482d33d2d0bdd17726718d515a27cb875aae8cc21", "libflash_cli.so"),
@@ -83,7 +89,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ace", default=os.path.join(CC, "acestep", "ace-ci-51776487689", "ace-engine-hexagon"))
     ap.add_argument("--yue", default=os.path.join(CC, "acestep", "yue-ci-51491233958", "yue-engine-hexagon"))
-    ap.add_argument("--yue-synth", default=os.path.join(CC, "acestep", "ace-ci-52038692320", "yue-synth-int8"))
+    ap.add_argument("--yue-synth", default=os.path.join(CC, "acestep", "yue-009-1"))
+    ap.add_argument("--ace-v82", default=os.path.join(CC, "acestep", "ace-v82-1"))
+    ap.add_argument("--only", choices=("music", "music-v82", "flash"), help="this archive alone")
     ap.add_argument("--flash", default=os.path.join(CC, "LocalDream", "flash-f2", "ci-51491687746-p010", "hex"))
     ap.add_argument("--ndk", default=os.path.join(os.environ.get("LOCALAPPDATA", ""), "Android", "Sdk", "ndk", "29.0.14206865"))
     ap.add_argument("--out")
@@ -97,7 +105,9 @@ def main():
     kt = open(SRC, encoding="utf-8").read()
     bad = False
     with tempfile.TemporaryDirectory() as tmp:
-        for key, files, licence in (("music", MUSIC, "music.txt"), ("flash", FLASH, "flash.txt")):
+        for key, files, licence in (("music", MUSIC, "music.txt"), ("music-v82", V82, "music.txt"), ("flash", FLASH, "flash.txt")):
+            if (a.only and key != a.only) or (key == "music-v82" and not a.out):
+                continue
             made = os.path.join(tmp, key)
             make(files, vars(a), strip, made)
             for n in sorted(os.listdir(made)):
@@ -106,15 +116,15 @@ def main():
                 ok = re.search(rf'{size}, "{sha}"', kt) is not None
                 bad |= not ok
                 print(f"{key}  {n}  {size}, \"{sha}\"  {'pinned' if ok else 'NOT WHAT MusicEngine.kt PINS'}")
-                if a.stage:
+                if a.stage and key != "music-v82":
                     # A build that carries the engines keeps them under names of their own: both have a libggml-htp-v79.so.
                     to = n if n.startswith(("libace_", "libyue_", "libflash_")) else ("libace_" if key == "music" else "libflash_") + n[3:]
                     os.makedirs(a.stage, exist_ok=True)
                     shutil.copyfile(p, os.path.join(a.stage, to))
             if a.out:
-                name = re.search(rf'/({key}-engine-\d+\.zip)"', kt)
+                name = re.search(r'/(music-engine-\d+-v82\.zip)"' if key == "music-v82" else rf'/({key}-engine-\d+\.zip)"', kt)
                 if not name:
-                    sys.exit(f"MusicEngine.kt names no {key}-engine archive")
+                    sys.exit(f"MusicEngine.kt names no archive for {key}")
                 os.makedirs(a.out, exist_ok=True)
                 out = os.path.join(a.out, name.group(1))
                 pack(made, licence, out)

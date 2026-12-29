@@ -1,6 +1,7 @@
 package com.abrah.nightmare
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -1125,6 +1126,8 @@ object Ops {
         val serverMs: Long,
         /** ⭐ MiniMax H3's soundtrack beside the frames (backend 050): "NMA1", int32 LE rate and channels, int64 frames, f32. */
         val audioPath: String? = null,
+        /** ⭐ Where the clip's last latents are (`keepLatents`), or null when the engine left none: it is older than interface 113. */
+        val latentsPath: String? = null,
     )
 
     /**
@@ -1161,6 +1164,12 @@ object Ops {
          * engine reads `NM_DIT_FLOW_SHIFT` for pictures only.
          */
         flowShift: Double? = null,
+        /**
+         * ⭐ MiniMax H3 (backend 060): a file the clip's last picture and sound latents go to, and such a file of the clip before, whose last
+         * [com.abrah.nightmare.npu.WanParts.HELD] frames are this clip's first. ⚠ [continueLatents] never with [startPng]: refused.
+         */
+        keepLatents: String? = null,
+        continueLatents: String? = null,
     ): Result<Clip> {
         val body = JSONObject()
             .put("prompt", prompt)
@@ -1187,6 +1196,10 @@ object Ops {
                     put("image", android.util.Base64.encodeToString(startPng, android.util.Base64.NO_WRAP))
                 }
                 if (controlVideo != null) put("control_video", controlVideo)
+                if (keepLatents != null) put("keep_latents", keepLatents)
+                if (continueLatents != null) {
+                    put("continue_latents", continueLatents).put("continue_frames", com.abrah.nightmare.npu.WanParts.HELD)
+                }
                 if (refPng != null) {
                     put("ref_image", android.util.Base64.encodeToString(refPng, android.util.Base64.NO_WRAP))
                 }
@@ -1227,6 +1240,7 @@ object Ops {
                 j.optString("path", out), j.optInt("frames"), j.optInt("width"), j.optInt("height"),
                 j.optInt("fps", fps), j.optLong("generation_time_ms"),
                 audioPath = j.optString("audio_path").takeIf { it.isNotEmpty() },
+                latentsPath = j.optString("latents_path").takeIf { it.isNotEmpty() },
             )
         )
     }
@@ -1437,6 +1451,35 @@ object Ops {
         if (caps.qualcomm) emptyMap() else mapOf("X-Upscaler-Device" to "CPU")
 
     /**
+     * ⚠ Tiles of 1024 px, 768 apart: 4096x4096 is 25 of them, 196 s on the S25 Ultra (2026-12-29). The most the app asks for is 49: 3x of a
+     * 1365 px picture is its 4x made smaller, about 6.5 minutes there by the same rate. The rest is room for the slower chips.
+     */
+    private const val RESTORE_TIMEOUT_MS = 1_800_000
+
+    /**
+     * ⭐ [upscale] through the diffusion upscaler (`/upscale` with a `.gguf`, backend 061), enlarging [factor] 2 or 4 times.
+     * ⚠ That request answers once, at the end, so its steps are asked for beside it.
+     */
+    suspend fun restore(
+        rgb: ByteArray, width: Int, height: Int, upscalerPath: String, factor: Int, onProgress: (Progress) -> Unit,
+    ): Result<Upscaled> = kotlinx.coroutines.coroutineScope {
+        val t0 = System.nanoTime()
+        val watch = launch {
+            while (true) {
+                kotlinx.coroutines.delay(1_000)
+                val j = runCatching { JSONObject(Backend.probe("/upscale_progress").body) }.getOrNull() ?: continue
+                val total = j.optInt("total")
+                if (total > 0) onProgress(Progress(j.optInt("done"), total, (System.nanoTime() - t0) / 1_000_000))
+            }
+        }
+        try {
+            upscale(rgb, width, height, upscalerPath, mapOf("X-Upscaler-Factor" to factor.toString()), RESTORE_TIMEOUT_MS)
+        } finally {
+            watch.cancel()
+        }
+    }
+
+    /**
      * ⭐⭐ 4x a picture on the NPU, through the upscaler at [upscalerPath].
      *
      * ⚠⚠ **This op does NOT join the context key, and that is the whole reason
@@ -1461,6 +1504,9 @@ object Ops {
         width: Int,
         height: Int,
         upscalerPath: String,
+        /** ⭐ What the diffusion upscaler is asked for beside the picture ([restore]). */
+        more: Map<String, String> = emptyMap(),
+        readTimeoutMs: Int = UPSCALE_TIMEOUT_MS,
     ): Result<Upscaled> {
         val want = 3L * width * height
         // ⚠ Checked HERE, not left to the server. The backend throws a 400 with
@@ -1479,8 +1525,8 @@ object Ops {
                 "X-Image-Width" to width.toString(),
                 "X-Image-Height" to height.toString(),
                 "X-Upscaler-Path" to upscalerPath,
-            ) + upscalerDevice(DeviceProbe.caps()),
-            readTimeoutMs = UPSCALE_TIMEOUT_MS,
+            ) + upscalerDevice(DeviceProbe.caps()) + more,
+            readTimeoutMs = readTimeoutMs,
         )
         if (r.code != 200) return Result.Err(r.code, r.text)
         return Result.Ok(

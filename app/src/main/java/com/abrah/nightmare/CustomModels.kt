@@ -322,6 +322,8 @@ object CustomModels {
      */
     fun scan(context: Context): List<ModelSpec> {
         runCatching { recoverReplaced(context) }
+        runCatching { clearRemoved(context) }.onFailure { Log.w(TAG, "a removed model's folder stays: ${it.message}") }
+        runCatching { freeTakenNames(ModelCatalog.root(context)) }
         val builtIn = ModelCatalog.builtIn.map { it.id }.toSet()
         // ⚠ Without case, as the storage matches folder names (audit A02-2).
         val builtInLower = builtIn.mapTo(HashSet()) { it.lowercase() }
@@ -353,7 +355,7 @@ object CustomModels {
 
     /**
      * ⭐⭐ Local Dream's own models in its public folder ([LocalDreamModels]): its imports (by its
-     * markers — never a guess, never a marker written) and its SDXL built-ins this catalogue lacks.
+     * markers — never a guess, never a marker written). Its SDXL built-ins are this catalogue's own ([LocalDreamModels.SDXL_BUILT_INS]).
      * Each carries its folder as [ModelSpec.home]. ⚠ An id this app already has (a built-in, or
      * one of our imports) is skipped: ours wins, and a catalogue id resolves to Local Dream's copy
      * through [ModelSpec.dir] anyway. ⚠ An SD 1.5 CPU (MNN) model is skipped ([isCpuOnly]): this app runs
@@ -362,14 +364,13 @@ object CustomModels {
     private fun localDream(taken: Set<String>): List<ModelSpec> {
         if (!LocalDreamModels.available()) return emptyList()
         return LocalDreamModels.root().listFiles().orEmpty()
-            .filter { it.isDirectory && it.name !in taken && !it.name.startsWith("_") }
+            .filter { it.isDirectory && it.name !in taken && it.name !in LocalDreamModels.SDXL_BUILT_INS && !it.name.startsWith("_") }
             .filterNot { isCpuOnly(it) }
             .mapNotNull { dir ->
-                val family = LocalDreamModels.SDXL_BUILT_INS[dir.name]?.let { Family.SDXL }
-                    ?: UPSTREAM_MARKS.firstOrNull { (name, _) -> File(dir, name).isFile }?.second
+                val family = UPSTREAM_MARKS.firstOrNull { (name, _) -> File(dir, name).isFile }?.second
                     ?: return@mapNotNull null
                 val cfg = Config.read(dir)
-                val label = LocalDreamModels.SDXL_BUILT_INS[dir.name] ?: cfg.label ?: dir.name
+                val label = cfg.label ?: dir.name
                 longIf(dir, customSpec(dir, cfg, swapIf(dir, family)))
                     .copy(label = label, home = dir.absolutePath)
             }
@@ -529,8 +530,6 @@ object CustomModels {
         Family.WAN -> Defaults("lcm", 4, 1.0)
         // Anima's official turbo: CFG 1, 8–12 steps; the QNN packages' 10.
         Family.ANIMA_DIT -> Defaults("euler", 10, 1.0)
-        // Iris 3B Turbo: 4 steps at cfg 1, its model card's (`docs/IRIS.md`).
-        Family.IRIS -> Defaults("euler", 4, 1.0)
         // MOSS-Image with its 8-step LoRA: 8 steps, no CFG (lodestones' card).
         Family.MOSS -> Defaults("euler", 8, 1.0)
         // Ideogram 4 with its TurboTime LoRA: 8 steps, no CFG (ostris' card, the measured run).
@@ -623,8 +622,6 @@ object CustomModels {
             Family.KREA2 -> ModelCatalog.KREA2
             // ⚠ Krea 2's launch on purpose: "own files, no edit" (ModelCatalog's entry).
             Family.ANIMA_DIT -> ModelCatalog.KREA2
-            // ⚠ Unreachable: nothing imports an Iris checkpoint (only the catalogue builds it).
-            Family.IRIS -> ModelCatalog.IRIS
             // ⭐ An imported MOSS-Image ([MOSS_MARK]): the built-in's launch (the engine reads MOSS off the weights).
             Family.MOSS -> ModelCatalog.KREA2
             // ⚠ Unreachable, as MOSS: only the catalogue builds Ideogram 4.
@@ -647,8 +644,6 @@ object CustomModels {
                 Family.SDXL, Family.SDXL_SWAP -> ModelCatalog.SDXL_NPU_RES
                 Family.ANIMA -> ModelCatalog.ANIMA_NPU_RES
                 Family.FLUX2, Family.ZIMAGE, Family.QWEN21, Family.KREA2, Family.ANIMA_DIT, Family.WAN, Family.MOSS, Family.IDEOGRAM, Family.FLUX3, Family.FLUX1, Family.FIBO2, Family.H3IMAGE -> ModelCatalog.DIT_RES
-                // ⚠ Unreachable, as for `backendType`; the catalogue entry carries [ModelCatalog.IRIS_SIZES].
-                Family.IRIS -> ModelCatalog.IRIS_SIZES.first()
             },
         ),
         requiredFiles = when (family) {
@@ -660,8 +655,6 @@ object CustomModels {
             // ⚠ The weights by the name actually on disk — a `.gguf` import
             // has no `dit.safetensors`, and would read as incomplete forever.
             Family.FLUX2, Family.ZIMAGE, Family.KREA2, Family.ANIMA_DIT -> listOf(weights) + DIT_PARTS
-            // ⚠ No VAE: Iris renders pixels (backend 035).
-            Family.IRIS -> listOf(weights, "llm.gguf", "tokenizer.json")
             // ⭐ No LoRA here: the speed-up's is the DONOR's file ([mossSpeedOn]), never copied.
             Family.MOSS -> listOf(weights) + DIT_PARTS
             Family.IDEOGRAM -> listOf(weights) + DIT_PARTS + ModelCatalog.IDEOGRAM_LORA
@@ -690,8 +683,6 @@ object CustomModels {
             Family.KREA2 -> false
             // ⚠ The same launch as Krea 2 (all=disk); 3.1 GB of parts fit anyway.
             Family.ANIMA_DIT -> false
-            // ⚠ The same launch as Krea 2 (all=disk).
-            Family.IRIS -> false
             // ⚠ The same launch as Krea 2 (all=disk), as measured.
             Family.MOSS -> false
             // ⚠ The same launch as Krea 2 (all=disk), as measured.
@@ -977,6 +968,64 @@ object CustomModels {
         val all = dir.listFiles().orEmpty()
         return all.any { it.name == "$DIT_GGUF.part" || it.name == "${ModelSpec.DIT_WEIGHTS}.part" } &&
             all.all { f -> f.isFile && f.name.removeSuffix(SharedFiles.REF).removeSuffix(".part").let { it == DIT_GGUF || it == ModelSpec.DIT_WEIGHTS || it == PARTS_FROM_FILE || SharedFiles.isPart(it) } }
+    }
+
+    /**
+     * ⭐ Models this app no longer has, each with the files other models read from it ([ModelSpec.lentBy]). Their folders are GBs that no row
+     * could delete. ⚠ The files as the catalogue listed them: the model is in it no more, so nobody else knows whose they were.
+     */
+    private val REMOVED = mapOf(
+        "iris_3b_turbo" to listOf(
+            RemoteFile("https://huggingface.co/bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen_Qwen3-VL-4B-Instruct-Q4_0.gguf", "llm.gguf", 2_375_774_112L),
+            RemoteFile("https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct/resolve/main/tokenizer.json", "tokenizer.json", 7_032_403L),
+        ),
+    )
+
+    /**
+     * ⭐ Every catalogue model with a folder here that has no copy of [f] of its own and finds none elsewhere gets a reference to [dir]'s, which
+     * [SharedFiles.handOver] then follows. ⚠ Download writes none, the lending is read from the catalogue: a removed Iris took its text encoder
+     * from Krea 2, Klein, Fibo 2 and MiniMax H3 with it.
+     */
+    private fun referReaders(root: File, dir: File, f: RemoteFile) {
+        val src = File(dir, f.name).takeIf { it.length() == f.bytes } ?: return
+        for (m in ModelCatalog.all + ModelCatalog.video) {
+            val theirs = File(root, m.id)
+            if (m.isCustom || !theirs.isDirectory) continue
+            val want = m.filesHere(theirs).firstOrNull { it.name == f.name && it.url == f.url && it.bytes == f.bytes } ?: continue
+            if (SharedFiles.resolve(theirs, want.name)?.length() == want.bytes || m.lenderOf(theirs, want) != null) continue
+            SharedFiles.writeRef(theirs, want.name, src)
+        }
+    }
+
+    /**
+     * ⭐ An import whose name a built-in of 1.6.492 took gets a free one (`_2`): under the old one it left the list, and the built-in's Download and
+     * Delete acted on it. ⚠ Known by the `SDXL` marker, which a zip import keeps and a download never unpacks ([ModelSpec.wanted]). An SD 1.5
+     * import and a download hold the same files, so those are left alone. ⚠ The first ten SDXL are older: no import could take their names.
+     */
+    private fun freeTakenNames(root: File) {
+        val new = (ModelCatalog.sdxlModels.drop(10) + ModelCatalog.plainSdxlModels).mapTo(HashSet()) { it.id }
+        for (dir in root.listFiles().orEmpty().filter { it.name.lowercase() in new && it.name !in replacing && File(it, "SDXL").isFile }) {
+            val name = nameFromFile(dir.name, root.list().orEmpty().toSet() + ModelCatalog.builtIn.map { it.id })
+            Log.i(TAG, "'${dir.name}' is now a built-in's name; the import becomes '$name' (${dir.renameTo(File(root, name))})")
+        }
+    }
+
+    /**
+     * ⭐ A [REMOVED] model's folder goes, but for the parts another model reads ([SharedFiles.handOver], as Delete does it).
+     * ⚠ Only one that no family matches: an import of the same name is somebody's own model. A part that cannot be handed
+     * over throws, and the folder stays for the next scan.
+     */
+    internal fun clearRemoved(context: Context) {
+        val root = ModelCatalog.root(context)
+        for ((id, lent) in REMOVED) {
+            val dir = File(root, id)
+            if (!dir.isDirectory || specFor(dir) != null) continue
+            lent.forEach { referReaders(root, dir, it) }
+            val kept = SharedFiles.handOver(root, dir)
+            val whole = dir.deleteRecursively()
+            SharedFiles.dropLaunchDirs(context, dir.name)
+            Log.i(TAG, "cleared ${dir.name}, a model this app no longer has (whole: $whole, kept for others: ${kept.joinToString { it.name }})")
+        }
     }
 
     /**
@@ -1446,8 +1495,7 @@ object CustomModels {
 
     /** ⭐ Which import [dir] is, for its parts: [DitVariant.defaultFor] but for a Klein 9B; null for a family that is not a DiT. */
     private fun variantOf(spec: ModelSpec, dir: File): DitVariant? = when {
-        !spec.isCustom || !spec.isDit || spec.home != null || spec.family == Family.WAN || spec.family == Family.IDEOGRAM ||
-            spec.family == Family.IRIS -> null
+        !spec.isCustom || !spec.isDit || spec.home != null || spec.family == Family.WAN || spec.family == Family.IDEOGRAM -> null
         File(dir, KLEIN9B_MARK).isFile -> DitVariant.KLEIN_9B
         else -> DitVariant.defaultFor(spec.family)
     }

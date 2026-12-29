@@ -44,7 +44,15 @@ extern "C" {
 // 112: a control picture for Anima (depth), its strength and end, and the
 // inpaint mask's end, appended to dit_gen_params (111's layout is a prefix of
 // 112's).
-#define DIT_ENGINE_ABI_VERSION 112
+//
+// 113: a MiniMax-H3 clip can leave its last latents in a file and go on from
+// another's, appended to dit_video_params (112's layout is a prefix of 113's,
+// and nothing else moved). Since then the engine also answers a request for
+// DIT_ENGINE_ABI_OLDEST and reads nothing newer than what was asked for, and
+// the core asks for it when the engine is too old for its own: an app and an
+// engine one step apart still work, without the new part.
+#define DIT_ENGINE_ABI_VERSION 113
+#define DIT_ENGINE_ABI_OLDEST 112
 
 // Name of the single symbol the core resolves after dlopen.
 #define DIT_ENGINE_ENTRY_SYMBOL "dit_engine_get_api"
@@ -226,6 +234,17 @@ typedef struct {
   // Receives the soundtrack of a model that makes one (MiniMax-H3); NULL drops
   // it. Gets generate_video's user_data.
   dit_audio_cb on_audio;
+  // --- ABI 113: MiniMax-H3, a clip that goes on where another one ended ---
+  // A file this clip's last picture and sound latents (22 frames, or 5 when it
+  // has no more) are left in for the next one; NULL for none. The clip is not
+  // failed when it cannot be written: look whether the file is there.
+  const char *keep_latents_path;
+  // Such a file, of the same size and frame rate: this clip's first
+  // continue_frames frames (5 or 22) are its last ones, picture and sound, held
+  // through every step and decoded again with the rest. Not with a start image;
+  // a reference picture may come along. NULL for none.
+  const char *continue_latents_path;
+  int continue_frames;
 } dit_video_params;
 
 // One decoded frame, RGB8, valid only during the call. Frames arrive in order
@@ -304,6 +323,33 @@ int dit_engine_finished_at(void);
 
 typedef bool (*dit_engine_finish_fn)(void);
 typedef int (*dit_engine_finished_at_fn)(void);
+
+// nightmare (dit/310): Kandinsky ImageSR 2.0, a picture made sharper at its own size or 2 or 4 times it. A symbol of its own, as
+// the two above and for the same reason. size: sizeof(dit_restore_params) of the caller, so that fields can be added at the end.
+typedef struct {
+  uint32_t size;
+  const char *model_path;
+  const char *vae_path;
+  int tiny_vae;          // vae_path is taef1, not FLUX.1's
+  const uint8_t *rgb;
+  int width;
+  int height;
+  int factor;            // 1, 2 or 4
+  int creativity;        // 0 to 8, 4 is the model's own default
+  int keep_colours;      // the picture's own colours are put back
+  int n_threads;
+  int enable_mmap;
+  const char *backend;   // as in dit_engine_params
+  const char *params_backend;
+  // before each step (every tile is encoded, run and decoded), and once at the end; 0 stops the run
+  int (*on_step)(int done, int total, void *user_data);
+  void *user_data;
+  float max_vram;        // GiB of the model on the accelerator at once; 0 all of it, below 0 what DIT_MAX_VRAM says
+} dit_restore_params;
+
+// 0 and *out_rgb (freed with free_image of the table), 1 failed (last_error(nullptr) says why), 2 stopped by on_step
+int dit_engine_restore(const dit_restore_params *params, uint8_t **out_rgb, int *out_width, int *out_height);
+typedef int (*dit_engine_restore_fn)(const dit_restore_params *, uint8_t **, int *, int *);
 
 #ifdef __cplusplus
 }

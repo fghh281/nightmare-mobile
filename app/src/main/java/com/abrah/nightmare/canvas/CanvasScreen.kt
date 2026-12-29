@@ -99,7 +99,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
@@ -230,8 +229,6 @@ fun CanvasScreen(
     /** ⭐ Installed checkpoints as `id to label`, for a sampler's own picker. */
     installedModels: List<CheckpointChoice> = emptyList(),
     /** ⭐ A change of mode that would replace steps or CFG set by hand, waiting for the person ([com.abrah.nightmare.ui.ModeAsk]); true = replace, false = keep, null = neither. */
-    modeAsk: com.abrah.nightmare.HarnessViewModel.ModeQuestion? = null,
-    onModeAsk: (Boolean?) -> Unit = {},
     onSetModel: (String, String) -> Unit = { _, _ -> },
     /** ⭐ Backend relaunches this graph will cost, said before Run. */
     plannedLoads: Int = 0,
@@ -839,10 +836,6 @@ fun CanvasScreen(
     pendingSwap?.let { swap ->
         ModelSwapDialog(swap, onConfirmSwap, onCancelSwap)
     }
-    modeAsk?.let { q ->
-        com.abrah.nightmare.ui.ModeAsk(q.label, q.change, onReplace = { onModeAsk(true) }, onKeep = { onModeAsk(false) }, onDismiss = { onModeAsk(null) })
-    }
-
     // ⭐ Fullscreen. A 190-unit node preview is a thumbnail; this is where a
     // person actually looks at what they made.
     //
@@ -856,10 +849,7 @@ fun CanvasScreen(
     // which is ambiguous whenever two nodes hold the same picture (see
     // [CanvasState.viewingNode]). The fallback covers a viewer opened from
     // somewhere that has no node, and nothing else.
-    val viewedNode = state.viewingNode
-        ?: state.viewing?.let { id ->
-            state.previews.entries.firstOrNull { it.value.first == id }?.key
-        }
+    val viewedNode = state.viewedNode
     val viewedType = viewedNode?.let { state.workflow.graph.byId[it] }?.type
     val viewedIsPhoto = viewedType == "core.image"
     /**
@@ -1059,6 +1049,9 @@ fun CanvasScreen(
                         if (next != id) onEdit { st -> st.copy(viewing = next) }
                     }
                 },
+                // ⭐ An Output's looks: the edges step through them as the arrows under its frame do. ⚠ Never beside [pages]: only the
+                // retired `image.upscale` still has a pair.
+                looks = viewedNode?.takeIf { n -> state.previews[n]?.first == id }?.let { n -> postLooks?.let { looksNav(it, n, imageFor) } },
                 // The before/after line of the inspector, on the output's own picture only (a tester, Saved #9529).
                 compare = viewedNode
                     ?.takeIf { n -> state.previews[n]?.first.let { it != null && (it == id || it in viewedPages) } }
@@ -1114,7 +1107,7 @@ fun CanvasScreen(
 
 /**
  * ⭐⭐⭐ The shell (the user's sidebar mock, 2026-10-09): ☰ · the brand · Save · Results, then the three VIEWS
- * as one segmented toggle with an ⓘ that says what each is. Models / Flows / Results, the flow's
+ * in one button; a hold on its name says what the current one is ([ViewSwitch]). Models / Flows / Results, the flow's
  * name, the model and RAM moved to the sidebar (`ui/ShellDrawer.kt`); RAM also sits beside the
  * seed. ⚠ It replaced a 3 × 2 tile grid and a status row (`docs/LEGACY.md` §9).
  * ⚠ The recipes' TOP clears this header (`Workflows.kt`): chrome and node positions go together.
@@ -1136,7 +1129,6 @@ private fun TopBar(
     /** ⭐ The build, beside the name (the user, 2026-10-09: "show version number in main page"). */
     version: String = "",
 ) {
-    var explaining by remember { mutableStateOf(false) }
     // ⭐⭐ The toggle lights on the TAP's frame; the view is switched on the next one — drawing a
     // whole view in the same frame held the highlight back (the user, 2026-10-08).
     // ⚠ The tap's own pick wins until the view has changed; otherwise the view itself. Never a
@@ -1177,12 +1169,6 @@ private fun TopBar(
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = if (sideways) 1 else 3,
                 overflow = TextOverflow.Ellipsis,
-            )
-        }
-        HintIconButton(onClick = { explaining = true }, hint = stringResource(R.string.views_info_cd)) {
-            Icon(
-                Icons.Outlined.Info, contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(28.dp),
             )
         }
     }
@@ -1244,7 +1230,6 @@ private fun TopBar(
             content = viewsAndModel,
         )
     }
-    if (explaining) ViewsInfoDialog { explaining = false }
 }
 
 /** ⚠ The brand's room in the one row a sideways phone has. */
@@ -1273,6 +1258,8 @@ internal fun belowChrome(runBar: androidx.compose.ui.unit.Dp): WindowInsets =
  * name gets the room the three-part toggle took. ⚠ Two targets in one pill, the user's call: the
  * ⇄ steps to the next view (Chat, Default, Advanced, round again); the icon and name open a menu
  * of all three. It replaced the segmented toggle (`docs/LEGACY.md` §9).
+ * ⭐ A hold on the name says what the current view is, as a hold on the ⇄ says what that does (the user, 2026-12-28). It was an
+ * ⓘ after the model's name, which read as the model's.
  */
 @Composable
 private fun ViewSwitch(
@@ -1289,23 +1276,36 @@ private fun ViewSwitch(
         else -> com.abrah.nightmare.ui.GraphIcon to R.string.view_graph
     }
     var menu by remember { mutableStateOf(false) }
-    val outer = RoundedCornerShape(12.dp)
+    // ⭐ A pill like every other filled button with the Material 3 style on.
+    val pill = com.abrah.nightmare.ui.LocalMaterial3.current
+    val outer = if (pill) RoundedCornerShape(50) else RoundedCornerShape(12.dp)
     val on = MaterialTheme.colorScheme.onPrimary
     Box {
         Row(
             Modifier.height(48.dp).clip(outer)
                 .border(1.dp, MaterialTheme.colorScheme.outline, outer)
                 .padding(3.dp)
-                .clip(RoundedCornerShape(9.dp))
+                .clip(if (pill) outer else RoundedCornerShape(9.dp))
                 .background(MaterialTheme.colorScheme.primary),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val choose = stringResource(R.string.views_choose_cd)
+            val name = stringResource(glyph(selected).second)
+            val about = rememberIconHint(stringResource(
+                when (selected) {
+                    com.abrah.nightmare.MainView.AGENT -> R.string.views_info_chat
+                    com.abrah.nightmare.MainView.NODES -> R.string.views_info_default
+                    else -> R.string.views_info_advanced
+                },
+            ))
             // ⭐ ONE width for every view (the user, 2026-10-14: "remain the same size"): every
             // view's icon and name are laid out in the same Box, the others invisible, so the
             // widest name in this locale sets it and the current one is centred in it.
             Box(
                 Modifier.fillMaxHeight()
+                    // ⚠ The hint is the button's description too: without its name first a screen reader would not say which view this is.
+                    .semantics { contentDescription = "$name. ${about.text}" }
+                    .iconHint(about)
                     .clickable(onClickLabel = choose) { menu = true }
                     .padding(start = 12.dp, end = 4.dp),
                 contentAlignment = Alignment.Center,
@@ -1324,6 +1324,7 @@ private fun ViewSwitch(
                         )
                     }
                 }
+                IconHintBubble(about)
             }
             val next = rememberIconHint(stringResource(R.string.views_next_cd))
             Box(
@@ -1549,7 +1550,6 @@ private fun RunBar(
         val addNode: @Composable () -> Unit = {
             StudioOutlinedButton(
                 onClick = onAdd,
-                shape = RoundedCornerShape(12.dp),
                 // ⚠ 14 rather than M3's 24: the label is two characters and a word.
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
             ) {
@@ -1815,7 +1815,6 @@ private fun SelectionBar(
         if (count < total) {
             StudioOutlinedButton(
                 onClick = onSelectAll,
-                shape = RoundedCornerShape(12.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
             ) { Text(stringResource(R.string.all), fontSize = 12.sp) }
         }
@@ -1856,7 +1855,6 @@ private fun SelectionBar(
 private fun CancelRunButton(onCancelRun: () -> Unit, modifier: Modifier) {
     StudioButton(
         onClick = onCancelRun,
-        shape = RoundedCornerShape(12.dp),
         // ⚠ The SAME width as Run — it replaces it in place, and a
         // button that resizes as it changes job makes the bar jump
         // mid-render.
@@ -1901,7 +1899,6 @@ internal fun RunButton(
             StudioButton(
                 onClick = { scope.launch { com.abrah.nightmare.FinishNow.ask() } },
                 enabled = com.abrah.nightmare.FinishNow.enabled,
-                shape = RoundedCornerShape(12.dp),
                 modifier = each,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
             ) {
@@ -1914,7 +1911,6 @@ internal fun RunButton(
         StudioButton(
             onClick = onRun,
             enabled = !busy,
-            shape = RoundedCornerShape(12.dp),
             // ⭐⭐ **About 60% wider than it wraps to** — the user's call,
             // 2026-09-22. It is the button pressed on every single
             // render and it was the smallest thing on the bar.

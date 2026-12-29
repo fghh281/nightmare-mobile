@@ -131,6 +131,10 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             // ⭐ A failed switch says the launch's own refusal, as a failed pre-run launch does.
             switchRefusal = { BackendProcess.lastRefusal },
             stopEngine = { stopBackend() },
+            upscaleServer = {
+                if (BackendProcess.restorerServer && Backend.probe("/health").code == 200) true
+                else { stopBackend(); say("starting an upscale-only backend for the diffusion upscaler…"); launchBackend(upscalerOnly = true, restorer = true) }
+            },
             // ⭐ The NSFW output filter: a no-op while it is off ([ContentFilter.screen]).
             screen = { v -> ContentFilter.screen(ctx, images, v) },
         )
@@ -349,10 +353,12 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             // ⭐ GitHub #104, HexAnima's v69 route ([HexAnima]): `--es arg force_on|force_off|status|sideload[:file.zip]`.
             // force_on takes the route on a chip HexAnima does not list (the S25 runs its v73+ drain skel).
             "hexanima" -> hexAnimaOp(arg)
-            // ⭐ The GPU route ([DitGpu]) on or off as Settings does it: `--es arg on|off`, then `--es arg taesd_off|taesd_on`.
+            // ⭐ The GPU route ([DitGpu]) on or off as Settings does it: `--es arg on|off`.
             "dit_gpu" -> ditGpu(arg)
             // ⭐ Run on, headless: `run_on <id>:<auto|npu|gpu|cpu>` sets it, `run_on <id>` reads it ([DitRoute]).
             "run_on" -> runOn(arg)
+            // ⭐ The decoder, headless: `decoder <id>:<auto|full>` sets it, `decoder <id>` reads it ([DitDecoder]).
+            "decoder" -> decoder(arg)
             // ⭐ Prompt translation, timed (`docs/TRANSLATE.md`). `--es arg "ru|красная шляпа, 8k"`;
             // no arg runs a fixed Russian and Chinese set.
             "translate" -> translateProbe(arg)
@@ -842,9 +848,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             say("diagnose needs a DiT model; $modelId is not one", bad = true)
             return BlankDiagnosis.Run(emptyList(), 0, BlankDiagnosis.SIZE)
         }
-        // ⚠ Iris renders fixed sizes only ([Family.IRIS]); every other DiT takes any multiple of 64.
-        val side = if (spec.family == Family.IRIS) spec.native.width else BlankDiagnosis.SIZE
-        val hasVae = spec.family != Family.IRIS
+        val side = BlankDiagnosis.SIZE
         val shipped = spec.noHmxOn(DeviceProbe.caps())
         val key = ContextKey(ModelCatalog.backendTypeOf(spec.id), spec.id, ModelCatalog.DIT_RES.width, ModelCatalog.DIT_RES.height)
         val out = ArrayList<BlankDiagnosis.Outcome>()
@@ -852,7 +856,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         val int8Decode = BackendProcess.int8Decode(spec, DeviceProbe.caps())
         val control = if (int8) BlankDiagnosis.SHIPPED_INT8 else if (shipped) BlankDiagnosis.SHIPPED else BlankDiagnosis.LEGS.first()
         // A guess until the control is in: what a grey picture would need.
-        var total = 1 + BlankDiagnosis.legsAfter(BlankDiagnosis.Verdict.FLAT, shipped, hasVae, int8Decode).size
+        var total = 1 + BlankDiagnosis.legsAfter(BlankDiagnosis.Verdict.FLAT, shipped, int8Decode).size
         suspend fun leg(
             i: Int, leg: BlankDiagnosis.Leg, npu: Boolean,
             judge: (BlankDiagnosis.Outcome) -> BlankDiagnosis.Outcome = { it },
@@ -911,12 +915,12 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
                 out += first
                 // ⭐ Noise keeps the shipped launch for every leg: each leg is one change on what was shipped.
                 val noise = first.verdict == BlankDiagnosis.Verdict.NOISE
-                val rest = BlankDiagnosis.legsAfter(first.verdict, shipped, hasVae, int8Decode).ifEmpty {
-                    if (stopWhenClean) emptyList() else BlankDiagnosis.legsAfter(BlankDiagnosis.Verdict.FLAT, shipped, hasVae, int8Decode)
+                val rest = BlankDiagnosis.legsAfter(first.verdict, shipped, int8Decode).ifEmpty {
+                    if (stopWhenClean) emptyList() else BlankDiagnosis.legsAfter(BlankDiagnosis.Verdict.FLAT, shipped, int8Decode)
                 }
                 total = 1 + rest.size
                 // ⭐ The culprit legs are judged against the shipped picture ([BlankDiagnosis.against]).
-                val culprit = shipped && hasVae && first.verdict == BlankDiagnosis.Verdict.CLEAN
+                val culprit = shipped && first.verdict == BlankDiagnosis.Verdict.CLEAN
                 for ((i, l) in rest.withIndex()) {
                     if (cancelled()) break
                     out += leg(i + 1, l, npu = !noise && !BlankDiagnosis.keepsShipped(l)) { if (culprit) BlankDiagnosis.against(first, it) else it }
@@ -1811,6 +1815,19 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         )
     }
 
+    /** ⭐ `--es arg <id>[:auto|full]`: a model's decoder ([DitDecoder]), and the small one this phone has for it. */
+    private fun decoder(arg: String?) {
+        val (id, what) = (arg ?: "").split(':', limit = 2).let { it[0].trim() to it.getOrNull(1)?.trim()?.lowercase() }
+        val spec = ModelCatalog.byId(id)
+        if (spec == null || what !in listOf(null, "auto", "full")) return say("decoder: --es arg <id>[:auto|full]", bad = true)
+        if (what != null) {
+            DitDecoder.set(ctx, spec.id, what == "full")
+            BackendProcess.stop()
+        }
+        val caps = DeviceProbe.caps()
+        say("decoder: ${spec.id} pick=${if (DitDecoder.full(spec.id)) "full" else "auto"} small=${DitGpu.smallTae(spec, caps)?.file ?: "none"} now=${DitGpu.smallNow(ctx, spec, caps) ?: "full"}")
+    }
+
     /**
      * ⭐ One timed Text to image render as a person gets it (the demo video's speed table, 2026-10-24): the selected
      * model's own flow, steps, cfg, scheduler, size and negative, with the prompt and seed from `bench/job.txt`
@@ -1826,15 +1843,14 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
     private fun ditGpu(arg: String?) {
         when (arg?.trim()) {
             "on", "off" -> Prefs.setLowRam(ctx, Prefs.KEY_DIT_GPU, arg.trim() == "on")
-            "taesd_on", "taesd_off" -> Prefs.setLowRam(ctx, Prefs.KEY_DIT_TAESD, arg.trim() == "taesd_on")
             null, "" -> Unit
-            else -> return say("dit_gpu: arg is on|off|taesd_on|taesd_off", bad = true)
+            else -> return say("dit_gpu: arg is on|off", bad = true)
         }
         DitEngine.refresh(ctx)
         BackendProcess.stop()
         val klein = ModelCatalog.byId("flux2_klein_4b")
         say(
-            "dit_gpu: pref=${Prefs.ditGpu} switch=${DitGpu.switchOn()} taesd=${Prefs.ditTaesd} openCl=${DitGpu.hasOpenCl} wanted=${DitGpu.wanted()} " +
+            "dit_gpu: pref=${Prefs.ditGpu} switch=${DitGpu.switchOn()} openCl=${DitGpu.hasOpenCl} wanted=${DitGpu.wanted()} " +
                 "engine=${DitEngine.URL.substringAfterLast('/')} installed=${DitEngine.isInstalled(ctx)} " +
                 "taes=${DitGpu.taesPresent(ctx)} klein build=${klein?.buildFor(DeviceProbe.caps())?.bytes}",
         )
@@ -3409,7 +3425,9 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         graph: Graph,
         /** ⚠ The caller's registry — the VM avoids building the plugin host for a plugin-free graph. */
         types: Map<String, NodeType> = nodeTypes(),
-    ): Boolean {
+    ): Boolean = com.abrah.nightmare.vlm.VisionDescriber.whileLaunching { makeRoomAndLaunch(graph, types) }
+
+    private suspend fun makeRoomAndLaunch(graph: Graph, types: Map<String, NodeType>): Boolean {
         // ⚠⚠ The prompt's describe models hold up to ~2 GB at their peak and their
         // idle window is a minute, and "describe, then Run" is the flow they exist
         // for — a checkpoint load must not meet them (`PictureModels`' lmkd note).
@@ -4336,7 +4354,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         val m = com.abrah.nightmare.music.MusicModel
         val e = com.abrah.nightmare.music.MusicEngine
         say("music_where: build ${e.BUILD}, YuE2 ${e.YUE_BUILD}, Flash ${e.FLASH_BUILD}")
-        for (p in listOf(e.MUSIC, e.FLASH_PACK)) {
+        for (p in listOf(e.music, e.FLASH_PACK.takeIf { CpuFeatures.hasI8mm }).filterNotNull()) {
             say("  ${p.label}: installed ${e.isInstalled(ctx, p)}, ${if (e.bundled(ctx, p)) "in this build" else "downloaded"}, ${p.dir(ctx).absolutePath}")
             for ((name, _, _) in p.files.filter { p.isProgram(it.first) }) say("    ${e.command(ctx, name).joinToString(" ")} (${e.exe(ctx, name).length()} B)")
         }
@@ -4349,7 +4367,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
      */
     private fun musicEngineSideload(arg: String?) {
         val e = com.abrah.nightmare.music.MusicEngine
-        for (p in listOf(e.MUSIC, e.FLASH_PACK)) {
+        for (p in listOf(e.music, e.FLASH_PACK.takeIf { CpuFeatures.hasI8mm }).filterNotNull()) {
             if (arg?.trim() == "remove") {
                 p.dir(ctx).deleteRecursively()
                 say("music_engine_sideload: ${p.label} removed, installed ${e.isInstalled(ctx, p)}")
@@ -4372,7 +4390,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
      */
     private suspend fun musicEngineStart() = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val e = com.abrah.nightmare.music.MusicEngine
-        for (p in listOf(e.MUSIC, e.FLASH_PACK)) for ((name, _, _) in p.files.filter { p.isProgram(it.first) }) {
+        for (p in listOf(e.music, e.FLASH_PACK.takeIf { CpuFeatures.hasI8mm }).filterNotNull()) for ((name, _, _) in p.files.filter { p.isProgram(it.first) }) {
             try {
                 val q = ProcessBuilder(e.command(ctx, name)).redirectErrorStream(true).directory(ctx.cacheDir).apply {
                     environment()["LD_LIBRARY_PATH"] = "${p.dir(ctx).absolutePath}:/system/lib64:/vendor/lib64"
@@ -5578,7 +5596,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         val plugin = try {
             Plugin.fromDir(dir)
         } catch (e: Exception) {
-            say("plugin_latent: no pack at ${dir.absolutePath}. Push examples/latent-mix " +
+            say("plugin_latent: no pack at ${dir.absolutePath}. Push docs/examples/latent-mix " +
                 "there first (${e.message})", bad = true)
             return
         }
@@ -5987,7 +6005,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
      * image→image node it finds onto the end of a real render.
      *
      * ```
-     * adb push examples/center-square /sdcard/Android/data/com.abrah.nightmare/files/plugins/
+     * adb push docs/examples/center-square /sdcard/Android/data/com.abrah.nightmare/files/plugins/
      * ```
      *
      * ⚠ Generic on purpose. An op that knew the example pack's node name would
@@ -6519,8 +6537,11 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
     suspend fun launchBackend(
         want: ContextKey? = null,
         upscalerOnly: Boolean = false,
-    ): Boolean {
-        var launched = launchOnce(want, upscalerOnly)
+        restorer: Boolean = false,
+    ): Boolean = com.abrah.nightmare.vlm.VisionDescriber.whileLaunching { launchTested(want, upscalerOnly, restorer) }
+
+    private suspend fun launchTested(want: ContextKey?, upscalerOnly: Boolean, restorer: Boolean): Boolean {
+        var launched = launchOnce(want, upscalerOnly, restorer)
         // ⭐⭐ The engine's self-tests ([DeviceProbe.hmxBad], [DeviceProbe.hmxI8Bad], the user's call 2026-10-19): a verdict learned
         // now moves the model to another route, so start again on it. ⭐ Engine `dit/105` (GitHub #105): a failed HMX lock ends the
         // launch inside the self-test, so the launch itself failed; it is the self-test's failure all the same.
@@ -6549,14 +6570,14 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
                 // ⭐ The next launch refuses it in its own sentence ([ModelSpec.chipBlocked]): Wan whose 8-bit test failed too.
                 AfterSelfTest.REFUSED -> {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { BackendProcess.stop() }
-                    return launchOnce(want, upscalerOnly)
+                    return launchOnce(want, upscalerOnly, restorer)
                 }
                 AfterSelfTest.RELAUNCH -> {
                     // ⚠ No route of its own (Diagnose): the next launch's is the leg's, so no claim about it.
                     say(relaunchWords(now.takeIf { before != null }, before))
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { BackendProcess.stop() }
                     relaunches++
-                    launched = launchOnce(want, upscalerOnly)
+                    launched = launchOnce(want, upscalerOnly, restorer)
                 }
             }
         }
@@ -6569,24 +6590,24 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         if (DitGpu.learnFailed(ctx, BackendProcess.tail())) {
             say("this phone's GPU would not start the engine. Starting again on the CPU: slower, but it runs")
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { BackendProcess.stop() }
-            return launchOnce(want, upscalerOnly)
+            return launchOnce(want, upscalerOnly, restorer)
         }
         // ⭐ A v85 guess whose skel would not load (GitHub #62): once more on the V81 runtime the APK carries.
         if (DeviceProbe.learnPackFallback(ctx, BackendProcess.tail())) {
             say("this phone's NPU would not take the v85 runtime. Starting again as v${DeviceProbe.PACK_FALLBACK_ARCH}")
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { BackendProcess.stop(); BackendProcess.forgetRuntime() }
-            return launchOnce(want, upscalerOnly)
+            return launchOnce(want, upscalerOnly, restorer)
         }
         // ⭐ ...and the reverse: on the v81 fallback the DSP asked for the V85 stub, so it IS a v85 (a real SM8975).
         if (DeviceProbe.unlearnPackFallback(ctx, BackendProcess.tail())) {
             say("this phone's NPU is a v${DeviceProbe.caps().arch}, not a v${DeviceProbe.PACK_FALLBACK_ARCH}. Starting again on its own runtime")
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { BackendProcess.stop(); BackendProcess.forgetRuntime() }
-            return launchOnce(want, upscalerOnly)
+            return launchOnce(want, upscalerOnly, restorer)
         }
         if (upscalerOnly || !SpillFill.learn(ctx, modelId)) return false
         say("this checkpoint needs ${SpillFill.describe(ctx, modelId)}. Starting again with it")
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { BackendProcess.stop() }
-        return launchOnce(want, upscalerOnly)
+        return launchOnce(want, upscalerOnly, restorer)
     }
 
     /** ⭐ Why the backend serving [target] must be started again all the same, in words for the log; null when it is fit. */
@@ -6618,6 +6639,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
     private suspend fun launchOnce(
         want: ContextKey?,
         upscalerOnly: Boolean,
+        restorer: Boolean,
     ): Boolean {
         val models = BackendProcess.modelsDir(ctx)
         say("models dir: ${models.absolutePath}")
@@ -6625,12 +6647,13 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         val res = want?.let { Res(it.width, it.height) } ?: SelectedModel.res
         when (val r = BackendProcess.start(
             ctx, modelId = modelId, port = Backend.PORT, res = res,
-            upscalerOnly = upscalerOnly, memoryBudget = want?.memoryBudget, npu = want?.npu == true,
+            upscalerOnly = upscalerOnly, restorer = restorer, memoryBudget = want?.memoryBudget, npu = want?.npu == true,
             flowShift = want?.flowShift, plainStart = want?.plainStart == true, snapRef = want?.snapRef ?: 0,
             snapRefStrength = want?.snapRefStrength, snapRefStyle = want?.snapRefStyle == true,
             onPrepare = { say(it) },
             ownEngine = want?.ownEngine == true,
             control = want?.control == true,
+            clip = want?.clip,
         )) {
             is BackendProcess.Start.Failed -> {
                 say("start failed. ${r.why}", bad = true)

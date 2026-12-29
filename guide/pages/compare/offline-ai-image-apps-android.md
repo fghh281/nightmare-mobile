@@ -160,7 +160,8 @@ songs.
 
 - **Measured on one Galaxy S25 Ultra:** SD 1.5 in 3 to 7 seconds, SDXL in 6 to 47 seconds, FLUX.2 Klein 4B at 1024x1024 in
   21 seconds, a 2 second Wan 2.2 clip in 1 minute.
-- **Good for:** many model families in one app, editing, inpainting, ControlNet, video and music.
+- **Good for:** choice. Over 110 picture, video and music models are ready to download, the longest list of the ten apps (counted in
+  December 2026, models that run on the phone), and it imports checkpoints from CivitAI. Also editing, inpainting and ControlNet.
 - **Not good for:** phones without a Snapdragon, where it has no picture or video models to download. It also has more to learn than a simple app, and it is
   not for iPhone.
 - **Get it:** the APK on [GitHub](https://github.com/AbrahamPaulJ/nightmare-mobile/releases/latest).
@@ -172,7 +173,7 @@ built on its work, with thanks.
 
 - **Better than Nightmare Mobile at:** phones without a Snapdragon, because SD 1.5 runs there on the processor or graphics chip. It reads SD 1.5
   `.safetensors` files directly in the app. One device can also use the models of another one on your network.
-- **Know before:** SDXL on the NPU needs a Snapdragon 8 Gen 3 or newer. The newer families (Z-Image, FLUX.2 Klein, Qwen Image 2.1, Krea 2) are in
+- **Know before:** SDXL on the NPU needs a Snapdragon 8 Gen 2, 8s Gen 3 or newer, and most SDXL models the 8 Gen 3. The newer families (Z-Image, FLUX.2 Klein, Qwen Image 2.1, Krea 2) are in
   the 3.0 alpha versions, not in a finished release yet. New alphas keep coming, many of them with the work of contributors; the maker
   writes that they have little time for it themselves.
 - **The maker's own speed:** about 6 to 7 seconds for SDXL with a DMD2 model, on a device with 16 GB of RAM or more.

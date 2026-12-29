@@ -46,16 +46,14 @@ data class RunCards(
     /** ⭐ The sidebar's Device popup ([com.abrah.nightmare.ui.DeviceSheet]). */
     val onDevice: () -> Unit = {},
     val onRunOn: (ModelSpec, RunOn) -> Unit = { _, _ -> },
+    /** ⭐ Decoder: Full (true) or Auto ([com.abrah.nightmare.DitDecoder]), in the same window. */
+    val onDecoder: (ModelSpec, Boolean) -> Unit = { _, _ -> },
     /** ⚠ False while the app works, as the Models page's Run on is: the mode card dims and cannot be tapped. */
     val canChoose: Boolean = true,
     /** ⭐ The ways [spec] can run ([com.abrah.nightmare.ui.StepMode]); empty for a model with one way, whose card and window stay as they were. */
     val modes: List<com.abrah.nightmare.ui.StepMode> = emptyList(),
     /** ⭐ The window's title: the model, whichever mode it is in. */
     val modesOf: String = "",
-    /** ⭐ The steps the node is set to, on the card. */
-    val steps: Int = 0,
-    /** ⭐ What the last change of mode did to the node, until the next Run. */
-    val changed: com.abrah.nightmare.ui.ModeChange? = null,
     val onMode: (com.abrah.nightmare.ui.StepMode) -> Unit = {},
     val onDownloadMode: (com.abrah.nightmare.ui.StepMode) -> Unit = {},
 )
@@ -75,7 +73,7 @@ internal fun RunBarCards(cards: RunCards) {
             style = MeasureTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f), maxLines = 1, softWrap = false,
         )
         if (cards.spec != null) BarCard(
-            if (cards.modes.isEmpty()) cards.route else stepsLabel(cards.steps, cards.route),
+            cards.modes.firstOrNull { it.id == cards.spec.id }?.let { modeLabel(it.bar, cards.route) } ?: cards.route,
             onClickLabel = if (cards.modes.isEmpty()) stringResource(R.string.run_on_title, cards.spec.label) else cards.modesOf,
             onClick = { choosing = true },
             enabled = cards.canChoose,
@@ -84,19 +82,16 @@ internal fun RunBarCards(cards: RunCards) {
     // ⭐ The SAME popup as the model's ⋮ on the Models page.
     if (choosing && cards.spec != null && cards.modes.isNotEmpty()) com.abrah.nightmare.ui.ModeDialog(
         cards.spec, cards.modesOf, cards.modes, cards.spec.id, onMode = cards.onMode, onDownload = cards.onDownloadMode,
-        onRunOn = { cards.onRunOn(cards.spec, it) }, onDismiss = { choosing = false },
+        onRunOn = { cards.onRunOn(cards.spec, it) }, onDecoder = { cards.onDecoder(cards.spec, it) }, onDismiss = { choosing = false },
     ) else if (choosing && cards.spec != null) com.abrah.nightmare.ui.RunOnDialog(
-        cards.spec, onPick = { cards.onRunOn(cards.spec, it) }, onDismiss = { choosing = false },
+        cards.spec, onPick = { cards.onRunOn(cards.spec, it) }, onDecoder = { cards.onDecoder(cards.spec, it) }, onDismiss = { choosing = false },
     )
 }
 
-/** ⭐ "4 steps · NPU INT8", shorter where it would not stand beside a locked seed (measured in `StepModesScreenshotTest`). */
+/** ⭐ "4-step model · NPU INT8", the name alone where both would not stand beside a locked seed (measured in `StepModesScreenshotTest`). */
 @Composable
-private fun stepsLabel(steps: Int, route: String): String {
-    val width = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
-    return if (width < 364) stringResource(R.string.bar_steps, steps)
-    else stringResource(R.string.bar_steps_route, steps, if (width < 392) route.removePrefix("NPU ") else route)
-}
+private fun modeLabel(mode: String, route: String): String =
+    if (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 392) mode else "$mode · $route"
 
 /**
  * ⭐ The compact button's look ([com.abrah.nightmare.ui.StudioTextButton]: an outlined edge, the accent label) at the seed

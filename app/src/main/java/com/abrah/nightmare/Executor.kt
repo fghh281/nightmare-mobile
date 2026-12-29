@@ -227,7 +227,7 @@ interface OpHost {
         /** ⭐ Wan Fun Control: an NMV1 control video's path, and the reference picture (backend 033). */
         controlVideo: String? = null, refPng: ByteArray? = null,
         /** ⭐ See [Ops.video]. */
-        flowShift: Double? = null,
+        flowShift: Double? = null, keepLatents: String? = null, continueLatents: String? = null,
     ): Ops.Result<Ops.Clip> = Ops.Result.Err(501, "this host cannot run a video model")
 
     /**
@@ -256,6 +256,11 @@ interface OpHost {
         height: Int,
         upscalerPath: String,
     ): Ops.Result<Ops.Upscaled>
+
+    /** ⭐ The same through the diffusion upscaler, at [factor] 2 or 4, with its steps told as it goes. */
+    suspend fun restore(
+        rgb: ByteArray, width: Int, height: Int, upscalerPath: String, factor: Int, onProgress: (Ops.Progress) -> Unit,
+    ): Ops.Result<Ops.Upscaled> = Ops.Result.Err(-1, "this host has no diffusion upscaler")
 }
 
 /** The real one. */
@@ -268,16 +273,21 @@ object BackendHost : OpHost {
         out: String, startPng: ByteArray?, loras: List<Pair<String, Double>>,
         onProgress: (Ops.Progress) -> Unit, vaeTileSize: Int,
         controlVideo: String?, refPng: ByteArray?, flowShift: Double?,
+        keepLatents: String?, continueLatents: String?,
     ) = Ops.video(
         prompt = prompt, negative = negative, width = width, height = height, frames = frames,
         fps = fps, seed = seed, steps = steps, sampleMethod = sampleMethod, sigmas = sigmas,
         tilingArgs = tilingArgs, out = out, startPng = startPng, loras = loras,
         onProgress = onProgress, vaeTileSize = vaeTileSize, controlVideo = controlVideo, refPng = refPng,
-        flowShift = flowShift,
+        flowShift = flowShift, keepLatents = keepLatents, continueLatents = continueLatents,
     )
 
     override suspend fun upscale(rgb: ByteArray, width: Int, height: Int, upscalerPath: String) =
         Ops.upscale(rgb, width, height, upscalerPath)
+
+    override suspend fun restore(
+        rgb: ByteArray, width: Int, height: Int, upscalerPath: String, factor: Int, onProgress: (Ops.Progress) -> Unit,
+    ) = Ops.restore(rgb, width, height, upscalerPath, factor, onProgress)
 
     override suspend fun sample(
         steps: Int, cfg: Double, seed: Int,
@@ -422,6 +432,12 @@ class NodeCtx(
      * of the graph needs the engine as it is (something it holds, an upscale), or the runner cannot load one.
      */
     val freeEngine: (suspend () -> Unit)? = null,
+    /**
+     * ⭐ Puts an upscale-only backend in the loaded engine's place, for the diffusion upscaler ([UpscalerSpec.diffusion]): it needs the
+     * NPU and the memory to itself. False: it did not start. The next keyed node loads its model again. Null where the graph still
+     * holds something in the engine.
+     */
+    val ownUpscaler: (suspend () -> Boolean)? = null,
 ) {
     /**
      * ⭐ Set by [dontCache]: this run's result must not be served again for the same params.
@@ -798,10 +814,13 @@ val NODE_TYPES: Map<String, NodeType> = (
 class NodeCache(private val limit: Int = 16) {
     private val entries = LinkedHashMap<String, Value>(16, 0.75f, true)
 
-    val size get() = entries.size
+    // ⚠ Every access is locked: a download that ends beside a run empties this ([HarnessOps.dropNodeCache]) while the run reads it.
+    val size @Synchronized get() = entries.size
 
+    @Synchronized
     fun get(key: String): Value? = entries[key]
 
+    @Synchronized
     fun put(key: String, value: Value) {
         entries[key] = value
         while (entries.size > limit) {
@@ -825,12 +844,14 @@ class NodeCache(private val limit: Int = 16) {
      * decode's key still matches and the decode is skipped. The device check
      * predicts exactly that.
      */
+    @Synchronized
     fun prune(alive: (Value) -> Boolean): Int {
         val gone = entries.filterValues { !alive(it) }.keys.toList()
         gone.forEach { entries.remove(it) }
         return gone.size
     }
 
+    @Synchronized
     fun clear() = entries.clear()
 }
 
@@ -889,6 +910,8 @@ class Executor(
      * enough memory, a missing file) said only "could not load ContextKey(...)". Null in every JVM test.
      */
     private val switchRefusal: () -> String? = { null },
+    /** ⭐ Starts the upscale-only backend, for [NodeCtx.ownUpscaler]. */
+    private val upscaleServer: (suspend () -> Boolean)? = null,
     /** ⭐ Stops the backend, for [NodeCtx.freeEngine]. Null in every JVM test that does not ask. */
     private val stopEngine: (suspend () -> Unit)? = null,
     /**
@@ -948,7 +971,8 @@ class Executor(
         for (n in order) {
             nodeTypes[n.id] = types[n.type]
                 ?: return GraphRun(emptyList(), emptyMap(), sinceMs(),
-                    "node \"${n.id}\": unknown type \"${n.type}\"")
+                    com.abrah.nightmare.canvas.REMOVED_TYPES[n.type]?.let { "$it is no longer in the app. Use another model in this flow." }
+                        ?: "node \"${n.id}\": unknown type \"${n.type}\"")
         }
 
         // ⚠ A wire naming an output port the upstream type does not declare is
@@ -1219,6 +1243,8 @@ class Executor(
                                     runsWithoutEngine(n) || runCatching { nodeTypes.getValue(n.id).contextKey(n) }.getOrNull() != null
                                 }
                         }?.let { stop -> { stop(); loaded = null } },
+                        ownUpscaler = upscaleServer?.takeIf { switchKey != null && values.values.none { v -> v.values.any { it is Value.Handle } } }
+                            ?.let { up -> { up().also { loaded = null } } },
                         // ⭐ The clip so far goes the way a finished value does ([onValue]); the result replaces it.
                         // ⚠ Screened like the result ([screen]): a part the filter hides is not shown (a failed
                         // look hides it too). The result's own screen still fails the node.
