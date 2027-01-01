@@ -50,7 +50,7 @@ object BatteryHeat {
     fun warnIfWarm(context: Context, ctx: NodeCtx): Double? {
         val start = celsius(context)
         if (start != null && start >= WARN_AT) {
-            ctx.warn(ctx.text(R.string.run_heat_start,
+            ctx.alert(ctx.text(R.string.run_heat_start,
                 "The battery is at %1\$s °C before this clip. Long video renders heat the phone, and heat wears the battery: keep it off the charger and out of the sun, and stop if it gets hot to hold. Settings, Performance can pause a render while the battery is hot",
                 format(start)))
         }
@@ -60,10 +60,33 @@ object BatteryHeat {
     /** ⭐ The run log's warning after a render that took the battery to [PAUSE_AT] ([peak] the hottest reading). */
     fun warnIfHot(peak: Double?, ctx: NodeCtx, pauseAt: Double = PAUSE_AT) {
         if (peak != null && peak >= pauseAt) {
-            ctx.warn(ctx.text(R.string.run_heat_end,
+            ctx.alert(ctx.text(R.string.run_heat_end,
                 "The battery reached %1\$s °C during this clip. Let the phone cool before the next one",
                 format(peak)))
         }
+    }
+
+    /**
+     * ⭐ Between two pictures of a timed run ([TimedRun]): waits while the battery is at [Prefs.heatPauseAt], until it is 5 °C cooler or
+     * [over]. [onPaused]: the reading as it waits, null when it goes on. ⚠ Always, whatever the video's switch says (Abraham, 2026-12-31).
+     */
+    suspend fun coolDown(
+        over: () -> Boolean, onPaused: (Double?) -> Unit, pauseAt: Double = Prefs.heatPauseAt.toDouble(), pollMs: Long = POLL_MS, read: () -> Double?,
+    ) {
+        var c = read() ?: return
+        if (!nextPaused(false, c, pauseAt)) return
+        try {
+            while (!over()) {
+                onPaused(c)
+                // ⚠ The phone's own hold ends after an hour with nothing moving.
+                RunWakeLock.renew()
+                // ⚠ Looks for Stop and the end of the time once a second, at the battery every [pollMs].
+                var waited = 0L
+                while (waited < pollMs && !over()) { val t = minOf(1_000L, pollMs - waited); delay(t); waited += t }
+                c = read() ?: return
+                if (!nextPaused(true, c, pauseAt)) return
+            }
+        } finally { onPaused(null) }
     }
 
     /**
@@ -99,11 +122,13 @@ object BatteryHeat {
                         if (!pause) continue
                         val next = nextPaused(paused, c, pauseAt)
                         if (next && !paused) {
-                            ctx.warn(ctx.text(R.string.run_heat_paused,
+                            ctx.paused(c)
+                            ctx.log(ctx.text(R.string.run_heat_paused,
                                 "Paused: the battery is at %1\$s °C. The clip carries on when it cools to %2\$s °C",
                                 format(c), format(resumeAt(pauseAt))))
                         } else if (!next && paused) {
-                            ctx.say("  battery at ${format(c)} °C: carrying on")
+                            ctx.paused(null)
+                            ctx.log("  battery at ${format(c)} °C: carrying on")
                         }
                         if (next) {
                             held = true
@@ -117,6 +142,7 @@ object BatteryHeat {
                 } finally {
                     // ⚠ Joined: a pause on its way would land after the release below.
                     withContext(NonCancellable) { watcher.cancelAndJoin() }
+                    if (paused) ctx.paused(null)
                 }
             }
         } finally {

@@ -107,6 +107,202 @@ class AgentCanvasTest {
         assertFalse(call("set_params", """{"params":{"$sampler":{"colour":"red"}}}""").ok)
     }
 
+    /** The picture sampler of [family] on the canvas in the text-to-image flow, at [size]. */
+    private fun samplerOf(family: com.abrah.nightmare.Family, size: String = "1024x1024"): String {
+        val spec = com.abrah.nightmare.ModelCatalog.all.first { it.family == family }
+        val flow = RECIPES.first { it.id == "txt2img" }.build()
+        vm.openWorkflow(flow.copy(graph = com.abrah.nightmare.retargetedGraph(flow.graph, vm.nodeTypes, spec)))
+        val id = vm.canvas.workflow.graph.nodes.single { it.type in com.abrah.nightmare.IMAGE_SAMPLER_TYPES }.id
+        val (w, h) = size.split("x")
+        assertTrue(call("set_params", """{"width":$w,"height":$h}""").ok)
+        return id
+    }
+
+    private fun sizeOf(id: String) = vm.canvas.workflow.graph.byId.getValue(id).params.let { "${it["width"]}x${it["height"]}" }
+
+    /** ⭐ The tool offers `aspect`, and Anima and MOSS have no such knob: it sets the size the Shape row on screen would. */
+    @Test
+    fun aShapeSetsTheSizeWhereTheModelHasNoAspect() {
+        for (family in listOf(com.abrah.nightmare.Family.ANIMA_DIT, com.abrah.nightmare.Family.MOSS)) {
+            val id = samplerOf(family)
+            val r = call("set_params", """{"aspect":"4:3"}""")
+            assertTrue("$family: ${r.json}", r.ok)
+            assertEquals("$family", "1280x960", sizeOf(id))
+            assertNull("no knob it does not have", vm.canvas.workflow.graph.byId.getValue(id).params["aspect"])
+        }
+    }
+
+    /** The refusal of a set_params call, which leaves the canvas as it was. */
+    private fun refusedSet(args: String): String {
+        val before = vm.canvas.workflow.graph
+        val r = call("set_params", args)
+        assertFalse("$args was taken", r.ok)
+        assertEquals(before, vm.canvas.workflow.graph)
+        return r.json.getString("error")
+    }
+
+    /** ⭐ A size and a shape that disagree are refused, never one of the two dropped; a size of about that shape stands. */
+    @Test
+    fun aShapeThatContradictsTheSizeIsRefused() {
+        val id = samplerOf(com.abrah.nightmare.Family.MOSS)
+        for (size in listOf(""""width":1024,"height":1024""", """"width":1024""")) {
+            val said = refusedSet("""{$size,"aspect":"16:9"}""")
+            assertTrue(said, "does not go with the size sent" in said)
+        }
+        for ((shape, why) in listOf("wide" to "not a shape", "100:1" to "no size near 1024x1024", "1e30:1e-30" to "no size near 1024x1024")) {
+            val said = refusedSet("""{"aspect":"$shape"}""")
+            assertTrue(said, why in said && "Send \"width\" and \"height\"" in said)
+        }
+        assertTrue(call("set_params", """{"width":832,"height":1216,"aspect":"2:3"}""").ok)
+        assertEquals("832x1216", sizeOf(id))
+    }
+
+    /** ⭐ Every shape the Shape row lists is taken by every DiT family, H3 Image with its smaller area too, at the size the row sets. */
+    @Test
+    fun everyListedShapeIsTakenByEveryDitFamily() {
+        for (spec in com.abrah.nightmare.ModelCatalog.all.filter { it.isDit && !it.matte && !it.fill }.distinctBy { it.family }) {
+            for (shape in com.abrah.nightmare.ModelCatalog.ASPECTS) {
+                val id = samplerOf(spec.family)
+                val r = call("set_params", """{"aspect":"$shape"}""")
+                assertTrue("${spec.family} $shape: ${r.json}", r.ok)
+                val fit = com.abrah.nightmare.ModelCatalog.ditFit(com.abrah.nightmare.ModelCatalog.ratioValue(shape)!!, com.abrah.nightmare.Res(1024, 1024))
+                assertEquals("${spec.family} $shape", com.abrah.nightmare.ModelCatalog.keptSize(spec, fit.width, fit.height).toString(), sizeOf(id))
+            }
+        }
+    }
+
+    /** ⭐ A flow with picture and video samplers: a setting the picture one lacks is refused, never written on the clip's node. */
+    @Test
+    fun aFlowWithBothKindsKeepsItsVideoNode() {
+        val sd = com.abrah.nightmare.ModelCatalog.all.first { it.family == com.abrah.nightmare.Family.SD15 }
+        val flow = RECIPES.first { it.id == com.abrah.nightmare.canvas.T2V14 }.build()
+        vm.openWorkflow(flow.copy(graph = com.abrah.nightmare.retargetedGraph(flow.graph, vm.nodeTypes, sd)))
+        val video = vm.canvas.workflow.graph.nodes.single { it.type in com.abrah.nightmare.VIDEO_MODEL_TYPES }
+        val said = refusedSet("""{"loras":"style.safetensors@0.8"}""")
+        assertTrue(said, "\"params\": {\"${video.id}\": {\"loras\"" in said)
+        assertTrue(call("set_params", """{"seed":7}""").ok)
+        assertEquals("the clip's seed stays", video.params, vm.canvas.workflow.graph.byId.getValue(video.id).params)
+    }
+
+    /** ⭐ Two picture samplers, one of which takes no shape: refused by name, never half applied. */
+    @Test
+    fun aShapeIsNotHalfApplied() {
+        samplerOf(com.abrah.nightmare.Family.MOSS)
+        val sd = call("add_node", """{"type":"${com.abrah.nightmare.SdSampler.SD15.name}"}""").json.getString("id")
+        val said = refusedSet("""{"aspect":"4:3"}""")
+        assertTrue(said, "\"$sd\" does not take one" in said)
+    }
+
+    /** ⭐ An inpaint node of a DiT model takes a shape too, but not beside an outpaint frame, which has its own. */
+    @Test
+    fun aShapeOnAnInpaintNodeIsNotSetBesideAFrame() {
+        val moss = com.abrah.nightmare.ModelCatalog.all.first { it.family == com.abrah.nightmare.Family.MOSS }
+        val flow = RECIPES.first { it.id == "inpaint" }.build()
+        vm.openWorkflow(flow.copy(graph = com.abrah.nightmare.retargetedGraph(flow.graph, vm.nodeTypes, moss)))
+        val id = vm.canvas.workflow.graph.nodes.single { it.type in com.abrah.nightmare.INPAINT_TYPES }.id
+        assertTrue(call("set_params", """{"width":1024,"height":1024}""").ok)
+        val said = refusedSet("""{"aspect":"16:9","params":{"$id":{"x":"-0.2","y":"-0.2","w":"1.4","h":"1.4"}}}""")
+        assertTrue(said, "the frame set on" in said)
+        assertTrue(call("set_params", """{"aspect":"4:3"}""").ok)
+        assertEquals("1280x960", sizeOf(id))
+    }
+
+    /** ⭐ Width, height and seed reach the video node of a video flow; a shape it cannot take is refused with what to send instead. */
+    @Test
+    fun theShortcutsReachAVideoNode() {
+        opened("t2v")
+        val video = vm.canvas.workflow.graph.nodes.single { it.type in com.abrah.nightmare.VIDEO_MODEL_TYPES }.id
+        val r = call("set_params", """{"width":640,"height":384,"seed":7}""")
+        assertTrue(r.json.toString(), r.ok)
+        assertEquals("640x384", sizeOf(video))
+        assertEquals("7", vm.canvas.workflow.graph.byId.getValue(video).params["seed"])
+        assertTrue("Send \"width\" and \"height\"" in refusedSet("""{"aspect":"16:9"}"""))
+        assertTrue(call("set_params", """{"loras":"style.safetensors@0.8"}""").ok)
+        assertEquals("style.safetensors@0.8", vm.canvas.workflow.graph.byId.getValue(video).params["loras"])
+        // ⚠ Each side is within its own range; the pair is over what the model renders.
+        val large = refusedSet("""{"width":1280,"height":1280}""")
+        assertTrue(large, "1280x1280 is too large" in large && "Its limit is" in large)
+        val second = call("add_node", """{"type":"${com.abrah.nightmare.npu.H3Node.name}"}""").json.getString("id")
+        assertTrue(call("set_params", """{"seed":9}""").ok)
+        for (id in listOf(video, second)) assertEquals("every video node", "9", vm.canvas.workflow.graph.byId.getValue(id).params["seed"])
+        val clip = RECIPES.first { it.id == "t2v" }.build()
+        vm.openWorkflow(clip.copy(graph = clip.graph.copy(nodes = clip.graph.nodes.map { if (it.id == video) it.copy(type = "nd.sample") else it })))
+        assertFalse("Neodragon has one fixed size: nothing to send instead", "Send" in refusedSet("""{"width":640}"""))
+        opened(com.abrah.nightmare.canvas.MUSIC)
+        val song = call("set_params", """{"seed":7}""")
+        assertTrue("a song's node is named: ${song.json}", !song.ok && "\"params\": {\"music\": {\"seed\"" in song.json.getString("error"))
+    }
+
+    /** ⭐ The 8 Gen 1's own kernels read no LoRA for Wan: said at the call, not only at the run. */
+    @Test
+    fun aLoraIsRefusedWhereTheVideoModelReadsNone() {
+        val chip = android.os.Build.SOC_MODEL
+        fun chip(name: String?) = org.robolectric.util.ReflectionHelpers.setStaticField(android.os.Build::class.java, "SOC_MODEL", name)
+        chip("SM8450")
+        try {
+            opened("t2v")
+            val said = refusedSet("""{"loras":"style.safetensors@0.8"}""")
+            assertTrue(said, "takes no LoRA on this phone" in said)
+            assertTrue("clearing it is fine", call("set_params", """{"loras":""}""").ok)
+        } finally {
+            chip(chip)
+        }
+    }
+
+    /** ⭐ "lora" for every model whose node has the LoRA row. ⚠ A video model no node names would silently miss it. */
+    @Test
+    fun loraIsToldForEveryModelWhoseNodeHasTheRow() {
+        val none = setOf(com.abrah.nightmare.ModelCatalog.WAN22_FUN.id)
+        for (spec in com.abrah.nightmare.ModelCatalog.video) {
+            assertEquals(spec.id, spec.id !in none, "lora" in com.abrah.nightmare.ModelFeatures.told(spec))
+        }
+        for (spec in com.abrah.nightmare.ModelCatalog.all) {
+            val want = if (spec.isDit) !spec.matte else "lora" in spec.featureSet
+            assertEquals(spec.id, want, "lora" in com.abrah.nightmare.ModelFeatures.told(spec))
+        }
+    }
+
+    /** ⭐ ControlNet is told where the node has its row, and never for a conversion that dropped it. */
+    @Test
+    fun controlNetIsToldWhereTheNodeHasIt() {
+        fun first(f: com.abrah.nightmare.Family) = com.abrah.nightmare.ModelCatalog.all.first { it.family == f }
+        for (f in com.abrah.nightmare.Family.entries.filter { it.dit }) {
+            val spec = com.abrah.nightmare.ModelCatalog.all.firstOrNull { it.family == f } ?: continue
+            val row = com.abrah.nightmare.SdSampler.hasControlNet(com.abrah.nightmare.SdSampler.typeFor(f, inpaint = false))
+            assertEquals("$f", row, "cn" in com.abrah.nightmare.ModelFeatures.told(spec))
+        }
+        assertTrue("cn" in com.abrah.nightmare.ModelFeatures.told(first(com.abrah.nightmare.Family.ANIMA_DIT)))
+        val swap = first(com.abrah.nightmare.Family.SDXL_SWAP)
+        com.abrah.nightmare.ModelFeatures.setInstalledForTest(swap.id, setOf("lora"))
+        try {
+            assertEquals(setOf("lora"), com.abrah.nightmare.ModelFeatures.told(swap))
+        } finally {
+            com.abrah.nightmare.ModelFeatures.setInstalledForTest(swap.id, null)
+        }
+    }
+
+    /** ⭐ `list_models` said Anima takes nothing, though its sampler takes LoRAs; one that takes none still says so. */
+    @Test
+    fun theModelListSaysWhichModelsTakeLoras() {
+        val root = com.abrah.nightmare.ModelCatalog.root(app)
+        fun here(id: String) = (com.abrah.nightmare.ModelCatalog.all + com.abrah.nightmare.ModelCatalog.video).first { it.id == id }.also { s ->
+            val dir = s.ownDir(app).apply { mkdirs() }
+            for (f in s.toFetch(app)) com.abrah.nightmare.sparseFile(java.io.File(dir, f.name), f.bytes)
+            assertTrue("$id is installed", s.installed(app))
+        }
+        try {
+            val anima = com.abrah.nightmare.ModelCatalog.all.first { it.family == com.abrah.nightmare.Family.ANIMA_DIT }.id
+            here(anima)
+            here(com.abrah.nightmare.ModelCatalog.WAN22_FUN.id)
+            val list = call("list_models").json.getJSONArray("models")
+            val features = (0 until list.length()).map { list.getJSONObject(it) }.associate { it.getString("id") to it.getJSONArray("features").toString() }
+            assertEquals("""["cn","lora"]""", features[anima])
+            assertEquals("Motion transfer takes none", "[]", features[com.abrah.nightmare.ModelCatalog.WAN22_FUN.id])
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     @Test
     fun nodesAreAddedWiredAndRemoved() {
         opened("txt2img")
@@ -330,7 +526,7 @@ class AgentCanvasTest {
         val own = VmCanvasHost(vm) { it() }
         val other = "/storage/emulated/0/DCIM/My Holiday/beach two.jpg"
         val host = object : CanvasHost by own {
-            override fun run(): String? = null
+            override fun run(upscale: Boolean): String? = null
             override fun lastRun() = Triple<String?, List<String>, Map<String, android.graphics.Bitmap>>(
                 "node \"image\": $copied is not an image this device can decode",
                 listOf("clip: no longer permitted to read $address. Pick the video again", "image: beach day.jpg, 640x480", "x: $other: open failed"),
@@ -345,7 +541,7 @@ class AgentCanvasTest {
 
         // ⚠ A tool that throws says it through the same door.
         val throwing = object : CanvasHost by own {
-            override fun run(): String? = throw IllegalStateException("could not open $other")
+            override fun run(upscale: Boolean): String? = throw IllegalStateException("could not open $other")
         }
         val t = AgentTools(app, core, throwing).call("run", JSONObject())
         assertFalse(t.ok)
@@ -390,7 +586,7 @@ class AgentCanvasTest {
         val host = object : CanvasHost by own {
             override fun loras() = emptyList<String>()
             override fun downloadLora(label: String, version: com.abrah.nightmare.LoraSources.Version): String? { started += label; return null }
-            override fun run(): String? { started += "run"; return null }
+            override fun run(upscale: Boolean): String? { started += "run"; return null }
         }
         var stop = true
         val t = AgentTools(app, core, host, stopped = { stop })
@@ -532,5 +728,296 @@ class AgentCanvasTest {
             }
         }
         assertTrue(call("new_flow", """{"flow":"img2img"}""").ok)
+    }
+
+    private fun hit(vararg versions: com.abrah.nightmare.LoraSources.Version) = com.abrah.nightmare.LoraSources.Hit(
+        com.abrah.nightmare.LoraSources.Source.CIVITAI, "77", "Ink", null, null, 0, false, versions.toList(), "https://example.com",
+    )
+
+    private fun named(id: String, name: String) = version(1).copy(id = id, name = name)
+
+    /** ⭐ A model sends a version's name where its id belongs: one match is taken, and a refusal gives the ids. */
+    @Test
+    fun aLoraVersionIsFoundByItsIdOrItsOnlyName() {
+        val h = hit(named("300", "v2.0"), named("200", "v1.0"), named("100", "v1.0 lite"))
+        assertEquals("the newest", "300", tools.versionOf(h, null).id)
+        assertEquals("200", tools.versionOf(h, "200").id)
+        assertEquals("200", tools.versionOf(h, "V1.0").id)
+        fun said(h: com.abrah.nightmare.LoraSources.Hit, want: String?) =
+            runCatching { tools.versionOf(h, want) }.exceptionOrNull()?.message ?: error("$want was taken")
+        said(h, "v3").let { assertTrue(it, "id from search_loras" in it && "300 (v2.0), 200 (v1.0), 100 (v1.0 lite)" in it) }
+        said(hit(named("2", "v1"), named("1", "v1")), "v1").let { assertTrue("two have the name: $it", "2 (v1), 1 (v1)" in it) }
+        said(hit(named("2", "v2"), named("1", "v1").copy(file = null)), "v1").let { assertTrue(it, "version 1 (v1)" in it && "2 (v2)" in it) }
+        said(hit(named("1", "v1").copy(file = null)), null).let { assertTrue(it, "no .safetensors file" in it) }
+    }
+
+    /** ⭐ Set, then downloaded, then run works, so a LoRA the phone lacks is taken, and the answer says it is missing. */
+    @Test
+    fun aLoraThePhoneLacksIsSetAndSaid() {
+        val id = samplerOf(com.abrah.nightmare.Family.ANIMA_DIT)
+        fun set(loras: String): String {
+            val r = call("set_params", """{"loras":"$loras"}""")
+            assertTrue(r.json.toString(), r.ok)
+            assertEquals(loras, vm.canvas.workflow.graph.byId.getValue(id).params["loras"])
+            return r.json.optString("note")
+        }
+        val dir = com.abrah.nightmare.BackendProcess.lorasDir(app).apply { mkdirs() }
+        java.io.File(dir, "here.safetensors").writeText("x")
+        assertEquals("", set("here.safetensors@0.8"))
+        set("here.safetensors, gone.safetensors@0.5").let {
+            assertTrue(it, "\"gone.safetensors\": not on the phone yet" in it && "ownload_lora" in it && "here" !in it)
+        }
+        assertFalse("said once, not at every later call", call("set_params", """{"steps":9}""").json.has("note"))
+        val model = com.abrah.nightmare.ModelCatalog.all.first { it.family == com.abrah.nightmare.Family.ANIMA_DIT }.id
+        set(model).let { assertTrue(it, "\"$model\": a checkpoint, not a LoRA" in it && "not on the phone" !in it) }
+    }
+
+    /** ⭐ "params.brightness must be an object" did not name the node: sixteen such calls in the test of small models. */
+    @Test
+    fun aSettingWithoutItsNodeIsToldWhereItGoes() {
+        opened("txt2img")
+        val nodes = vm.canvas.workflow.graph.nodes
+        val out = nodes.first { it.type == "core.output" }.id
+        val sampler = nodes.first { it.type in com.abrah.nightmare.IMAGE_SAMPLER_TYPES }.id
+        val before = vm.canvas.workflow.graph
+        refusedSet("""{"params":{"brightness":-0.5}}""").let { assertTrue(it, "Send \"params\": {\"$out\":{\"brightness\":-0.5}}" in it) }
+        refusedSet("""{"params":{"$sampler.steps":12}}""").let { assertTrue(it, "{\"$sampler\":{\"steps\":12}}" in it) }
+        refusedSet("""{"params":{"colour":"red"}}""").let { assertTrue(it, "nothing in this flow has \"colour\": leave it out" in it && "Send" !in it) }
+        refusedSet("""{"params":{"$out":"dark"}}""").let { assertTrue(it, "\"$out\" is a node" in it) }
+        assertEquals("nothing was changed", before, vm.canvas.workflow.graph)
+        assertTrue(call("set_params", """{"params":{"$out":{"brightness":-0.5}}}""").ok)
+    }
+
+    /** ⭐ One unwanted setting named at a time cost a reply each: "steps", then "cfg", then "scheduler". */
+    @Test
+    fun everyUnwantedSettingIsNamedAtOnce() {
+        opened("t2v")
+        val g = vm.canvas.workflow.graph
+        val types = com.abrah.nightmare.NODE_TYPES
+        val video = g.nodes.first { it.type in com.abrah.nightmare.WAN_TYPES }
+        // In the order the app reads them.
+        val lacking = com.abrah.nightmare.api.RunRequest.KNOBS.filter { it in setOf("steps", "cfg", "denoise", "subseed") }.filter { k -> g.nodes.none { n -> types[n.type]?.widgets?.any { it.name == k } == true } }
+        assertTrue("$lacking", lacking.size > 1)
+        val names = lacking.joinToString(", ") { "\"$it\"" }
+        // The one that fits is not said to be wrong, and nothing of the call is kept.
+        val args = JSONObject().put("prompt", "waves").put("seed", 5).apply { lacking.forEach { put(it, 1) } }
+        assertEquals("no sampler in this flow takes $names. Nothing in this flow has $names: leave them out", refusedSet(args.toString()))
+        assertEquals(
+            "no sampler in this flow takes \"steps\", \"seconds\", \"aspect\". Nothing in this flow has \"steps\": leave it out. " +
+                "Send \"width\" and \"height\" in place of \"aspect\". Send \"params\": {\"${video.id}\": {\"seconds\": …}}",
+            com.abrah.nightmare.api.nobodyTakes(g, types, listOf("steps", "seconds", "aspect")),
+        )
+        val own = JSONObject().put("seed", 5).apply { lacking.forEach { put(it, 1) } }
+        refusedSet(JSONObject().put("params", JSONObject().put(video.id, own)).toString()).let { said ->
+            val named = said.substringAfter("has no ").substringBefore(". It has ")
+            assertEquals(said, lacking.toSet(), named.split(", ").map { it.trim('"') }.toSet())
+        }
+    }
+
+    /** ⭐ A refusal without a way out was sent again, up to ten times. */
+    @Test
+    fun aShortcutNothingTakesIsToBeLeftOut() {
+        opened("t2v")
+        val g = vm.canvas.workflow.graph
+        val lacking = listOf("steps", "cfg", "denoise", "scheduler", "subseed").first { k ->
+            g.nodes.none { n -> com.abrah.nightmare.NODE_TYPES[n.type]?.widgets?.any { it.name == k } == true }
+        }
+        refusedSet(JSONObject().put(lacking, if (lacking == "scheduler") "euler" else 5).toString()).let { assertTrue(it, "leave \"$lacking\" out" in it) }
+    }
+
+    /** ⭐ "no node" did not say that the flow has no image node; and the text's example is no key a model can copy by mistake. */
+    @Test
+    fun aPictureForNoImageNodeNamesTheOnesThereAre() {
+        attached["attachment:1"] = "unused"
+        val args = """{"input_images":{"imageNodeId":"attachment:1"}}"""
+        opened("txt2img")
+        refusedSet(args).let { assertTrue(it, "has no image node" in it && "img2img" in it && "txt2img" !in it) }
+        opened("img2img")
+        val image = vm.canvas.workflow.graph.nodes.single { it.type == "core.image" }.id
+        refusedSet(args).let { assertTrue(it, "image nodes: \"$image\"" in it) }
+        val prompt = vm.canvas.workflow.graph.nodes.first { it.type == "core.prompt" }.id
+        refusedSet("""{"input_images":{"$prompt":"attachment:1"}}""").let { assertTrue(it, "image nodes: \"$image\"" in it) }
+        assertFalse("imageNodeId" in tools.specs.toString())
+    }
+
+    /** ⭐ "make it darker" set brightness with Adjust colours off: taken, and the picture stayed the same. As the card, a change switches it on. */
+    @Test
+    fun aColourSwitchesAdjustColoursOnAndSaysSo() {
+        opened("txt2img")
+        val out = vm.canvas.workflow.graph.nodes.single { it.type == com.abrah.nightmare.MediaOutputNode.name }.id
+        fun set(params: String): Pair<String?, String> {
+            val r = call("set_params", """{"params":{"$out":{$params}}}""")
+            assertTrue(r.json.toString(), r.ok)
+            return vm.canvas.workflow.graph.byId.getValue(out).params["adjust_colours"] to r.json.optString("note")
+        }
+        fun off() = set(""""adjust_colours":"false","brightness":"0","contrast":"0","saturation":"0","warmth":"0"""")
+        for (k in listOf("brightness", "contrast", "saturation", "warmth")) {
+            assertEquals("false" to "", off())
+            assertEquals("at neutral nothing moved", "false" to "", set(""""$k":"0.0""""))
+            val (on, note) = set(""""$k":"-0.5"""")
+            assertEquals(k, "true", on)
+            assertTrue(note, "adjust_colours on \"$out\"" in note)
+            assertEquals("back to neutral leaves it on, and is said once", "true" to "", set(""""$k":"0""""))
+        }
+        off()
+        assertEquals("the call's own switch stands", "false" to "", set(""""adjust_colours":"false","brightness":"-0.5""""))
+        off()
+        assertEquals("another setting is no colour", "false" to "", set(""""auto_colour":"true""""))
+    }
+
+    /** ⭐ A clip keeps its colours, so nothing is switched on there, and the answer says so. */
+    @Test
+    fun aClipsOutputKeepsItsColourSwitch() {
+        opened("t2v")
+        val out = vm.canvas.workflow.graph.nodes.first { it.type == com.abrah.nightmare.MediaOutputNode.name }.id
+        val r = call("set_params", """{"params":{"$out":{"brightness":"-0.5"}}}""")
+        assertTrue(r.json.toString(), r.ok)
+        assertTrue(r.json.toString(), "pictures only" in r.json.optString("note"))
+        assertFalse(vm.canvas.workflow.graph.byId.getValue(out).params["adjust_colours"] == "true")
+    }
+
+    /** ⭐ The chat gets the clip behind the still, and which Output and picture it is: its icons work on them. */
+    @Test
+    fun aClipIsHandedOverWithItsStill() {
+        opened("t2v")
+        val out = vm.canvas.workflow.graph.nodes.first { it.type == com.abrah.nightmare.MediaOutputNode.name }.id
+        val clip = com.abrah.nightmare.Value.Video("/files/clip.mp4", frames = 9, w = 32, h = 16, posterId = "poster")
+        vm.landBatchRun(com.abrah.nightmare.GraphRun(emptyList(), mapOf(out to clip), totalMs = 1))
+        assertEquals("the control: the Output holds it", "/files/clip.mp4", vm.canvas.videos[out])
+        val host = object : CanvasHost by VmCanvasHost(vm, { it() }) {
+            override fun run(upscale: Boolean): String? = null
+            override fun lastRun() = Triple<String?, List<String>, Map<String, android.graphics.Bitmap>>(
+                null, emptyList(), mapOf(out to android.graphics.Bitmap.createBitmap(8, 8, android.graphics.Bitmap.Config.ARGB_8888)),
+            )
+        }
+        val r = AgentTools(app, core, host).call("run", JSONObject())
+        assertEquals(mapOf(r.pictures.single() to "/files/clip.mp4"), r.clips)
+        assertEquals(mapOf(r.pictures.single() to (out to "poster")), r.made)
+    }
+
+    /** ⭐⭐ The canvas has moved on: the Chat's picture still says the seed that made it, and its pixels come back under its own id. */
+    @Test
+    fun anOldPictureOfTheChatKeepsItsOwnSeedAndPixels() {
+        opened("txt2img")
+        val g = vm.canvas.workflow.graph
+        val sampler = g.nodes.first { it.type in com.abrah.nightmare.IMAGE_SAMPLER_TYPES }
+        val out = g.nodes.first { it.type == com.abrah.nightmare.MediaOutputNode.name }.id
+        val ran = vm.canvas.workflow.copy(graph = g.withParams(out, mapOf(com.abrah.nightmare.MediaOutputNode.AUTOSAVE to "false")))
+        vm.updateCanvas(vm.canvas.copy(workflow = ran))
+        fun land(id: String, seed: Long) {
+            vm.noteNodeRun(com.abrah.nightmare.NodeRun(sampler.id, sampler.type, com.abrah.nightmare.Outcome.RAN, 23_900, "seed $seed"))
+            vm.ops.images.put(android.graphics.Bitmap.createBitmap(8, 8, android.graphics.Bitmap.Config.ARGB_8888), id = id)
+            val made = mapOf(out to com.abrah.nightmare.Value.Image(id, 8, 8))
+            vm.landBatchRun(com.abrah.nightmare.GraphRun(emptyList(), made, totalMs = 1))
+            vm.keepLanded(made, ran)
+        }
+        land("one", 11)
+        val file = java.io.File(app.cacheDir, "one.png").apply { outputStream().use { android.graphics.Bitmap.createBitmap(8, 8, android.graphics.Bitmap.Config.ARGB_8888).compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } }
+        assertEquals("one", VmCanvasHost(vm) { it() }.images()[out])
+        val p = ChatItem.Picture(file.path, node = out, image = "one")
+        land("two", 22)
+        assertEquals("the control: the canvas shows the next one", "two", vm.canvas.previews[out]?.first)
+        assertEquals("11", vm.chatPictures.seed(p))
+        vm.ops.images.remove("one")
+        var used: String? = null
+        vm.chatPictures.use(p) { used = it }
+        repeat(200) { org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle(); if (used == null) Thread.sleep(5) }
+        assertEquals("one", used)
+        assertNotNull(vm.imageOf("one"))
+    }
+
+    /** ⭐⭐ More pictures than the session remembers flows of: an autosaved one is described by the flow Results kept, not by the canvas's. */
+    @Test
+    fun aPictureOnlyResultsRemembersIsDescribedByItsOwnFlow() {
+        opened("txt2img")
+        val g = vm.canvas.workflow.graph
+        val out = g.nodes.first { it.type == com.abrah.nightmare.MediaOutputNode.name }.id
+        val prompt = g.nodes.first { it.type == "core.prompt" }.id
+        fun land(id: String, words: String, autosave: Boolean) {
+            val ran = vm.canvas.workflow.copy(graph = g.withParams(out, mapOf(com.abrah.nightmare.MediaOutputNode.AUTOSAVE to "$autosave")).withParams(prompt, mapOf("prompt" to words)))
+            vm.updateCanvas(vm.canvas.copy(workflow = ran))
+            vm.ops.images.put(android.graphics.Bitmap.createBitmap(8, 8, android.graphics.Bitmap.Config.ARGB_8888), id = id)
+            val made = mapOf(out to com.abrah.nightmare.Value.Image(id, 8, 8))
+            vm.landBatchRun(com.abrah.nightmare.GraphRun(emptyList(), made, totalMs = 1))
+            vm.keepLanded(made, ran)
+        }
+        fun until(done: () -> Boolean) = repeat(400) { org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle(); if (!done()) Thread.sleep(5) }
+        land("cow", "a cow in a field", autosave = true)
+        until { vm.kept.any { it.imageId == "cow" } }
+        val file = java.io.File(app.cacheDir, "cow.png").apply { outputStream().use { vm.ops.images.get("cow")!!.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } }
+        repeat(70) { land("other$it", "a red car", autosave = false) }
+        val p = ChatItem.Picture(file.path, node = out, image = "cow")
+        fun told() = vm.chatPictures.details(p).joinToString { it.second }
+        assertTrue("the control: forgotten, it would be the canvas's: ${told()}", "a red car" in told())
+        var used: String? = null
+        vm.chatPictures.use(p) { used = it }
+        until { used != null }
+        assertEquals("cow", used)
+        assertTrue(told(), "a cow in a field" in told() && "a red car" !in told())
+    }
+
+    /** ⭐ "The same, but at night" can only keep the picture when the seed it was made with is told: the flow still says 0. */
+    @Test
+    fun theSeedThatMadeThePictureIsTold() {
+        opened("txt2img")
+        val g = vm.canvas.workflow.graph
+        val sampler = g.nodes.first { it.type in com.abrah.nightmare.IMAGE_SAMPLER_TYPES }
+        val out = g.nodes.first { it.type == com.abrah.nightmare.MediaOutputNode.name }.id
+        assertFalse("no picture yet, so no seed", call("get_canvas").json.has("last_seed"))
+        val ran = vm.canvas.workflow.copy(graph = g.withParams(out, mapOf(com.abrah.nightmare.MediaOutputNode.AUTOSAVE to "false")))
+        vm.updateCanvas(vm.canvas.copy(workflow = ran))
+        vm.noteNodeRun(com.abrah.nightmare.NodeRun(sampler.id, sampler.type, com.abrah.nightmare.Outcome.RAN, 23_900, "seed 4242"))
+        val image = vm.ops.images.put(android.graphics.Bitmap.createBitmap(8, 8, android.graphics.Bitmap.Config.ARGB_8888))
+        // ⚠ Shown first, as a run does it: keepLanded only keeps what is on the Output already.
+        vm.landBatchRun(com.abrah.nightmare.GraphRun(emptyList(), mapOf(out to com.abrah.nightmare.Value.Image(image, 8, 8)), totalMs = 1))
+        vm.keepLanded(mapOf(out to com.abrah.nightmare.Value.Image(image, 8, 8)), ran)
+        assertEquals(4242L, call("get_canvas").json.getLong("last_seed"))
+        assertTrue(call("set_params", """{"prompt":"at night"}""").ok)
+        assertEquals("still that picture's after an edit", 4242L, call("get_canvas").json.getLong("last_seed"))
+
+        val host = object : CanvasHost by VmCanvasHost(vm, { it() }) {
+            override fun run(upscale: Boolean): String? = null
+        }
+        val result = AgentTools(app, core, host).call("run", JSONObject()).json.getJSONArray("results").getJSONObject(0)
+        assertEquals(out, result.getString("node"))
+        assertEquals(4242L, result.getLong("seed"))
+        assertFalse("one picture, one seed", call("get_canvas").json.has("last_seed_of"))
+    }
+
+    /** ⭐ A picture and then a clip from it: the seed told is the one of the node "seed" is written on. The clip's was told and set on the picture. */
+    @Test
+    fun theSeedToldIsTheOneTheShortcutSets() {
+        val flow = com.abrah.nightmare.canvas.wan14TextToVideoWorkflow()
+        val out = "output"
+        val ran = flow.copy(graph = flow.graph.withParams(out, mapOf(com.abrah.nightmare.MediaOutputNode.AUTOSAVE to "false")))
+        vm.openWorkflow(ran)
+        fun type(id: String) = vm.canvas.workflow.graph.byId.getValue(id).type
+        vm.noteNodeRun(com.abrah.nightmare.NodeRun("generate", type("generate"), com.abrah.nightmare.Outcome.RAN, 23_900, "seed 11"))
+        vm.noteNodeRun(com.abrah.nightmare.NodeRun("video", type("video"), com.abrah.nightmare.Outcome.RAN, 90_000, "seed 22"))
+        val image = vm.ops.images.put(android.graphics.Bitmap.createBitmap(8, 8, android.graphics.Bitmap.Config.ARGB_8888))
+        vm.keepLanded(mapOf(out to com.abrah.nightmare.Value.Image(image, 8, 8)), vm.canvas.workflow)
+        assertEquals("the control: the nearest sampler is the clip's", "22", vm.seedShownOn(out))
+        val told = call("get_canvas").json.getLong("last_seed")
+        assertEquals(11L, told)
+        assertTrue(call("set_params", """{"seed":$told}""").ok)
+        assertEquals("11", vm.canvas.workflow.graph.byId.getValue("generate").params["seed"])
+        assertEquals("0", vm.canvas.workflow.graph.byId.getValue("video").params["seed"])
+    }
+
+    /** Two Outputs with a picture each: the seed says whose it is. */
+    @Test
+    fun withTwoPicturesTheSeedSaysWhoseItIs() {
+        opened("txt2img")
+        val host = object : CanvasHost by VmCanvasHost(vm, { it() }) {
+            var held = linkedMapOf("output" to 11L, "output2" to 22L)
+            override fun seeds(): Map<String, Long> = held
+        }
+        val two = AgentTools(app, core, host)
+        two.call("get_canvas", JSONObject()).json.let {
+            assertEquals(11L, it.getLong("last_seed"))
+            assertEquals("output", it.getString("last_seed_of"))
+        }
+        host.held = linkedMapOf("output" to 11L, "output2" to 11L)
+        assertFalse(two.call("get_canvas", JSONObject()).json.has("last_seed_of"))
     }
 }

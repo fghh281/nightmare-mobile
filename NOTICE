@@ -190,7 +190,10 @@ DiT engine (libdit_engine.so and its Hexagon skels)
     are built by this project from the same sources (backend-patches/dit/033, 034;
     v85 with Hexagon SDK 6.7, as local-dream v3.0.0-alpha.6 does). Runs FLUX.2 Klein 4B and 9B, Z-Image Turbo,
     Qwen Image 2.1, Krea 2 Turbo, Anima, MOSS-Image, Ideogram 4 and Fibo 2.0 on the NPU, and the
-    Kandinsky upscaler. Not included in this repository.
+    Kandinsky upscaler; the code for Iris 3B Turbo (speridlabs, Apache 2.0,
+    https://huggingface.co/speridlabs/iris-3b) is still in it. Its 8 Gen 1 paths for Anima, MOSS-Image
+    and Wan 2.2 (backend-patches/dit/109, 110, 112 and 230) work with HexAnima, below (MIT).
+    Not included in this repository.
 
 DiT engine, GPU variant (OpenCL on Adreno)
     The engine above built with ggml's OpenCL backend and its Adreno kernels (Qualcomm,
@@ -242,6 +245,14 @@ ggml
     the Hexagon NPU (backend-patches/dit/175 and 178) use the tile layouts of
     llama.cpp's W8A8 kernels and one function copied from its
     hmx-fa-w8a8-kernels.h (commit fb8774a79).
+
+Kandinsky ImageSR 2.0
+    Copyright (c) 2026 kandinskylab
+    Copyright (c) 2026 gen-ai-team
+    https://github.com/kandinskylab/kandinsky-image-sr
+    MIT licensed. The NPU engine draws this model (backend-patches/dit/310 and 310b): the
+    4B one after stable-diffusion.cpp's pull request 2455 (MIT), Flash after the makers'
+    own code. The weights are not included here.
 
 acestep.cpp
     Copyright (c) 2023-2026 The acestep.cpp authors
@@ -554,7 +565,32 @@ Ideogram 4 TurboTime LoRA
     Ideogram Non-Commercial Model Agreement (as above). Downloaded by the app at
     the user's request and applied at run time, unmodified; not included here.
 
-Qwen3-VL-8B-Instruct (Ideogram 4's text encoder)
+Krea 2 Edit and Krea 2 Identity Edit LoRAs (V2)
+    conradlocke
+    https://huggingface.co/conradlocke/krea2-identity-edit
+    Free for personal and non-commercial use; they are used with Krea 2 Turbo, so the
+    Krea 2 Community License applies as well. Downloaded by the app at the user's
+    request and applied at run time, unmodified; not included here.
+
+Qwen3-VL-4B-Instruct vision tower (the Krea 2 edits)
+    Qwen team
+    https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF
+    Apache 2.0. Downloaded by the app at the user's request; not included here.
+
+Ideogram 4.6 dev
+    Ideogram, Inc.; GGUF by simota1987
+    https://huggingface.co/simota1987/Ideogram-4.6-dev-Q4_0-GGUF
+    Ideogram Non-Commercial Model Agreement (as Ideogram 4 above). All rights
+    reserved. Copyright © Ideogram, Inc. Downloaded by the app at the user's
+    request; not included here. Non-commercial use only.
+
+Ideogram 4.6 dev 3-step LoRA (eDMD + LADD)
+    lvladikov
+    https://huggingface.co/lvladikov/Ideogram-4.6-dev-Distill-3steps-eDMD-LADD-LoRA
+    Ideogram Non-Commercial Model Agreement (as above). Downloaded by the app at
+    the user's request and applied at run time, unmodified; not included here.
+
+Qwen3-VL-8B-Instruct (Ideogram 4's and 4.6's text encoder)
     Qwen team; GGUF by unsloth
     https://huggingface.co/unsloth/Qwen3-VL-8B-Instruct-GGUF
     Apache 2.0. Downloaded by the app at the user's request; not included here.
@@ -562,6 +598,12 @@ Qwen3-VL-8B-Instruct (Ideogram 4's text encoder)
 Qwen3.5-9B (MOSS-Image's text encoder and tokenizer)
     Qwen team; GGUF by unsloth
     https://huggingface.co/unsloth/Qwen3.5-9B-GGUF
+    Apache 2.0. Downloaded by the app at the user's request; not included here.
+
+Qwen3.5-4B (Chat on this phone)
+    Qwen team; GGUF by unsloth
+    https://huggingface.co/Qwen/Qwen3.5-4B
+    https://huggingface.co/unsloth/Qwen3.5-4B-GGUF
     Apache 2.0. Downloaded by the app at the user's request; not included here.
 
 Qwen3-VL-4B-Instruct (Krea 2 Turbo's text encoder)
@@ -784,12 +826,44 @@ SnapRef v3 (Anima's character from one picture)
     The engine's reading of it (backend-patches/dit/190) follows the author's ComfyUI node,
     https://github.com/ArcAnima/SnapRef, Apache 2.0.
 
+Anima ControlNet-LLLite: inpainting v2 (Inpaint fix) and 3D pose (the Pose ControlNet), for Inpaint
+    Inpainting by kohya-ss, https://huggingface.co/kohya-ss/Anima-LLLite
+    Pose by toyxyz, https://huggingface.co/toyxyz/Anima_ControlNet-LLLite
+    The engine's code for both (backend-patches/dit/312) follows the maths of
+    networks/control_net_lllite_anima.py in sd-scripts by kohya-ss
+    (https://github.com/kohya-ss/sd-scripts), Apache 2.0.
+    The weights are derivatives of CircleStone Labs' Anima. Inpainting: CircleStone Labs
+    Non-Commercial License. Pose: "upstream Anima and source data terms", which is the same
+    licence and the terms of its training pictures (https://huggingface.co/datasets/toyxyz/booru3dpose_10k).
+    Downloaded by the app at the user's request and converted on the phone; not included here.
+
+MakeHuman base body (the body a pose in Inpaint is drawn on)
+    The MakeHuman team, https://github.com/makehumancommunity/makehuman
+    CC0 1.0 (the bundled assets). Its mesh, joints and weights, reduced to
+    app/src/main/assets/pose_body.dat; none of MakeHuman's program code is used.
+
 Anima ControlNet VACE Depth (Anima's ControlNet: depth and ready poses)
     TaihoC
     https://huggingface.co/TaihoC/Anima-ControlNet-VACE-Depth
     CircleStone Labs Non-Commercial License (a derivative of CircleStone Labs' Anima).
     Downloaded from its own repository at the user's request, unmodified; not re-hosted
     and not part of the app itself.
+    The engine's code for it (backend-patches/dit/294) follows the maths of
+    networks/control_net_vace_anima.py in https://github.com/TaihoC/sd-scripts-animaCN, Apache 2.0.
+
+TRELLIS.2 (a picture into a 3D object)
+    Copyright (c) Microsoft Corporation. https://github.com/microsoft/TRELLIS.2
+    MIT licensed; 8-bit GGUFs by ilintar, https://huggingface.co/ilintar/trellis2-gguf
+    Downloaded at the user's request; not included here.
+
+trellis.cpp (the program that runs TRELLIS.2)
+    Copyright (c) 2026 Piotr Wilkin. https://github.com/pwilkin/trellis.cpp
+    MIT licensed.
+
+DINOv3 (reads the picture for TRELLIS.2)
+    Meta Platforms, Inc. https://github.com/facebookresearch/dinov3
+    DINOv3 License. Downloaded with TRELLIS.2 at the user's request, with a copy of its licence
+    beside it; not included here. The licence, in full: app/src/main/assets/licences/dinov3.md
 
 BiRefNet-lite (background remover)
     Peng Zheng (ZhengPeng7) et al.; 512x512 ONNX re-export by Studio Ludens
@@ -1156,6 +1230,63 @@ Apache License 2.0
        WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
        See the License for the specific language governing permissions and
        limitations under the License.
+
+
+CHARACTER LOOKS
+---------------
+
+The list behind Character swap (app/src/main/assets/charswap), words only.
+
+    Looks: tags by Danbooru's contributors, from the dataset danbooru-metadata
+    by carterprince, CC0 1.0 as stated by the uploader, snapshot 2026-12-06,
+    https://huggingface.co/datasets/carterprince/danbooru-metadata
+
+    Names and descriptions: BooruCharacters_v0.5 by Minthy, MIT as stated on
+    its page (which carries no licence file or copyright line of its own),
+    https://huggingface.co/datasets/Minthy/BooruCharacters_v0.5
+
+    Picture counts and nicknames: Danbooru's public tag and alias lists,
+    https://danbooru.donmai.us
+
+    Changed by us: the looks are picked by our own rule from the tag counts,
+    and the descriptions are shortened to a list of words.
+
+    The MIT License, for the part by Minthy:
+
+        Permission is hereby granted, free of charge, to any person obtaining
+        a copy of this software and associated documentation files (the
+        "Software"), to deal in the Software without restriction, including
+        without limitation the rights to use, copy, modify, merge, publish,
+        distribute, sublicense, and/or sell copies of the Software, and to
+        permit persons to whom the Software is furnished to do so, subject to
+        the following conditions:
+
+        The above copyright notice and this permission notice shall be
+        included in all copies or substantial portions of the Software.
+
+        THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+        EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+        MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+        IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+        CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+        TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+        SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+
+RANDOM PROMPTS
+--------------
+
+The lists behind the dice on the prompt box, downloaded on the first tap from
+https://huggingface.co/AbrahamPJ/nightmare-prompts
+
+    The random prompts for MOSS-Image are written after scenes from the "open-image-preferences-v1" dataset by
+    Data Is Better Together, Hugging Face, licensed under the Apache License
+    2.0 (its text is in this file),
+    https://huggingface.co/datasets/data-is-better-together/open-image-preferences-v1-results
+
+    The random prompts for Anima are written after tag sets from
+    "danbooru-tags-2024" by isek-ai, CC0 1.0 as stated by the uploader,
+    https://huggingface.co/datasets/isek-ai/danbooru-tags-2024
 
 
 NON-COMMERCIAL

@@ -4,6 +4,8 @@ import com.abrah.nightmare.ui.StudioTextButton
 import com.abrah.nightmare.ui.StudioButton
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.StartOffset
+import androidx.compose.animation.core.StartOffsetType
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -28,7 +30,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -50,6 +51,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -59,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.abrah.nightmare.R
@@ -164,6 +167,12 @@ fun RunFrame(
      * projection, and the run shrinks to a slim line under it. It was drawn nowhere: the frame covered it (1.6.404).
      */
     forming: androidx.compose.ui.graphics.ImageBitmap? = null,
+    /** ⭐ [forming] is a finished picture being enlarged: a tap on it, not on the run's line, opens it. Null: it is still being made. */
+    onPicture: (() -> Unit)? = null,
+    /** ⭐ How far the run is: the bottom bar's number and the notice's ([RunStatus.share]), never a sum of its own. Null: nothing is counted yet. */
+    fraction: Float? = null,
+    /** ⭐ What works now ([LocalRunAtWork]); the Default view's frame says the node. */
+    atWork: String? = log.now,
 ) {
     var full by remember { mutableStateOf(false) }
     val a = aspect.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.3f, 3f) ?: 1f
@@ -175,13 +184,17 @@ fun RunFrame(
     // whole frame, log column included, on every display frame of a run.
     var drift: State<Float>? = null
     var pulse: State<Float>? = null
-    if (ANIMATED) {
+    // ⭐ Under a sheet nothing moves ([com.abrah.nightmare.ui.LocalCovered]); the gradient waits where it was and goes on from there.
+    val moving = ANIMATED && !com.abrah.nightmare.ui.LocalCovered.current
+    val held = remember { floatArrayOf(if (ANIMATED) 0f else 0.5f) }
+    if (moving) {
         val motion = rememberInfiniteTransition(label = "run")
-        drift = motion.animateFloat(0f, 1f, infiniteRepeatable(tween(6000, easing = LinearEasing), RepeatMode.Reverse), label = "drift")
+        val from = remember { StartOffset((held[0] * 6000).toInt(), StartOffsetType.FastForward) }
+        drift = motion.animateFloat(0f, 1f, infiniteRepeatable(tween(6000, easing = LinearEasing), RepeatMode.Reverse, from), label = "drift")
         pulse = motion.animateFloat(0.35f, 1f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "pulse")
     }
     var now by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
-    if (ANIMATED) LaunchedEffect(log.startedAtMs) {
+    if (moving) LaunchedEffect(log.startedAtMs) {
         while (log.running) {
             now = android.os.SystemClock.elapsedRealtime()
             kotlinx.coroutines.delay(100)
@@ -195,9 +208,10 @@ fun RunFrame(
         Box(
             Modifier
                 .size(w, w / a)
+                .testTag("run-frame")
                 .clip(RoundedCornerShape(12.dp))
                 .drawBehind {
-                    val d = drift?.value ?: 0.5f
+                    val d = drift?.value?.also { held[0] = it } ?: held[0]
                     drawRect(
                         Brush.linearGradient(
                             listOf(c1, c2, c3),
@@ -208,29 +222,25 @@ fun RunFrame(
                 }
                 .then(if (fullLogOnTap) Modifier.clickable { full = true } else Modifier),
         ) {
-            // ⭐ The run bar's own number ([RunLogState.fraction], item 88), so the ring and the bar agree.
-            val frac = if (log.running) log.fraction(rememberRunElapsed(log)) else null
             if (forming != null) {
                 androidx.compose.foundation.Image(
-                    forming, contentDescription = stringResource(R.string.run_forming_cd),
+                    forming, contentDescription = stringResource(if (onPicture != null) R.string.inspector_cd_node_image else R.string.run_forming_cd),
                     contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().then(if (onPicture != null) Modifier.clickable(onClick = onPicture) else Modifier),
                 )
-                FormingLine(log, frac, now, Modifier.align(Alignment.BottomCenter))
+                // ⚠ It takes the touches on it, or they went through to the picture.
+                FormingLine(log, atWork, fraction, now, Modifier.align(Alignment.BottomCenter).then(if (onPicture != null) Modifier.pointerInput(Unit) {} else Modifier))
             } else Column(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)).padding(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(8.dp).graphicsLayer { alpha = pulse?.value ?: 1f }.clip(CircleShape).background(MaterialTheme.colorScheme.primary))
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        log.now ?: stringResource(R.string.run_starting),
+                        atWork ?: stringResource(R.string.run_starting),
                         style = MeasureTextStyle, fontSize = 13.sp, color = Color.White,
-                        maxLines = 1, modifier = Modifier.weight(1f),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 8.dp),
                     )
-                    if (frac != null) {
-                        com.abrah.nightmare.ui.StudioCircularProgress(progress = { frac }, modifier = Modifier.size(22.dp), strokeWidth = 3.dp, color = Color.White)
-                    } else {
-                        com.abrah.nightmare.ui.StudioCircularProgress(Modifier.size(22.dp), strokeWidth = 3.dp, color = Color.White)
-                    }
+                    // ⚠ Empty while nothing is counted, as the bar is then.
+                    com.abrah.nightmare.ui.StudioCircularProgress(progress = { fraction ?: 0f }, modifier = Modifier.size(22.dp), strokeWidth = 3.dp, color = Color.White)
                 }
                 // ⚠ Review accessibility-and-small-screens-6: the label takes what the clock leaves, on one line. It went first,
                 // unweighted, so '28/28 · декодирование' (or English at a large font) wrapped and left the clock no width.
@@ -238,25 +248,18 @@ fun RunFrame(
                     val word = if (log.decoding) stringResource(R.string.run_decoding)
                         else log.phase?.let { com.abrah.nightmare.phaseText(androidx.compose.ui.platform.LocalContext.current, it) }
                     StepLabel(
-                        log.stepLabel(androidx.compose.ui.platform.LocalContext.current) ?: if (log.preparing) stringResource(R.string.run_preparing) else "…",
+                        log.stepLabel(androidx.compose.ui.platform.LocalContext.current, fraction) ?: if (log.preparing) stringResource(R.string.run_preparing) else "…",
                         word, Modifier.weight(1f).padding(end = 4.dp),
                     )
                     if (log.running && log.startedAtMs > 0L) {
-                        // ⚠ The place of "59m59s" from the start: the clock grew from "9.9s" to "10.0s" to "1m04s", and the label beside it moved.
-                        val clock = MeasureTextStyle.copy(fontSize = 13.sp)
-                        val place = rememberTextMeasurer().measure("00m00s", clock, softWrap = false, maxLines = 1).size.width
-                        Text(
-                            formatMs(now - log.startedAtMs), style = clock, color = Color.White.copy(alpha = 0.8f), maxLines = 1, softWrap = false,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                            modifier = Modifier.widthIn(min = with(LocalDensity.current) { place.toDp() }),
-                        )
+                        RunClock(now - log.startedAtMs, Color.White.copy(alpha = 0.8f))
                     }
                 }
                 // ⭐ A song being made can be heard before it is finished (live preview); nothing otherwise.
                 com.abrah.nightmare.music.MusicPreviewRow(Modifier.padding(bottom = 8.dp))
                 // ⭐ The log fills the rest, newest at the bottom, following the tail.
                 val scroll = rememberScrollState()
-                // ⚠ The same cap as the run log's panel ([MAX_LINES]): a long run's every line was composed here.
+                // ⚠ Not all of them: a long run's every line was composed here.
                 val shown = log.lines.takeLast(MAX_LINES)
                 LaunchedEffect(log.lines.size) { scroll.animateScrollTo(scroll.maxValue) }
                 Column(
@@ -279,7 +282,8 @@ fun RunFrame(
         }
     }
     if (full) {
-        AlertDialog(
+        com.abrah.nightmare.ui.StudioDialog(
+            ownScroll = true,
             onDismissRequest = { full = false },
             confirmButton = { StudioButton(onClick = { full = false }) { Text(stringResource(R.string.close)) } },
             text = {
@@ -299,17 +303,56 @@ fun RunFrame(
     }
 }
 
-/** ⭐ The slim run line under a picture forming: the node at work, the step, the clock, and a thin bar. */
+/** The letters of [RunClock]. */
+private val ClockLetters = MeasureTextStyle.copy(fontSize = 13.sp)
+
+/** ⚠ The place of "59m59s" from the start: the clock grew from "9.9s" to "10.0s" to "1m04s", and what stood beside it moved. */
 @Composable
-private fun FormingLine(log: RunLogState, frac: Float?, now: Long, modifier: Modifier) {
+internal fun clockWidth(): androidx.compose.ui.unit.Dp {
+    val place = rememberTextMeasurer().measure("00m00s", ClockLetters, softWrap = false, maxLines = 1).size.width
+    return with(LocalDensity.current) { place.toDp() }
+}
+
+/** ⭐ How long a run has gone, in [RunFrame] and in the bar ([RunBar]). */
+@Composable
+internal fun RunClock(ms: Long, color: Color) = Text(
+    formatMs(ms), style = ClockLetters, color = color, maxLines = 1, softWrap = false,
+    textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.widthIn(min = clockWidth()),
+)
+
+/** ⭐ …which counts by itself, from [startedAtMs]: nothing around it is drawn again. ⚠ Still under Robolectric and under a sheet, as [RunFrame]. */
+@Composable
+internal fun RunClockFrom(startedAtMs: Long, color: Color) {
+    var now by remember(startedAtMs) { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
+    if (ANIMATED && !com.abrah.nightmare.ui.LocalCovered.current) LaunchedEffect(startedAtMs) {
+        while (true) {
+            now = android.os.SystemClock.elapsedRealtime()
+            // ⚠ Past a minute its text changes once a second ([formatMs]), so it draws no oftener.
+            val ms = (now - startedAtMs).coerceAtLeast(0L)
+            kotlinx.coroutines.delay(if (ms < 60_000) 100L else 1_000L - ms % 1_000L)
+        }
+    }
+    RunClock((now - startedAtMs).coerceAtLeast(0L), color)
+}
+
+/** ⭐ The slim run line under a picture forming: the node at work, the step and the clock. ⚠ No bar: the page has one, at the bottom (Abraham, 2026-12-31). */
+@Composable
+private fun FormingLine(log: RunLogState, atWork: String?, fraction: Float?, now: Long, modifier: Modifier) {
     Column(modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.55f))) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
         ) {
             // ⭐ The count first, then the node at work: what does not fit is cut at the end, never the number.
+            // ⚠ The Chat's words in the app's own letters: a model's name is long, and the fixed-width ones cut "Kandinsky 4x" off.
+            val count = log.stepLabel(androidx.compose.ui.platform.LocalContext.current, fraction)
             Text(
-                listOfNotNull(log.stepLabel(androidx.compose.ui.platform.LocalContext.current), log.now).joinToString("  ").ifEmpty { stringResource(R.string.run_starting) },
+                if (atWork == null || atWork == log.now) androidx.compose.ui.text.AnnotatedString(listOfNotNull(count, atWork).joinToString("  ").ifEmpty { stringResource(R.string.run_starting) })
+                else androidx.compose.ui.text.buildAnnotatedString {
+                    count?.let { append("$it ") }
+                    pushStyle(androidx.compose.ui.text.SpanStyle(fontFamily = com.abrah.nightmare.ui.NoteTextStyle.fontFamily, fontSize = com.abrah.nightmare.ui.NoteTextStyle.fontSize))
+                    append(atWork)
+                },
                 style = MeasureTextStyle, fontSize = 13.sp, color = Color.White,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 8.dp),
             )
@@ -317,20 +360,21 @@ private fun FormingLine(log: RunLogState, frac: Float?, now: Long, modifier: Mod
                 Text(formatMs(now - log.startedAtMs), style = MeasureTextStyle, fontSize = 13.sp, color = Color.White.copy(alpha = 0.8f))
             }
         }
-        val bar = Modifier.fillMaxWidth().height(3.dp)
-        if (frac != null) {
-            androidx.compose.material3.LinearProgressIndicator(
-                progress = { frac }, modifier = bar,
-                color = MaterialTheme.colorScheme.primary, trackColor = Color.White.copy(alpha = 0.2f),
-                drawStopIndicator = {},
-            )
-        } else {
-            androidx.compose.material3.LinearProgressIndicator(
-                bar, color = MaterialTheme.colorScheme.primary, trackColor = Color.White.copy(alpha = 0.2f),
-            )
-        }
     }
 }
+
+/** ⭐ How far what goes on is, for a run's frame. ⚠ Not a download's own share: that is no run. */
+internal fun RunStatus?.share(): Float? = this?.takeIf { it.kind != RunStatus.Kind.BACKGROUND }?.fraction
+
+/** ⭐ [share] for the frame on the output's page ([NodeResultPreview]). */
+internal val LocalRunShare = androidx.compose.runtime.compositionLocalOf<Float?> { null }
+
+/** ⭐⭐ The model at work and what it does, for the Chat's frame (Abraham, 2027-01-01: "each model running shud be made clear in chat mode"); null: the node, as on its page. */
+internal val LocalRunAtWork = androidx.compose.runtime.compositionLocalOf<String?> { null }
+
+/** ⭐ [LocalRunAtWork]'s words. Before the first node: the model being loaded, as the bar says it, without its percent. */
+internal fun atWork(log: RunLogState?, status: RunStatus?): String? =
+    log?.atWork ?: status?.takeIf { it.kind == RunStatus.Kind.LOADING }?.let { s -> s.percent?.let { s.text.removeSuffix(" · $it%") } ?: s.text }
 
 /** ⭐ The id prefix of a picture forming (`HarnessViewModel.showLivePreview`), so a page can tell it from a result. */
 internal const val LIVE_FRAME_PREFIX = "live_"
@@ -358,7 +402,8 @@ internal fun outputSlot(running: Boolean, previewLive: Boolean): OutputSlot = wh
  * ⭐ EVERY endless frame loop reads this ([CanvasScreen]'s clip tick too), so no golden waits on one.
  * (The 2026-10-14 `AppNotIdle` wave was NOT a loop: state built up in one JVM; `build.gradle.kts`.)
  */
-internal val ANIMATED: Boolean = android.os.Build.FINGERPRINT != "robolectric"
+internal var ANIMATED: Boolean = android.os.Build.FINGERPRINT != "robolectric"
+    @androidx.annotation.VisibleForTesting set
 
 /**
  * ⭐ The aspect of what a run makes: the first node that has a size (a sampler's `width` /
@@ -384,3 +429,6 @@ internal fun restoreLiveFrames(
     val live = prior.filterKeys { isLiveFrame(previews[it]?.first) }
     return previews - live.keys + live.mapNotNull { (k, v) -> v?.let { k to it } }
 }
+
+/** ⭐ The lines the frame shows, the newest ones. The whole log is a tap away on the bar's status. */
+internal const val MAX_LINES = 40

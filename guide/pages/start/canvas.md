@@ -5,29 +5,29 @@ controls around it.
 
 <figure markdown>
   ![The canvas with a flow on it](../img/screen-top-bar.png){ .screen }
-  <figcaption>Top bar, the flow, and the run bar at the bottom.</figcaption>
+  <figcaption>Top bar, the flow, and the bottom bar.</figcaption>
 </figure>
 
 ## The top bar
 
 | control | what it does |
 |---|---|
-| ☰ (menu) | Opens the sidebar. See below |
+| ☰ (menu) | Opens the sidebar. See below. Under it stand the app's version and your phone's NPU, for example v79 |
+| **View button** (e.g. **Default ⇄**) | The view you are in. Tap **⇄** for the next view (Chat, Default, Advanced, round again), or tap the name to pick one from a list. Hold the name to read what the view you are in is for. See below |
+| The model's name, with **⇄** | The model the flow renders with. Tap anywhere on it to open Models and take another |
 | 💾 (save) | Save this flow under a name. It is pre-filled with the flow it came from. |
 | 🖼 (results) | Opens [Results](../reference/results.md), every picture you kept, the same as Results in the sidebar |
-| **View button** (e.g. **Default ⇄**) | The view you are in. Tap **⇄** for the next view (Chat, Default, Advanced, round again), or tap the name to pick one from a list. Hold the name to read what the view you are in is for. See below |
-| **Current model** | The model the flow renders with. Tap it to open Models |
 
 ### Three views of one flow
 
 - **Default**: every step one under another: the prompt, the generate step and the output. The
   easy way in. Turn off **Default view top to bottom** in Settings to swipe between them instead.
 - **Advanced**: the whole flow as connected boxes, for building your own.
-- **Chat**: ask for pictures in words; an AI model you bring your own key for builds and runs
+- **Chat**: ask for pictures in words; an AI model, with your own key or on the phone, builds and runs
   the flow. [Chat](../reference/agent.md) Not using it? **Hide chat view** in Settings.
 
-All three edit the same flow, and Run is at the bottom of each. The view's page and the Run
-bar (seed, memory, Run, the run log and errors) each sit on their own card. The first time you open the app
+All three edit the same flow, and Run is at the bottom of each. The bottom
+bar (seed, Run, what is going on, and errors) is the same in all three. The first time you open the app
 it asks which one to start on; change it in **Settings → Appearance → Views**. A new install then
 asks which model to start with, the fastest or the highest quality, where your phone runs both.
 
@@ -35,12 +35,32 @@ asks which model to start with, the fastest or the highest quality, where your p
   ![The Default view](../img/screen-nodes.png){ .screen }
 </figure>
 
-Above Run, right of the seed, are two small cards and how much memory the phone has free, e.g. `RAM 4.9 / 11.7 GB free`:
+The bar at the bottom is one row: what the bar shows, the seed with its padlock, where the model runs, and Run. On a narrow screen or with large
+text, what does not fit stands on a line above. With the seed locked and
+nothing else changed Run would only make the same result again: it says so, and the padlock blinks.
 
-- The small grey **v79** is your phone's NPU (`HTP: N/A` when there is no Snapdragon NPU). Tap it for the **Device** page.
+- **The sliders at its left end** (Choose what this bar shows) open **Bottom bar**, a small window with three switches: **Free RAM**, **Battery temperature** and **Chip temperatures**. All are off at
+  first. What you switch on stands in a line above the row. The chip's temperatures are there only where the phone tells them, and are the same
+  switch as in Settings.
+
 - **NPU INT8**, **NPU**, **GPU** or **CPU** is where this flow's model runs. Tap it to change that (**Run on**, the same
   choice as in the model's ⋮ menu). Only the models that have the choice show it: FLUX, Z-Image, MOSS-Image, Krea 2,
 Anima DiT and the other DiT picture models, and on an 8 Elite Wan 2.2 Turbo and Motion transfer.
+
+### Zoom in the Default view
+
+The Default view starts at 88% of the normal size, in one column. To change it, open **Settings → Appearance**
+and, under **Views**, tap **Open** beside **Adjust the Default view zoom**. Your flow shows, darkened: pinch, or tap **Smaller** and **Larger**, then
+**Done**, which brings you back to Settings. The app remembers the size.
+
+- The first steps make everything a little smaller or larger, in one column.
+- After them come **Two columns**, down to half size. The output is across the full width below, with its picture beside its
+  settings, and an empty frame stands there before the first Run. This is for a phone held upright, with **Default view top
+  to bottom** on.
+- Everything works where it stands, at every size. While you type, the page keeps its size and only scrolls until your line is above the keyboard; for a
+  long prompt, the **Edit in full screen** button on its box gives it the whole screen.
+
+With the phone on its side, the result always stands beside the other steps.
 
 ## The sidebar
 
@@ -59,7 +79,7 @@ another one from the sidebar replaces the sheet.
 | **Current flow** | The flow's name, **Unsaved** when it has changes that are not saved, and **Save flow**. Opening another model keeps them: each model's flow brings your last changes back the next time you open it (Settings → Appearance → Views, **Keep the edits of each flow**, turns this off). A saved flow opened from Flows is always the version you saved |
 | **Model** | The model this flow uses and its state. **Idle**, **Loading** or **Loaded**: and the free memory |
 | **Settings** | [Settings](../reference/settings.md) |
-| **Device** | This phone's chip and NPU. [Install](install.md#check-what-your-phone-can-run) |
+| **Device** | Your chip, the free memory and storage, and what runs on this phone. [Install](install.md#check-what-your-phone-can-run) |
 | **Support** | **Buy me a coffee**: why donations help, the Buy Me a Coffee and Afdian (爱发电) links, and the author's other two apps (npuforge and FaceFusion Mobile) |
 
 <figure markdown>
@@ -96,7 +116,7 @@ These are the main kinds of node. See [Nodes and their settings](../reference/no
 | Pinch | Zooms |
 | Drag from an output dot to an input dot | Connects them with a wire |
 | Tap a wire, then tap the bin at its middle | Deletes the wire (a double tap on the middle of a wire does both) |
-| Long-press a node | Starts **multi-select**: tap more nodes, then delete them together |
+| Long-press a node | Starts **multi-select**: tap more nodes, then duplicate or delete them together |
 | Tap a picture on a node | Shows it full screen |
 
 The two padlocks at the bottom right lock the **zoom** (magnifier) and the **panning**
@@ -123,7 +143,7 @@ At the bottom of each sheet, **Reset node** puts every setting back to its defau
 
 **+ Node** opens the palette in three tabs:
 
-- **Common**: Image, Video (a clip you load), Prompt, Output, Face edit and Animate portrait.
+- **Common**: Image, Video (a clip you load), Prompt, Output, Remove background, Face edit and Animate portrait.
 - **Generate**: the **Image** generator (with a chip per model family), one card for each video model (Wan 2.2 Turbo,
   Wan 2.2 14B, Wan 2.2 Fun Control, MiniMax H3, Neodragon) and **Music**.
 - **Inpaint**: the Inpaint generator, per family.
@@ -147,21 +167,16 @@ Run are **not** run again. Change the prompt, and only the generator and what fo
 While it runs, the **Default view** turns to the output page, where the picture's frame, shaped
 like what it is making, carries the log along its bottom edge: the node running now and its
 progress as a percentage, then the latest lines. The other steps are above it (or a swipe away, with **Default view top to bottom** off). When it
-is done the picture takes the frame's place, and the full log is in the panel above Run. In the
-Advanced view the **run log** above the button shows, as it runs:
+is done the picture takes the frame's place.
 
-- the node running now and its progress as a percentage, or "decoding" while a finished DiT picture is turned into pixels;
-- one line for each model as it starts: its name, what runs it (NPU, NPU INT8, GPU or CPU), the size or length,
-  the steps and the seed;
-- each finished node and how long it took;
-- the total time once it is done.
+In every view the bar at the bottom says what is going on, in the seed's place: the step, its progress and about how
+long is left, then **Done** with the time it took, or what went wrong. The seed comes back when you change something in the flow, or tap
+**Done**.
 
-When the run is over, three buttons appear on the log. The ✕ hides it. The copy button copies the whole log. Paste it into a bug report. The share button opens the **full log**: the app build, the phone, what each model ran on, and the
-engine's own lines, with your prompts, lyrics and scores removed. To **stop** a render, tap **Cancel** on the Run button. After a minute it asks first, so a stray tap cannot throw the work away; nodes that already finished keep their results.
+When a run is over, **Log** opens the **full log**, and the share icon beside it shares it at once. While a run goes, tap the line that says what is going on. The log holds the app build, the phone, what each model ran on, and the engine's own lines,
+with your prompts, lyrics and scores removed. Send it with a bug report. The log of every kept picture is also in its **Info** in Results.
 
-The small arrow at the top of the run bar **folds** the log away for more canvas: the seed, **+ Node**, the run's
-time, the padlocks and Run stay. Tap it again to unfold. A failed run unfolds it by
-itself, so the reason is never hidden.
+To **stop** a render, tap **Cancel** on the Run button. After a minute it asks first, so a stray tap cannot throw the work away: what is being made at that moment is lost. When no seed in the flow is random, the next Run carries on from the nodes that had finished.
 
 If a node fails, it turns red and says why underneath itself, and everything after it is shown
 as blocked.
@@ -180,13 +195,15 @@ in violet with a closed padlock. Tap again to unlock.
 A flow with two or more Image nodes (generate, then inpaint) shows one chip, e.g.
 `seeds: 1 locked · 1 random`. Tap it for a list with each node's seed and its own padlock.
 
-## Swap flow and Remove input (Default view)
+## Swap flow and Remove input
 
-On a flow with one Image node, its page has **Swap flow**, the two-arrow icon at the end of its name: open another flow for the same
+On a flow with one Image node, its page has **Swap flow**, the two-arrow icon at the end of its name, in the Default and the Advanced view: open another flow for the same
 model (text to image, image to image, inpaint, ...). The prompt, seed and variation seed, steps, CFG, sampler,
-size, LoRAs, Fix faces, Fix hands and the picture come with you; a mask does not.
+size, LoRAs, Fix faces, Fix hands and the picture come with you, the picture only into a flow that takes one; ControlNet, IP-Adapter and a character come where
+the new flow has them. When something would stay behind, such as a mask, the picture, or nodes of your own, it asks first and names it: there is no undo. Save the flow
+first to keep them.
 
-On the picture's page, the **✕** at the end of its name (**Remove input**) takes the flow back to
+In the Default view, on the picture's page, the **✕** at the end of its name (**Remove input**) takes the flow back to
 text to image, keeping the prompt and settings. It asks first.
 
 The video node of **Text to video** and **Image to video** has the same two: Swap flow goes between the two flows and

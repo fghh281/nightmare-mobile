@@ -5,6 +5,9 @@ import com.abrah.nightmare.ModelFiles
 import com.abrah.nightmare.ModelInstaller
 import java.io.File
 
+/** ⭐ The music models' families, as Models lists them ([com.abrah.nightmare.ui.familyCounts]). An import belongs to its [MusicImports.Kind]'s. */
+enum class MusicFamily(val label: String) { ACE_STEP("ACE-Step"), ACE_MUSIC("ACE-Music"), YUE("YuE") }
+
 /**
  * ⭐⭐ ACE-Step 1.5 turbo's weights (ACE Studio and StepFun, MIT), as Serveurperso's GGUFs at a pinned commit: the 2B DiT
  * at Q8_0 (K-quants would run on the CPU here, `docs/MUSIC.md` §3), Qwen3-Embedding-0.6B Q8_0 as the text encoder and
@@ -215,16 +218,20 @@ object MusicModel {
     const val FLASH_LICENSE_URL =
         "https://huggingface.co/audio-cpp/ACE-Music-V1-Flash-GGUF/blob/b31947a2f4ed738e25ec3f6afc50578bbbfb1cf8/LICENSE"
 
-    /** ⭐ The 8 Elite's v79: the NPU Flash's DiT has run on (`docs/MUSIC.md` §10). */
-    const val FLASH_MIN_ARCH = 79
+    /** ⭐ The 8 Gen 3's v75: from here on by arch, below it the 8 Gen 2 alone and by name (`docs/MUSIC.md` §10). */
+    const val FLASH_MIN_ARCH = 75
 
     /**
      * ⚠⚠ Pure: whether Flash may run on this chip. Only an NPU it is built and checked for, and NEVER on the CPU: its
      * DiT on the S25's CPU rebooted the phone twice (`docs/MUSIC.md` §10). So, unlike XL, an unknown chip is refused
      * too: there its music would run on the CPU ([MusicNode.deviceFor]).
+     * ⭐ On v73 the 8 Gen 2 alone ([gen2] is [com.abrah.nightmare.DeviceProbe.Caps.gen2]): not the 7+ Gen 3, whose fp16 nobody has seen right yet.
      */
-    fun flashRuns(arch: Int, known: Boolean, noFp16Hmx: Boolean = false): Boolean =
-        known && arch in FLASH_MIN_ARCH..81 && !npuWrong(arch, noFp16Hmx)
+    fun flashRuns(arch: Int, known: Boolean, noFp16Hmx: Boolean = false, gen2: Boolean = false): Boolean =
+        known && (arch in FLASH_MIN_ARCH..81 || arch == 73 && gen2) && !npuWrong(arch, noFp16Hmx)
+
+    /** ⚠ Pure: whether Flash's launch checks [FLASH_RAM] first, as XL's does ([xlChecksRam]): on the chips below v79, where no real phone has run it yet. */
+    fun flashChecksRam(arch: Int): Boolean = arch < 79
 
     fun isFlashInstalled(context: Context): Boolean = FLASH_FILES.isInstalled(context)
 

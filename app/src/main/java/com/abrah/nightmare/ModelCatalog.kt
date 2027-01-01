@@ -53,6 +53,61 @@ object ModelCatalog {
     )
 
     /**
+     * ⭐⭐ SD 1.5 with no NPU at all (MNN): upstream's `--type sd15cpu`, on the CPU or through OpenCL on the GPU ([MnnRoute]). The five
+     * models of [SD15_CPU_BYTES] where a phone has no NPU we can use ([DeviceProbe.Caps.noNpu]), an import anywhere.
+     */
+    const val SD15_CPU = "sd15cpu"
+    const val SD15_CPU_BASE_URL = "https://huggingface.co/xororz/sd-mnn/resolve/332f02a38932005d1f5af35c6dab0448f8b13996/"
+    const val TIER_CPU = "_mnn"
+
+    /** ⭐ Its networks. ⚠ Each may keep its weights beside it in `<name>.weight`, as all five of the list do ([sd15CpuFiles]). */
+    private val SD15_CPU_NETS = listOf("clip_v2.mnn", "unet.mnn", "vae_decoder.mnn", "vae_encoder.mnn")
+    val SD15_CPU_REQUIRED = listOf("tokenizer.json", "pos_emb.bin", "token_emb.bin") + SD15_CPU_NETS + SD15_CPU_NETS.map { "$it.weight" }
+
+    /** ⚠ An `.mnn` this small is the graph alone (1.1 MB is the largest of the five models), so its weights must lie beside it. */
+    private const val SD15_CPU_GRAPH_BYTES = 8L shl 20
+
+    /** ⭐ What an import in [dir] needs: a package that holds the weights inside its `.mnn` files is whole without the others. */
+    fun sd15CpuFiles(dir: java.io.File): List<String> = SD15_CPU_REQUIRED.filterNot { name ->
+        name.endsWith(".weight") && java.io.File(dir, name.removeSuffix(".weight")).length() > SD15_CPU_GRAPH_BYTES
+    }
+
+    /**
+     * ⭐ The sizes offered: the engine reads the size per request and takes any multiple of 8, so there is no patch to look for. ⚠ No larger than
+     * 512 a side: upstream stops there too, and a step grows with the area on a CPU.
+     */
+    val SD15_CPU_SIZES = listOf(Res(512, 512), Res(384, 512), Res(512, 384), Res(384, 384), Res(256, 256))
+
+    /** ⚠ Android reports less than is sold: "8 GB" is about 7.4, "6 GB" about 5.5. */
+    private const val SD15_CPU_SMALL_RAM = 13L shl 29
+
+    /**
+     * ⭐ Where SD 1.5's CPU files start on a phone sold with 6 GB or less: 384x384. Null = the model's own 512x512, also where the memory is
+     * unknown. On the S25's CPU 512x512 took 4.7 GB of the free memory and 384x384 took 1.5 (2026-12-31). ⚠ A start, no limit: every size stays on the list.
+     */
+    fun sd15CpuStart(spec: ModelSpec, caps: DeviceProbe.Caps): Res? =
+        Res(384, 384).takeIf { spec.backendType == SD15_CPU && caps.ramBytes in 1 until SD15_CPU_SMALL_RAM }
+
+    /** ⭐ xororz's five, by this list's ids: archive and exact length on [SD15_CPU_BASE_URL]. */
+    val SD15_CPU_BYTES: Map<String, Pair<String, Long>> = mapOf(
+        "absolutereality" to ("AbsoluteReality.zip" to 1_190_041_452L),
+        "anythingv5" to ("AnythingV5.zip" to 1_191_044_427L),
+        "chilloutmix" to ("ChilloutMix.zip" to 1_203_917_293L),
+        "cuteyukimix" to ("CuteYukiMix.zip" to 1_188_112_898L),
+        "qteamix" to ("QteaMix.zip" to 1_191_096_924L),
+    )
+
+    /** ⭐ [spec] as its MNN files: the same id, name and prompts, so a flow, a default and a pick mean the same model on every phone. */
+    private fun onCpu(spec: ModelSpec): ModelSpec {
+        val (archive, bytes) = SD15_CPU_BYTES[spec.id] ?: return spec
+        return spec.copy(
+            builds = listOf(Build(TIER_CPU, archive, bytes, minArch = 0, minVtcmMb = 0, anyChip = true)),
+            baseUrl = SD15_CPU_BASE_URL, backendType = SD15_CPU, runtime = Runtime.CPU,
+            requiredFiles = SD15_CPU_REQUIRED, resolutions = SD15_CPU_SIZES,
+        )
+    }
+
+    /**
      * ⭐ The same pair for Anima. ⚠ 1024 is forced by the backend exactly as it
      * is for SDXL — `RequestParser.hpp` guards on `sdxl || anima`.
      */
@@ -130,6 +185,38 @@ object ModelCatalog {
     /** ⭐ Ideogram 4's own LoRA, in its folder ([ModelSpec.ownLora]): ostris' TurboTime, its few-step distillation. */
     const val IDEOGRAM_LORA = "turbotime.safetensors"
 
+    /** ⭐ Ideogram 4.6's own LoRA ([ModelSpec.ownLora]): lvladikov's 3-step distillation, made for 4.6. */
+    const val IDEOGRAM46_LORA = "ideogram46_3steps.safetensors"
+
+    /** ⭐ Krea 2 Turbo's files, which its edits run on too. ⚠ Lazy: the list of models is built from it. */
+    private val KREA2_FILES: List<RemoteFile> by lazy {
+        listOf(
+            RemoteFile(HF + "gguf-org/krea-2-gguf/resolve/7813603b1acf32759db87950268afb7e61b362b1/krea2_turbo-mxfp4_moe.gguf", "dit.gguf", 6_837_146_720L),
+            RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/30cab06d3c6ade289ddc97a9d7c75c2b847ff32a/Qwen_Qwen3-VL-4B-Instruct-Q4_0.gguf", "llm.gguf", 2_375_774_112L),
+            RemoteFile(HF + "Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/ddc3310a3aea914622253a6ef0f14b114ef62f3d/split_files/vae/wan_2.1_vae.safetensors", "vae.safetensors", 253_815_318L),
+            RemoteFile(HF + "Qwen/Qwen3-VL-4B-Instruct/resolve/ebb281ec70b05090aa6165b016eac8ec08e71b17/tokenizer.json", "tokenizer.json", 7_032_403L),
+        )
+    }
+
+    /** ⭐ The two Krea edits (GitHub #240), and their LoRAs, each in its own folder. */
+    const val KREA2_TURBO = "krea2_turbo"
+    const val KREA2_EDIT = "krea2_edit"
+    const val KREA2_IDENTITY = "krea2_identity_edit"
+    /**
+     * ⭐ Whether the Krea edits open on the 8 Gen 2, as Krea 2 Turbo does: yes, at 640x640 ([gen2EditMaxPixels]), since the engine's old LoRA
+     * rule is off there ([LoraRowRule]). ⚠ Run on the S25 held to one alone, no real one yet. To close them: false here, and the chip lines of
+     * `models_family_krea2edit` and `flow_flux_edit_about` with them.
+     */
+    internal const val KREA_EDITS_ON_GEN2 = true
+    const val KREA2_EDIT_LORA = "krea2_general_edit_v2_r64.safetensors"
+    const val KREA2_IDENTITY_LORA = "krea2_identity_edit_v2_r64.safetensors"
+    /** The part that makes an editor of a Krea 2 launch ([ModelSpec.notMineIn]). */
+    const val VISION_FILE = "llm_vision.gguf"
+    private val KREA_WEIGHTS = setOf(KREA2_TURBO, KREA2_EDIT, KREA2_IDENTITY)
+
+    /** ⭐ The models that run on one and the same `dit.gguf`, wherever it lies: MOSS's modes ([MossModes]), and Krea 2 Turbo with its edits. Null: the weights are this model's alone. */
+    internal fun weightsGroup(id: String): Any? = MossModes.groupOf(id) ?: KREA_WEIGHTS.takeIf { id in it }
+
     /** ⚠ The size a NEW node starts at, and the context key's constant size. */
     val DIT_RES = Res(1024, 1024)
     /**
@@ -174,6 +261,45 @@ object ModelCatalog {
     // ⭐ H3 Image's by THIS phone's budget ([DitMemoryPlan.h3ImageMaxPixels]): 9.4 MP at v79's 4 GiB, ~5.9 MP at v75's 2.75.
     fun ditMaxPixels(family: Family?): Int? = if (family == Family.H3IMAGE) DitMemoryPlan.h3ImageMaxPixelsHere() else null
 
+    /**
+     * ⭐ The most pixels an EDIT may have: the Krea edits on every chip (below), and Fibo 2.0 Edit Turbo on an 8 Gen 2, by Abraham's word (2026-12-29), or null for no limit: the S25 held to v73 mapped 2,065 MB
+     * at 1024x1024 under the 2.0 GiB budget, and at 960x1280 one segment asked for 2,187. ⚠ The built-in one alone ([Build.gen2Too]): an
+     * import keeps what it could do, and a picture from a prompt alone, and Krea 2 Turbo, take every size.
+     */
+    fun gen2EditMaxPixels(modelId: String, caps: DeviceProbe.Caps = DeviceProbe.caps()): Int? =
+        when {
+            // ⚠ Every chip, until 1024x1024 has run on a phone. Reckoned: a photo doubles the tokens, 768x768 is 4,608 of them; 6,400 were refused
+            // on an 8 Gen 2, and 1024x1024 is 8,192.
+            // ⚠ On an 8 Gen 2 640x640, the S25 held to it (2027-01-01): at 768x768 the first block asked for 2,349 of 2,048 MB.
+            modelId == KREA2_EDIT || modelId == KREA2_IDENTITY -> if (caps.gen2) 640 * 640 else 768 * 768
+            !caps.gen2 -> null
+            modelId == "fibo2_edit_turbo" -> 1024 * 1024
+            else -> null
+        }
+
+    /**
+     * ⭐ The largest area that RENDERED on the S25 held to an 8 Gen 2 (v73, 2.0 GiB, 2026-12-29), for the message of a run the engine refused
+     * ([sizeThatFits]); no limit: every size stays offered (Abraham). Krea 2: 1216x1216, where 1280x1280 asked for 2,178 of 2,048 MB. Fibo from a prompt: 1472x1472, where 1536x1536 did not fit.
+     * Ideogram 4.6: an edit at 1280x960 (2026-12-31, the largest one tried), for the 8s chips too, whose budget is the same.
+     */
+    fun gen2LargestMeasured(modelId: String, caps: DeviceProbe.Caps = DeviceProbe.caps()): Int? =
+        when {
+            modelId == "ideogram_46_dev" && (caps.gen2 || caps.sChip) -> 1280 * 960
+            !caps.gen2 -> null
+            modelId == "krea2_turbo" -> 1216 * 1216
+            modelId == "fibo2_edit_turbo" -> 1472 * 1472
+            else -> null
+        }
+
+    /** ⭐ …and the budget it rendered under: [gen2LargestMeasured] at the 8 Gen 2's 2.0 GiB, or Krea 2 on v79 and newer at 4 ([DitMemoryPlan.KREA_LARGE_BUDGET] is for what lies over it). */
+    fun largestMeasured(modelId: String, caps: DeviceProbe.Caps = DeviceProbe.caps()): Pair<Int, Double>? =
+        gen2LargestMeasured(modelId, caps)?.let { it to 2.0 }
+            ?: (1792 * 1792 to 4.0).takeIf { caps.known && caps.arch >= DIT_MIN_ARCH && modelId in setOf(KREA2_TURBO, KREA2_EDIT, KREA2_IDENTITY) }
+
+    /** ⭐ [gen2EditMaxPixels] for [node] as it is wired: null while it reads no picture. An area, not a side: memory grows with the pixels. */
+    fun editMaxPixels(node: Node): Int? = gen2EditMaxPixels(node.params["model"].orEmpty())
+        ?.takeIf { node.type in INPAINT_TYPES || (listOf("image", "reference") + SdSampler.EXTRA_REFS).any { node.inputs[it] != null } }
+
     /** ⭐ Does [w]x[h] fit [family]'s area ([ditMaxPixels])? */
     fun ditAreaFits(family: Family?, w: Int, h: Int): Boolean = ditMaxPixels(family)?.let { w.toLong() * h <= it } ?: true
 
@@ -198,8 +324,12 @@ object ModelCatalog {
      * user's call 2026-10-15): [w]x[h] held, pulled inside what [spec] renders. A DiT model takes any
      * size on its grid; a fixed-size model (SD 1.5, SDXL on the NPU) takes the listed size nearest
      * that shape, then nearest that area, because it renders its own size whatever is asked.
+     * ⚠ [sizes] are the ones on THIS phone for a model whose sizes are files (every SD 1.5 one declares 512x512 alone): the
+     * overload with a context reads them. Without it 512x768 became 512x512 at a change of model and over the Local API.
      */
-    fun keptSize(spec: ModelSpec, w: Int, h: Int): Res {
+    fun keptSize(context: Context, spec: ModelSpec, w: Int, h: Int): Res = keptSize(spec, w, h, SelectedModel.resolutionsOf(context, spec))
+
+    fun keptSize(spec: ModelSpec, w: Int, h: Int, sizes: List<Res> = spec.resolutions): Res {
         if (spec.isDit && !spec.fixedSizes) {
             val m = ditMax(spec.family)
             var r = Res(ditSnap(w, m), ditSnap(h, m))
@@ -212,7 +342,7 @@ object ModelCatalog {
         }
         val aspect = w.toDouble() / h.coerceAtLeast(1)
         val area = w.toDouble() * h
-        return spec.resolutions.minWithOrNull(
+        return sizes.minWithOrNull(
             compareBy<Res>({ Math.abs(Math.log(it.width.toDouble() / it.height / aspect)) }, { Math.abs(Math.log(it.width.toDouble() * it.height / area)) })
         ) ?: spec.native
     }
@@ -259,7 +389,9 @@ object ModelCatalog {
     /** ⚠ The most [ditFit] may grow a node's area: a new picture or ratio changes the shape, not the cost. */
     const val DIT_FIT_MAX_GROW = 1.25
 
-    fun ditFit(aspect: Float, around: Res): Res {
+    // ⭐ [most]: an area it never passes, however large [around] is ([gen2EditMaxPixels]): from 1024x1024 a 4:3 photo is 1280x960
+    // without one and 1024x768 with 1024x1024, so a photo never sets a size that Run refuses.
+    fun ditFit(aspect: Float, around: Res, most: Int? = null): Res {
         if (!aspect.isFinite() || aspect <= 0f) return around
         val want = kotlin.math.ln(aspect.toDouble())
         val area = (around.width.toDouble() * around.height).coerceAtLeast(1.0)
@@ -273,7 +405,7 @@ object ModelCatalog {
         // user's report 2026-10-23, "i definitely used smaller resolutions"). A picture changes the SHAPE; the
         // size stays the person's. 1.25 keeps the aspect picker's 4:3 at 1280x960 and 3:2 at 1344x896 from 1024².
         val candidates = grid.map { w -> Res(w, ditSnap((w / aspect).toInt())) }
-            .let { all -> all.filter { it.width.toDouble() * it.height <= area * DIT_FIT_MAX_GROW }.ifEmpty { all } }
+            .let { all -> all.filter { it.width.toDouble() * it.height <= minOf(area * DIT_FIT_MAX_GROW, most?.toDouble() ?: Double.MAX_VALUE) }.ifEmpty { all } }
         // ⚠ Log ratio, matching `HarnessViewModel.autoFraming`'s `far`: it makes
         // 2:3 and 3:2 equally far from 1:1, which a plain difference does not.
         fun err(r: Res) = kotlin.math.abs(kotlin.math.ln(r.width.toDouble() / r.height) - want)
@@ -290,23 +422,35 @@ object ModelCatalog {
             ?: around
     }
 
+    /**
+     * ⭐ The largest size on the grid in the shape of [w]x[h] with at most [most] pixels, for a message that names one: 2048x1536 under 1216x1216
+     * is 1408x1024. ⚠ Not [ditFit], which puts the exact ratio first and gives 1280x960 there: up to 4% off the shape is the same shape to the eye.
+     */
+    fun ditLargest(w: Int, h: Int, most: Int): Res {
+        val want = kotlin.math.ln(w.toDouble() / h)
+        val grid = DIT_MIN..DIT_MAX step DIT_STEP
+        return grid.flatMap { a -> grid.map { b -> Res(a, b) } }
+            .filter { it.width.toLong() * it.height <= most && kotlin.math.abs(kotlin.math.ln(it.width.toDouble() / it.height) - want) <= 0.04 }
+            .maxByOrNull { it.width.toLong() * it.height } ?: ditFit(w.toFloat() / h, Res(w, h), most)
+    }
+
     /** ⭐ What the backend checks for in a DiT package dir (`main.cpp`) — plus the tokenizer it loads for every type. */
     val DIT_REQUIRED = listOf("dit.safetensors", "llm.gguf", "vae.safetensors", "tokenizer.json")
     /** ⭐ Qwen Image 2.1's two DiTs — the 16 GB class's FP8 (alpha.4) and everyone else's Q4_0. */
-    val QWEN21_FP8 = RemoteFile(HF + "unsloth/Qwen-Image-2.1-FP8/resolve/main/Qwen-Image-2.1-FP8.safetensors", "dit.safetensors", 7_122_877_560L)
-    val QWEN21_Q4 = RemoteFile(HF + "leejet/Qwen-Image-2.1-GGUF/resolve/main/qwen_image_2.1-Q4_0.gguf", "dit.gguf", 4_197_494_816L)
+    val QWEN21_FP8 = RemoteFile(HF + "unsloth/Qwen-Image-2.1-FP8/resolve/bb21a8ba7f0371c19ad1f72c82a5e8fc10f39939/Qwen-Image-2.1-FP8.safetensors", "dit.safetensors", 7_122_877_560L)
+    val QWEN21_Q4 = RemoteFile(HF + "leejet/Qwen-Image-2.1-GGUF/resolve/0bca76da6edd8a18211e9717454615c1bbaaf6ed/qwen_image_2.1-Q4_0.gguf", "dit.gguf", 4_197_494_816L)
     /**
      * ⭐ Qwen Image 2.1 TURBO's DiT: the 8-step distillation (Qwen, 2026-10-09) as molbal's Q4_0: the
      * same 265 tensors, shapes and Q4_0 layers as [QWEN21_Q4] (header read 2026-10-14), so a drop-in.
      * ⚠ Not Abiray's Q4_0: it splits the MLP (`gate_layer`/`proj`), a different layout. `docs/DIT.md` §9b.
      */
-    val QWEN21_TURBO_Q4 = RemoteFile(HF + "molbal/Qwen-Image-2.1-Turbo-GGUF/resolve/main/qwen_image_2.1_turbo_Q4_0.gguf", "dit.gguf", 4_197_519_520L)
+    val QWEN21_TURBO_Q4 = RemoteFile(HF + "molbal/Qwen-Image-2.1-Turbo-GGUF/resolve/228f40ea1e6e55469369bcd15321358b561ef57d/qwen_image_2.1_turbo_Q4_0.gguf", "dit.gguf", 4_197_519_520L)
     /** ⭐ Qwen Image 2.1's files beside the DiT, the same for every build and for Turbo. */
     val QWEN21_SHARED = listOf(
-        RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-8B-Instruct-GGUF/resolve/main/Qwen_Qwen3-VL-8B-Instruct-Q4_0.gguf", "llm.gguf", 4_787_333_600L),
-        RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-8B-Instruct-GGUF/resolve/main/mmproj-Qwen_Qwen3-VL-8B-Instruct-f16.gguf", "llm_vision.gguf", 1_159_029_920L),
-        RemoteFile(HF + "Qwen/Qwen3-VL-8B-Instruct/resolve/main/tokenizer.json", "tokenizer.json", 7_032_403L),
-        RemoteFile(HF + "Comfy-Org/Qwen-Image-2.1/resolve/main/vae/qwen_image_2.1_vae_bf16.safetensors", "vae.safetensors", 675_509_688L),
+        RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-8B-Instruct-GGUF/resolve/6398fcccbd940691854d2cffd85b435ed8eee4ca/Qwen_Qwen3-VL-8B-Instruct-Q4_0.gguf", "llm.gguf", 4_787_333_600L),
+        RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-8B-Instruct-GGUF/resolve/6398fcccbd940691854d2cffd85b435ed8eee4ca/mmproj-Qwen_Qwen3-VL-8B-Instruct-f16.gguf", "llm_vision.gguf", 1_159_029_920L),
+        RemoteFile(HF + "Qwen/Qwen3-VL-8B-Instruct/resolve/0c351dd01ed87e9c1b53cbc748cba10e6187ff3b/tokenizer.json", "tokenizer.json", 7_032_403L),
+        RemoteFile(HF + "Comfy-Org/Qwen-Image-2.1/resolve/aacf31a6d48e707f352ecba714cee0680da3479b/vae/qwen_image_2.1_vae_bf16.safetensors", "vae.safetensors", 675_509_688L),
     )
     /**
      * ⭐ Turbo's small decoder on the 8s Gen 3, 8s Gen 4 and 7 Gen 4 ([ModelSpec.qwenOnSChip], [DitGpu.TAEQI21]): a file of the model there, so the
@@ -637,7 +781,8 @@ object ModelCatalog {
      */
     const val DEFAULT_STEPS = 20
     const val DEFAULT_CFG = 7.5
-    val STEPS_RANGE = 1..50
+    /** ⚠ To the slider's end: 55 saved as a model's default came back as 50. */
+    val STEPS_RANGE = 1..STEPS_MAX
     val CFG_RANGE = 1.0..20.0
 
     /**
@@ -647,9 +792,9 @@ object ModelCatalog {
      * base URL is how a catalogue with a second family produces 404s that look
      * like network trouble.
      */
-    const val SD15_BASE_URL = "https://huggingface.co/xororz/sd-qnn/resolve/main/"
-    const val SDXL_BASE_URL = "https://huggingface.co/xororz/sdxl-qnn/resolve/main/"
-    const val ANIMA_BASE_URL = "https://huggingface.co/xororz/anima-qnn/resolve/main/"
+    const val SD15_BASE_URL = "https://huggingface.co/xororz/sd-qnn/resolve/64d16039e0c3a71d3c5db1faccc090faae93cb28/"
+    const val SDXL_BASE_URL = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/"
+    const val ANIMA_BASE_URL = "https://huggingface.co/xororz/anima-qnn/resolve/69016e97f681a6de9aa34e55222c2ba697b7ec8e/"
 
     /**
      * ⚠ Every checkpoint is published as `_8gen1` / `_8gen2` / `_min`, and we
@@ -866,11 +1011,13 @@ object ModelCatalog {
             // composition, and rebuilding ~60 specs per call was 5% of the main
             // thread in the 2026-10-05 capture.
             val reg = CustomModels.registered
-            allMemo?.let { (r, a) -> if (r === reg) return a }
-            return (builtIn + reg).also { allMemo = reg to it }
+            // ⚠ …and on the list's own: the five are other files once an old Snapdragon's NPU has been measured ([builtInFor]).
+            val own = builtIn
+            allMemo?.let { (o, r, a) -> if (r === reg && o === own) return a }
+            return (own + reg).also { allMemo = Triple(own, reg, it) }
         }
 
-    @Volatile private var allMemo: Pair<List<ModelSpec>, List<ModelSpec>>? = null
+    @Volatile private var allMemo: Triple<List<ModelSpec>, List<ModelSpec>, List<ModelSpec>>? = null
 
     /**
      * ⭐⭐ The ids that are ON THE PHONE, cached so a caller with no
@@ -913,7 +1060,14 @@ object ModelCatalog {
      */
     // ⚠ `by lazy`, not a getter (it rebuilt the list per call) and not a plain
     // val (it would read the lists below before they are initialised).
-    val builtIn: List<ModelSpec> by lazy {
+    val builtIn: List<ModelSpec> get() = if (DeviceProbe.noNpu()) builtInOnCpu else builtInOnNpu
+
+    /** ⭐ The list as a phone of [caps] has it: without a usable NPU the five of [SD15_CPU_BYTES] are their MNN files ([onCpu]). */
+    fun builtInFor(caps: DeviceProbe.Caps): List<ModelSpec> = if (caps.noNpu) builtInOnCpu else builtInOnNpu
+
+    private val builtInOnCpu: List<ModelSpec> by lazy { builtInOnNpu.map(::onCpu) }
+
+    private val builtInOnNpu: List<ModelSpec> by lazy {
         sd15Models + swapModels + sdxlModels + plainSdxlModels +
             // ⚠ An entry whose archive size is not known yet (still uploading) is
             // not offered: `missing()` checks exact sizes, so it could not install.
@@ -1179,7 +1333,12 @@ object ModelCatalog {
         ),
     )
 
-    private fun hf(repo: String) = "https://huggingface.co/$repo/resolve/main/"
+    /** ⚠ Somebody else's repository, so one commit of it: a file replaced there under the same name has another size, and nobody can install it. */
+    private fun hf(repo: String) = "https://huggingface.co/$repo/resolve/" + when (repo) {
+        "JIONing/apexV8" -> "a5834c8223ca9434929ee0027f0d72681b49cfde"
+        "JIONing/rinFlanimeIllustrious_v50" -> "cf3a0bbf912b4966eea48790961c4993e22b11d9"
+        else -> error("no commit for $repo")
+    } + "/"
 
     private fun communitySwap(
         id: String, label: String, repo: String, archive: String, bytes: Long, prompt: String, negative: String,
@@ -1503,6 +1662,8 @@ object ModelCatalog {
         minArch: Int = DIT_GGML_MIN_ARCH,
         /** ⚠ See [Build.noFp16MinArch]. */
         noFp16MinArch: Int = 0,
+        /** ⚠ See [Build.gen2Too]. */
+        gen2Too: Boolean = false,
         /** ⚠ See [ModelSpec.partsFrom]. */
         partsFrom: String? = null,
         /** ⚠ See [ModelSpec.hexOnly]. */
@@ -1548,7 +1709,7 @@ object ModelCatalog {
         retired = retired,
         id = id,
         label = label,
-        builds = builds ?: listOf(Build(TIER_DIT, "", files.sumOf { it.bytes }, minArch, ditVtcmFloor(minArch), minRamBytes = minRamBytes, noFp16MinArch = noFp16MinArch)),
+        builds = builds ?: listOf(Build(TIER_DIT, "", files.sumOf { it.bytes }, minArch, ditVtcmFloor(minArch), minRamBytes = minRamBytes, noFp16MinArch = noFp16MinArch, gen2Too = gen2Too)),
         prompt = prompt,
         negative = "",
         family = family,
@@ -1614,8 +1775,8 @@ object ModelCatalog {
      * ⭐ v73 (8 Gen 2, 8s Gen 4, and the 8s Gen 3 under [DIT_V73_MIN_VTCM_MB]), ALPHA, for the
      * models that rendered right on the S25 forced to the v73 skel (`GGML_HEXAGON_ARCH=73`, the app's
      * below-v79 env plus `SWIGLU` on the CPU, `docs/DEVICES.md` §3b): Z-Image Turbo's Q4_0 build,
-     * FLUX.2 Klein 9B, Anima Turbo 1.1 (and Klein 4B's Q4_0, below). ⚠ NOT Krea 2 (the v73 skel faults in a matmul whose
-     * activation rows pass 64 KB), the Qwen Image 2.1 base (Turbo opened on the 8 Gen 2 and 7+ Gen 3, [QwenDecode], and on the 8s chips, [ModelSpec.qwenOnSChip]), Wan, imports or the
+     * FLUX.2 Klein 9B, Anima Turbo 1.1 (and Klein 4B's Q4_0, below). ⚠ NOT Krea 2 Turbo and Fibo 2.0 Edit Turbo, which open on the
+     * 8 Gen 2 alone ([Build.gen2Too]; Krea's 64 KB rows no longer fault, engine `dit/177` to `215`), the Qwen Image 2.1 base (Turbo opened on the 8 Gen 2 and 7+ Gen 3, [QwenDecode], and on the 8s chips, [ModelSpec.qwenOnSChip]), Wan, imports or the
      * edit flow (not run). Klein 4B's Q4_0 since 1.6.257: a tester's import of one rendered on a real 8s Gen 4.
      */
     const val DIT_V73_MIN_ARCH = 73
@@ -1641,40 +1802,40 @@ object ModelCatalog {
 
     /** ⚠ Klein 4B's shared parts — the text encoder, VAE and tokenizer both its builds load. */
     private val KLEIN4B_PARTS = listOf(
-        RemoteFile(HF + "zhiyuanasad/flux2_klein_adreno/resolve/main/llm.gguf", "llm.gguf", 2_262_670_048L),
-        RemoteFile(HF + "zhiyuanasad/flux2_klein_adreno/resolve/main/vae.safetensors", "vae.safetensors", 336_213_556L),
-        RemoteFile(HF + "Qwen/Qwen3-4B/resolve/main/tokenizer.json", "tokenizer.json", DIT_TOKENIZER_BYTES),
+        RemoteFile(HF + "zhiyuanasad/flux2_klein_adreno/resolve/233d195563e9f3edeb7c85c6f2b46cb9e7315411/llm.gguf", "llm.gguf", 2_262_670_048L),
+        RemoteFile(HF + "zhiyuanasad/flux2_klein_adreno/resolve/233d195563e9f3edeb7c85c6f2b46cb9e7315411/vae.safetensors", "vae.safetensors", 336_213_556L),
+        RemoteFile(HF + "Qwen/Qwen3-4B/resolve/1cfa9a7208912126459214e8b04321603b3df60c/tokenizer.json", "tokenizer.json", DIT_TOKENIZER_BYTES),
     )
     private val KLEIN4B_FP8 = listOf(
-        RemoteFile(HF + "black-forest-labs/FLUX.2-klein-4b-fp8/resolve/main/flux-2-klein-4b-fp8.safetensors", "dit.safetensors", 4_070_624_520L),
+        RemoteFile(HF + "black-forest-labs/FLUX.2-klein-4b-fp8/resolve/5b4408e59397a4a37ccb46afe426d8ed86379441/flux-2-klein-4b-fp8.safetensors", "dit.safetensors", 4_070_624_520L),
     ) + KLEIN4B_PARTS
     /** ⭐ The 8 Gen 3 build: leejet's Q8_0 (the 9B's author), `dit.gguf` — backend 014 loads it first. */
     private val KLEIN4B_Q8 = listOf(
-        RemoteFile(HF + "leejet/FLUX.2-klein-4B-GGUF/resolve/main/flux-2-klein-4b-Q8_0.gguf", "dit.gguf", 4_300_629_440L),
+        RemoteFile(HF + "leejet/FLUX.2-klein-4B-GGUF/resolve/3b1f5a9dc3abb32238b053aeb3d823c30afdacbd/flux-2-klein-4b-Q8_0.gguf", "dit.gguf", 4_300_629_440L),
     ) + KLEIN4B_PARTS
 
     /** ⭐ v73 (8 Gen 2, 8s Gen 4): a Q4_0 Klein 4B import ran on a real 8s Gen 4 (a tester, 1.6.251, Saved #7439). */
     private val KLEIN4B_Q4 = listOf(
-        RemoteFile(HF + "leejet/FLUX.2-klein-4B-GGUF/resolve/main/flux-2-klein-4b-Q4_0.gguf", "dit.gguf", 2_460_378_560L),
+        RemoteFile(HF + "leejet/FLUX.2-klein-4B-GGUF/resolve/3b1f5a9dc3abb32238b053aeb3d823c30afdacbd/flux-2-klein-4b-Q4_0.gguf", "dit.gguf", 2_460_378_560L),
     ) + KLEIN4B_PARTS
 
     /** ⚠ Z-Image's shared parts — the text encoder, VAE and tokenizer both its builds load. */
     private val ZIMAGE_PARTS = listOf(
-        RemoteFile(HF + "zhiyuanasad/z_image_turbo_adreno/resolve/main/llm.gguf", "llm.gguf", 2_262_670_048L),
-        RemoteFile(HF + "zhiyuanasad/z_image_turbo_adreno/resolve/main/vae.safetensors", "vae.safetensors", 335_304_388L),
-        RemoteFile(HF + "Tongyi-MAI/Z-Image-Turbo/resolve/main/tokenizer/tokenizer.json", "tokenizer.json", DIT_TOKENIZER_BYTES),
+        RemoteFile(HF + "zhiyuanasad/z_image_turbo_adreno/resolve/63709f2e05e6e7b8c70f8060ff05cb5084cf7372/llm.gguf", "llm.gguf", 2_262_670_048L),
+        RemoteFile(HF + "zhiyuanasad/z_image_turbo_adreno/resolve/63709f2e05e6e7b8c70f8060ff05cb5084cf7372/vae.safetensors", "vae.safetensors", 335_304_388L),
+        RemoteFile(HF + "Tongyi-MAI/Z-Image-Turbo/resolve/f332072aa78be7aecdf3ee76d5c247082da564a6/tokenizer/tokenizer.json", "tokenizer.json", DIT_TOKENIZER_BYTES),
     )
     private val ZIMAGE_FP8 = listOf(
-        RemoteFile(HF + "Kijai/Z-Image_comfy_fp8_scaled/resolve/main/z-image-turbo_fp8_scaled_e4m3fn_KJ.safetensors", "dit.safetensors", 6_158_115_074L),
+        RemoteFile(HF + "Kijai/Z-Image_comfy_fp8_scaled/resolve/952c72754beb38038a35c87a03a6da85d8232278/z-image-turbo_fp8_scaled_e4m3fn_KJ.safetensors", "dit.safetensors", 6_158_115_074L),
     ) + ZIMAGE_PARTS
     /** ⭐ The 8 Gen 3 build: leejet's Q4_0, `dit.gguf`. Renders right only on an engine with `dit/025` (`docs/DIT.md` §2e). */
     private val ZIMAGE_Q4 = listOf(
-        RemoteFile(HF + "leejet/Z-Image-Turbo-GGUF/resolve/main/z_image_turbo-Q4_0.gguf", "dit.gguf", 3_683_370_944L),
+        RemoteFile(HF + "leejet/Z-Image-Turbo-GGUF/resolve/c61c0e422dc8b541b7548cf33a4ef8302b0f8085/z_image_turbo-Q4_0.gguf", "dit.gguf", 3_683_370_944L),
     ) + ZIMAGE_PARTS
 
     /** NitroFusion 2: ChenDY's Q8_0 (v79+), and our true Q4_0 of it for the GPU route and v73-v75. */
     private val NF2_Q8 = listOf(
-        RemoteFile(HF + "ChenDY/NitroFusion2/resolve/main/nf2-Q8_0.gguf", "dit.gguf", 7_222_556_736L),
+        RemoteFile(HF + "ChenDY/NitroFusion2/resolve/31614c6fc9ef01ebb74d5ca99b830b277d876b02/nf2-Q8_0.gguf", "dit.gguf", 7_222_556_736L),
     ) + ZIMAGE_PARTS
     private val NF2_Q4 = listOf(
         RemoteFile(HF + "AbrahamPJ/nightmare-nitrofusion2/resolve/main/nf2-Q4_0.gguf", "dit.gguf", 3_506_423_872L),
@@ -1771,9 +1932,9 @@ object ModelCatalog {
             minRamBytes = Prefs.RAM_12GB_CLASS_BYTES,
             prompt = "a red fox sitting in a snowy pine forest at dawn, soft light, photograph",
             files = listOf(
-                RemoteFile(HF + "city96/FLUX.1-dev-gguf/resolve/main/flux1-dev-Q4_0.gguf", "dit.gguf", 6_791_167_136L),
-                RemoteFile(HF + "city96/t5-v1_1-xxl-encoder-gguf/resolve/main/t5-v1_1-xxl-encoder-Q5_K_M.gguf", "llm.gguf", 3_386_856_640L),
-                RemoteFile(HF + "comfyanonymous/flux_text_encoders/resolve/main/clip_l.safetensors", FLUX1_CLIP_L, 246_144_152L),
+                RemoteFile(HF + "city96/FLUX.1-dev-gguf/resolve/3c60ac659f4b1f2ab3ca8bd4488272069b36a148/flux1-dev-Q4_0.gguf", "dit.gguf", 6_791_167_136L),
+                RemoteFile(HF + "city96/t5-v1_1-xxl-encoder-gguf/resolve/005a6ea51a7d0b84d677b3e633bb52a8c85a83d9/t5-v1_1-xxl-encoder-Q5_K_M.gguf", "llm.gguf", 3_386_856_640L),
+                RemoteFile(HF + "comfyanonymous/flux_text_encoders/resolve/6af2a98e3f615bdfa612fbd85da93d1ed5f69ef5/clip_l.safetensors", FLUX1_CLIP_L, 246_144_152L),
             ) + ZIMAGE_PARTS.filter { it.name != "llm.gguf" },
         ),
         // ⭐⭐ FLUX.1 Fill dev (GitHub #183): BFL's inpainting FLUX.1, the same 12B with `img_in` 384 wide (latent + masked
@@ -1791,9 +1952,9 @@ object ModelCatalog {
             prompt = "a red wooden door",
             fill = true,
             files = listOf(
-                RemoteFile(HF + "YarvixPA/FLUX.1-Fill-dev-GGUF/resolve/main/flux1-fill-dev-Q4_0.gguf", "dit.gguf", 6_809_920_800L),
-                RemoteFile(HF + "city96/t5-v1_1-xxl-encoder-gguf/resolve/main/t5-v1_1-xxl-encoder-Q5_K_M.gguf", "llm.gguf", 3_386_856_640L),
-                RemoteFile(HF + "comfyanonymous/flux_text_encoders/resolve/main/clip_l.safetensors", FLUX1_CLIP_L, 246_144_152L),
+                RemoteFile(HF + "YarvixPA/FLUX.1-Fill-dev-GGUF/resolve/78b83f1da140a4dcd6466580516544e1f6effe3e/flux1-fill-dev-Q4_0.gguf", "dit.gguf", 6_809_920_800L),
+                RemoteFile(HF + "city96/t5-v1_1-xxl-encoder-gguf/resolve/005a6ea51a7d0b84d677b3e633bb52a8c85a83d9/t5-v1_1-xxl-encoder-Q5_K_M.gguf", "llm.gguf", 3_386_856_640L),
+                RemoteFile(HF + "comfyanonymous/flux_text_encoders/resolve/6af2a98e3f615bdfa612fbd85da93d1ed5f69ef5/clip_l.safetensors", FLUX1_CLIP_L, 246_144_152L),
             ) + ZIMAGE_PARTS.filter { it.name != "llm.gguf" },
         ),
         // ⭐ FLUX.1 Krea dev (GitHub #223): BFL's FLUX.1 trained with Krea for photographs, a FLUX.1 by its tensors (the same 780
@@ -1812,8 +1973,8 @@ object ModelCatalog {
                     HF + "QuantStack/FLUX.1-Krea-dev-GGUF/resolve/b17b5df266ee23dcdea70e027173002aac36a1c8/flux1-krea-dev-Q4_0.gguf", "dit.gguf", 6_797_337_888L,
                     sha256 = "d3c279be141390e22732656514df4cb59afa959021a6d8188e72c1829e5986ac",
                 ),
-                RemoteFile(HF + "city96/t5-v1_1-xxl-encoder-gguf/resolve/main/t5-v1_1-xxl-encoder-Q5_K_M.gguf", "llm.gguf", 3_386_856_640L),
-                RemoteFile(HF + "comfyanonymous/flux_text_encoders/resolve/main/clip_l.safetensors", FLUX1_CLIP_L, 246_144_152L),
+                RemoteFile(HF + "city96/t5-v1_1-xxl-encoder-gguf/resolve/005a6ea51a7d0b84d677b3e633bb52a8c85a83d9/t5-v1_1-xxl-encoder-Q5_K_M.gguf", "llm.gguf", 3_386_856_640L),
+                RemoteFile(HF + "comfyanonymous/flux_text_encoders/resolve/6af2a98e3f615bdfa612fbd85da93d1ed5f69ef5/clip_l.safetensors", FLUX1_CLIP_L, 246_144_152L),
             ) + ZIMAGE_PARTS.filter { it.name != "llm.gguf" },
         ),
         // ⭐ Krea 2 Turbo — `happyyzy/stable-diffusion.cpp`'s README, file for
@@ -1832,15 +1993,37 @@ object ModelCatalog {
         // ⚠ 8 GB phones stay out: never run there.
         dit(
             "krea2_turbo", "Krea 2 Turbo", Family.KREA2, KREA2, steps = 8,
+            // ⭐ The 8 Gen 2, experimental: the S25 held to v73, 1024² 8 steps, 190 s against 131, clean (33 dB to v79's), 2026-12-29.
+            gen2Too = true,
             ownDitParts = true,
             minRamBytes = Prefs.RAM_12GB_CLASS_BYTES,
-            files = listOf(
-                RemoteFile(HF + "gguf-org/krea-2-gguf/resolve/main/krea2_turbo-mxfp4_moe.gguf", "dit.gguf", 6_837_146_720L),
-                RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen_Qwen3-VL-4B-Instruct-Q4_0.gguf", "llm.gguf", 2_375_774_112L),
-                RemoteFile(HF + "Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors", "vae.safetensors", 253_815_318L),
-                RemoteFile(HF + "Qwen/Qwen3-VL-4B-Instruct/resolve/main/tokenizer.json", "tokenizer.json", 7_032_403L),
-            ),
+            files = KREA2_FILES,
         ),
+        // ⭐⭐ Krea 2 Edit and Krea 2 Identity Edit (GitHub #240, conradlocke's V2 LoRAs, non-commercial and Krea's own licence; `NOTICE`): Krea 2 Turbo's four
+        // files, borrowed with its DiT ([ModelSpec.launchDir]), Qwen3-VL's vision tower and one LoRA each on every render ([ModelSpec.ownLora]).
+        // Edit changes a photo by instruction; Identity puts the person of a photo into a new scene. ⚠ Never both LoRAs: together they give noise.
+        // ⚠ The vision file lies in their own folders, never in Krea 2 Turbo's: the backend takes a `krea2` folder with one for an editor.
+        // ⚠ 8 Gen 2: 640x640 with a photo ([gen2EditMaxPixels]), run on the S25 held to it, no real one yet. Sizes read off the files 2027-01-01.
+        *listOf(
+            Triple(KREA2_EDIT, "Krea 2 Edit", KREA2_EDIT_LORA),
+            Triple(KREA2_IDENTITY, "Krea 2 Identity Edit", KREA2_IDENTITY_LORA),
+        ).map { (id, label, lora) ->
+            dit(
+                id, label, Family.KREA2_EDIT, KREA2, steps = 8,
+                gen2Too = KREA_EDITS_ON_GEN2,
+                ownDitParts = true,
+                partsFrom = KREA2_TURBO,
+                minRamBytes = Prefs.RAM_12GB_CLASS_BYTES,
+                startRes = Res(768, 768),
+                prompt = if (id == KREA2_EDIT) "Turn the scene into winter, with snow on the ground and the trees"
+                    else "The person stands on a misty mountain ridge in a red rain jacket and hiking boots, full body, early morning light",
+                ownLora = lora,
+                files = KREA2_FILES + listOf(
+                    RemoteFile(HF + "Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/1cd86afb9a95c410a6038ab3b40d8b578c892266/mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf", "llm_vision.gguf", 453_974_304L),
+                    RemoteFile(HF + "conradlocke/krea2-identity-edit/resolve/f33b26291c640e8ec50b0da420bfee3c9a660daa/$lora", lora, 457_140_008L),
+                ),
+            )
+        }.toTypedArray(),
         // ⭐⭐ Anima Turbo 1.1 on the DiT engine (`docs/ANIMA-GGML.md`): circlestone's
         // OFFICIAL turbo (CFG 1, 8–12 steps), the one users asked for over the DMD
         // merges the QNN packages are. 56 s at 1024², 10 steps, against 82 s on QNN.
@@ -1862,13 +2045,13 @@ object ModelCatalog {
             ownDitParts = true,
             files = listOf(
                 RemoteFile(
-                    HF + "circlestone-labs/Anima/resolve/main/split_files/diffusion_models/anima-turbo-v1.1.safetensors",
+                    HF + "circlestone-labs/Anima/resolve/1bb9a04f43992ebb2ad28bcdb79bf14fc6ddf101/split_files/diffusion_models/anima-turbo-v1.1.safetensors",
                     "dit.gguf", AnimaGguf.TURBO_11_BYTES,
                     sourceBytes = 4_182_230_656L, convert = AnimaGguf.converter,
                 ),
-                RemoteFile(HF + "mradermacher/Qwen3-0.6B-Base-GGUF/resolve/main/Qwen3-0.6B-Base.Q8_0.gguf", "llm.gguf", 639_447_232L),
-                RemoteFile(HF + "circlestone-labs/Anima/resolve/main/split_files/vae/qwen_image_vae.safetensors", "vae.safetensors", 253_806_246L),
-                RemoteFile(HF + "Qwen/Qwen3-0.6B-Base/resolve/main/tokenizer.json", "tokenizer.json", 7_031_645L),
+                RemoteFile(HF + "mradermacher/Qwen3-0.6B-Base-GGUF/resolve/b8b11a6dbbb14c739e25018f3f77abac860c28f4/Qwen3-0.6B-Base.Q8_0.gguf", "llm.gguf", 639_447_232L),
+                RemoteFile(HF + "circlestone-labs/Anima/resolve/1bb9a04f43992ebb2ad28bcdb79bf14fc6ddf101/split_files/vae/qwen_image_vae.safetensors", "vae.safetensors", 253_806_246L),
+                RemoteFile(HF + "Qwen/Qwen3-0.6B-Base/resolve/da87bfb608c14b7cf20ba1ce41287e8de496c0cd/tokenizer.json", "tokenizer.json", 7_031_645L),
             ),
         ),
         // ⭐⭐ Anima Turbo 1.2b (circlestone's newer official turbo, the user's call 2026-12-17: ADDED beside 1.1, which
@@ -1886,13 +2069,13 @@ object ModelCatalog {
             ownDitParts = true,
             files = listOf(
                 RemoteFile(
-                    HF + "circlestone-labs/Anima/resolve/main/split_files/diffusion_models/anima-turbo-v1.2b.safetensors",
+                    HF + "circlestone-labs/Anima/resolve/1bb9a04f43992ebb2ad28bcdb79bf14fc6ddf101/split_files/diffusion_models/anima-turbo-v1.2b.safetensors",
                     "dit.gguf", AnimaGguf.TURBO_11_BYTES,
                     sourceBytes = 4_182_230_656L, convert = AnimaGguf.converter,
                 ),
-                RemoteFile(HF + "mradermacher/Qwen3-0.6B-Base-GGUF/resolve/main/Qwen3-0.6B-Base.Q8_0.gguf", "llm.gguf", 639_447_232L),
-                RemoteFile(HF + "circlestone-labs/Anima/resolve/main/split_files/vae/qwen_image_vae.safetensors", "vae.safetensors", 253_806_246L),
-                RemoteFile(HF + "Qwen/Qwen3-0.6B-Base/resolve/main/tokenizer.json", "tokenizer.json", 7_031_645L),
+                RemoteFile(HF + "mradermacher/Qwen3-0.6B-Base-GGUF/resolve/b8b11a6dbbb14c739e25018f3f77abac860c28f4/Qwen3-0.6B-Base.Q8_0.gguf", "llm.gguf", 639_447_232L),
+                RemoteFile(HF + "circlestone-labs/Anima/resolve/1bb9a04f43992ebb2ad28bcdb79bf14fc6ddf101/split_files/vae/qwen_image_vae.safetensors", "vae.safetensors", 253_806_246L),
+                RemoteFile(HF + "Qwen/Qwen3-0.6B-Base/resolve/da87bfb608c14b7cf20ba1ce41287e8de496c0cd/tokenizer.json", "tokenizer.json", 7_031_645L),
             ),
         ),
         // ⭐ Anima 2.9B preview (Gazingstars123, CircleStone non-commercial; `docs/ANIMA-GGML.md` §4): Anima's 28 blocks
@@ -1914,13 +2097,13 @@ object ModelCatalog {
             anima29 = true,
             files = listOf(
                 RemoteFile(
-                    HF + "Gazingstars123/Anima-2.9B/resolve/main/Anima-2.9B-preview-v1.safetensors",
+                    HF + "Gazingstars123/Anima-2.9B/resolve/8f07d216910cc5a39d157effab558083050be01d/Anima-2.9B-preview-v1.safetensors",
                     "dit.gguf", AnimaGguf.ANIMA_29_PREVIEW_BYTES,
                     sourceBytes = 5_843_204_206L, convert = AnimaGguf.converter,
                 ),
-                RemoteFile(HF + "mradermacher/Qwen3-0.6B-Base-GGUF/resolve/main/Qwen3-0.6B-Base.Q8_0.gguf", "llm.gguf", 639_447_232L),
-                RemoteFile(HF + "circlestone-labs/Anima/resolve/main/split_files/vae/qwen_image_vae.safetensors", "vae.safetensors", 253_806_246L),
-                RemoteFile(HF + "Qwen/Qwen3-0.6B-Base/resolve/main/tokenizer.json", "tokenizer.json", 7_031_645L),
+                RemoteFile(HF + "mradermacher/Qwen3-0.6B-Base-GGUF/resolve/b8b11a6dbbb14c739e25018f3f77abac860c28f4/Qwen3-0.6B-Base.Q8_0.gguf", "llm.gguf", 639_447_232L),
+                RemoteFile(HF + "circlestone-labs/Anima/resolve/1bb9a04f43992ebb2ad28bcdb79bf14fc6ddf101/split_files/vae/qwen_image_vae.safetensors", "vae.safetensors", 253_806_246L),
+                RemoteFile(HF + "Qwen/Qwen3-0.6B-Base/resolve/da87bfb608c14b7cf20ba1ce41287e8de496c0cd/tokenizer.json", "tokenizer.json", 7_031_645L),
                 RemoteFile(HF + "AbrahamPJ/nightmare-anima-turbo-lora/resolve/main/anima29_turbo_remapped.safetensors", ANIMA29_TURBO_LORA, 148_911_854L),
             ),
         ),
@@ -1938,10 +2121,10 @@ object ModelCatalog {
             ownLora = MOSS_LORA,
             files = listOf(
                 MOSS_SFT_DIT,
-                RemoteFile(HF + "unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_0.gguf", "llm.gguf", 5_379_417_312L),
-                RemoteFile(HF + "realrebelai/MOSS-Image_GGUFs/resolve/main/MOSS-VAE.safetensors", "vae.safetensors", 249_521_372L),
-                RemoteFile(HF + "OpenMOSS-Team/MOSS-Image-Base/resolve/main/tokenizer/tokenizer.json", "tokenizer.json", 19_989_325L),
-                RemoteFile(HF + "akhaliq/MOSS-Image-SFT-4-steps/resolve/main/moss_image_sft_4step_v2.0.safetensors", MOSS_LORA, 1_189_176_752L),
+                RemoteFile(HF + "unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_0.gguf", "llm.gguf", 5_379_417_312L),
+                RemoteFile(HF + "realrebelai/MOSS-Image_GGUFs/resolve/4f21f583c9213eb2230a09e9b33bfa86605aecf2/MOSS-VAE.safetensors", "vae.safetensors", 249_521_372L),
+                RemoteFile(HF + "OpenMOSS-Team/MOSS-Image-Base/resolve/85975793d8b3d432f1b6e27f352abaa4c2a4c0d3/tokenizer/tokenizer.json", "tokenizer.json", 19_989_325L),
+                RemoteFile(HF + "akhaliq/MOSS-Image-SFT-4-steps/resolve/2ded95c37a029360245926fe72e475e30039bbfb/moss_image_sft_4step_v2.0.safetensors", MOSS_LORA, 1_189_176_752L),
             ),
         ).withOldMossWeights(),
         // ⭐ The 4-step model with its LoRA merged into the weights BEFORE quantizing (ours, `LocalDream/moss-fast-1225`): no run-time
@@ -1959,9 +2142,9 @@ object ModelCatalog {
             prompt = "a red fox sitting in a snowy pine forest at dawn, soft light, photograph",
             files = listOf(
                 RemoteFile(HF + "AbrahamPJ/nightmare-moss-image/resolve/main/moss-image-sft-4step-merged-q4_0.gguf", "dit.gguf", 3_217_359_072L, sha256 = "9922b403074b346ab8cdb8d1ef57c0c07d0aca5dd4326286e92a8a00ec50df93"),
-                RemoteFile(HF + "unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_0.gguf", "llm.gguf", 5_379_417_312L),
-                RemoteFile(HF + "realrebelai/MOSS-Image_GGUFs/resolve/main/MOSS-VAE.safetensors", "vae.safetensors", 249_521_372L),
-                RemoteFile(HF + "OpenMOSS-Team/MOSS-Image-Base/resolve/main/tokenizer/tokenizer.json", "tokenizer.json", 19_989_325L),
+                RemoteFile(HF + "unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_0.gguf", "llm.gguf", 5_379_417_312L),
+                RemoteFile(HF + "realrebelai/MOSS-Image_GGUFs/resolve/4f21f583c9213eb2230a09e9b33bfa86605aecf2/MOSS-VAE.safetensors", "vae.safetensors", 249_521_372L),
+                RemoteFile(HF + "OpenMOSS-Team/MOSS-Image-Base/resolve/85975793d8b3d432f1b6e27f352abaa4c2a4c0d3/tokenizer/tokenizer.json", "tokenizer.json", 19_989_325L),
             ),
         ),
         // ⭐⭐ MOSS-Image (OpenMOSS, Apache 2.0; `docs/MOSS.md`): the SFT DiT as Q4_0 (ours, made from realrebelai's
@@ -1979,9 +2162,9 @@ object ModelCatalog {
             ownLora = MOSS_SFT_LORA,
             files = listOf(
                 MOSS_SFT_DIT,
-                RemoteFile(HF + "unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_0.gguf", "llm.gguf", 5_379_417_312L),
-                RemoteFile(HF + "realrebelai/MOSS-Image_GGUFs/resolve/main/MOSS-VAE.safetensors", "vae.safetensors", 249_521_372L),
-                RemoteFile(HF + "OpenMOSS-Team/MOSS-Image-Base/resolve/main/tokenizer/tokenizer.json", "tokenizer.json", 19_989_325L),
+                RemoteFile(HF + "unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_0.gguf", "llm.gguf", 5_379_417_312L),
+                RemoteFile(HF + "realrebelai/MOSS-Image_GGUFs/resolve/4f21f583c9213eb2230a09e9b33bfa86605aecf2/MOSS-VAE.safetensors", "vae.safetensors", 249_521_372L),
+                RemoteFile(HF + "OpenMOSS-Team/MOSS-Image-Base/resolve/85975793d8b3d432f1b6e27f352abaa4c2a4c0d3/tokenizer/tokenizer.json", "tokenizer.json", 19_989_325L),
                 // ⚠ Pinned to the commit we tested: a file called "latest" on `main` can change under every phone, at this same size.
                 RemoteFile(HF + "lodestones/MOSS-Image-SFT-8-steps-dmd/resolve/f95df83b5e90ae91ea412434b3f9b7f1c8c6314f/lora_latest.safetensors", MOSS_SFT_LORA, MOSS_OLD_LORA_BYTES),
             ),
@@ -1990,16 +2173,16 @@ object ModelCatalog {
         // build). S25, INT8, 1024x1024: 480 s, about 2.5 GB of memory left free (2026-12-28, `docs/MOSS.md` §4c). ⚠ Measured on v79 alone.
         // ⚠ Not on the 8 Gen 1: its pack has the speed-up LoRA in the slot of the weights ([ModelSpec.buildFor]).
         *(if (!MossModes.OFFERS_FULL) emptyArray() else arrayOf(dit(
-            MossModes.FULL, "MOSS-Image SFT (Full model, 50 steps)", Family.MOSS, KREA2, steps = 50, cfg = 3.0,
+            MossModes.FULL, "MOSS-Image SFT (Full model, 25 to 50 steps)", Family.MOSS, KREA2, steps = 50, cfg = 3.0,
             ownDitParts = true,
             minArch = DIT_V73_MIN_ARCH,
             partsFrom = "moss_image",
             prompt = "a red fox sitting in a snowy pine forest at dawn, soft light, photograph",
             files = listOf(
                 MOSS_SFT_DIT,
-                RemoteFile(HF + "unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_0.gguf", "llm.gguf", 5_379_417_312L),
-                RemoteFile(HF + "realrebelai/MOSS-Image_GGUFs/resolve/main/MOSS-VAE.safetensors", "vae.safetensors", 249_521_372L),
-                RemoteFile(HF + "OpenMOSS-Team/MOSS-Image-Base/resolve/main/tokenizer/tokenizer.json", "tokenizer.json", 19_989_325L),
+                RemoteFile(HF + "unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_0.gguf", "llm.gguf", 5_379_417_312L),
+                RemoteFile(HF + "realrebelai/MOSS-Image_GGUFs/resolve/4f21f583c9213eb2230a09e9b33bfa86605aecf2/MOSS-VAE.safetensors", "vae.safetensors", 249_521_372L),
+                RemoteFile(HF + "OpenMOSS-Team/MOSS-Image-Base/resolve/85975793d8b3d432f1b6e27f352abaa4c2a4c0d3/tokenizer/tokenizer.json", "tokenizer.json", 19_989_325L),
             ),
         ).copy(negative = "worst quality, bad anatomy, watermark, jpeg artifact"))),
         // ⭐ MOSS-Image BASE (#6960, a tester's wish): the pre-SFT model, as Q4_0 (ours, from realrebelai's Base Q8_0,
@@ -2016,10 +2199,10 @@ object ModelCatalog {
             ownLora = MOSS_LORA,
             files = listOf(
                 RemoteFile(HF + "AbrahamPJ/nightmare-moss-image/resolve/main/moss-image-base-q4_0.gguf", "dit.gguf", 3_217_359_072L),
-                RemoteFile(HF + "unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_0.gguf", "llm.gguf", 5_379_417_312L),
-                RemoteFile(HF + "realrebelai/MOSS-Image_GGUFs/resolve/main/MOSS-VAE.safetensors", "vae.safetensors", 249_521_372L),
-                RemoteFile(HF + "OpenMOSS-Team/MOSS-Image-Base/resolve/main/tokenizer/tokenizer.json", "tokenizer.json", 19_989_325L),
-                RemoteFile(HF + "lodestones/MOSS-Image-Base-8-steps-dmd/resolve/main/lora.safetensors", MOSS_LORA, 1_189_176_800L),
+                RemoteFile(HF + "unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_0.gguf", "llm.gguf", 5_379_417_312L),
+                RemoteFile(HF + "realrebelai/MOSS-Image_GGUFs/resolve/4f21f583c9213eb2230a09e9b33bfa86605aecf2/MOSS-VAE.safetensors", "vae.safetensors", 249_521_372L),
+                RemoteFile(HF + "OpenMOSS-Team/MOSS-Image-Base/resolve/85975793d8b3d432f1b6e27f352abaa4c2a4c0d3/tokenizer/tokenizer.json", "tokenizer.json", 19_989_325L),
+                RemoteFile(HF + "lodestones/MOSS-Image-Base-8-steps-dmd/resolve/da05cb3b52899179e2bb5f7efe1058fefcbae21b/lora.safetensors", MOSS_LORA, 1_189_176_800L),
             ),
         ),
         // ⭐ MOSS-Image TURBO (1.6.215, the user's call): molbal's "MOSS Image Turbo GGUF (8 step)" Q4_0, SFT with
@@ -2036,9 +2219,9 @@ object ModelCatalog {
             prompt = "a red fox sitting in a snowy pine forest at dawn, soft light, photograph",
             files = listOf(
                 RemoteFile(HF + "AbrahamPJ/nightmare-moss-image/resolve/main/moss-image-turbo-q4_0-molbal.gguf", "dit.gguf", 3_328_170_880L),
-                RemoteFile(HF + "unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_0.gguf", "llm.gguf", 5_379_417_312L),
-                RemoteFile(HF + "realrebelai/MOSS-Image_GGUFs/resolve/main/MOSS-VAE.safetensors", "vae.safetensors", 249_521_372L),
-                RemoteFile(HF + "OpenMOSS-Team/MOSS-Image-Base/resolve/main/tokenizer/tokenizer.json", "tokenizer.json", 19_989_325L),
+                RemoteFile(HF + "unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_0.gguf", "llm.gguf", 5_379_417_312L),
+                RemoteFile(HF + "realrebelai/MOSS-Image_GGUFs/resolve/4f21f583c9213eb2230a09e9b33bfa86605aecf2/MOSS-VAE.safetensors", "vae.safetensors", 249_521_372L),
+                RemoteFile(HF + "OpenMOSS-Team/MOSS-Image-Base/resolve/85975793d8b3d432f1b6e27f352abaa4c2a4c0d3/tokenizer/tokenizer.json", "tokenizer.json", 19_989_325L),
             ),
         ),
         // ⭐ MOSS-Image SFT from Q8_0, on the 8 Gen 1's route alone ([HexAnima.MOSS_Q8_ID], GitHub #217): every other phone runs the
@@ -2054,9 +2237,9 @@ object ModelCatalog {
             ownLora = MOSS_SFT_LORA,
             files = listOf(
                 RemoteFile(HF + "AbrahamPJ/nightmare-moss-image/resolve/main/moss-image-sft-q8_0.gguf", "dit.gguf", 5_705_576_736L, sha256 = "fdaf1f43abbe342a96f4e6c85458a3cd36a40e014009f5dc35d6d8995a1724a7"),
-                RemoteFile(HF + "unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_0.gguf", "llm.gguf", 5_379_417_312L),
-                RemoteFile(HF + "realrebelai/MOSS-Image_GGUFs/resolve/main/MOSS-VAE.safetensors", "vae.safetensors", 249_521_372L),
-                RemoteFile(HF + "OpenMOSS-Team/MOSS-Image-Base/resolve/main/tokenizer/tokenizer.json", "tokenizer.json", 19_989_325L),
+                RemoteFile(HF + "unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_0.gguf", "llm.gguf", 5_379_417_312L),
+                RemoteFile(HF + "realrebelai/MOSS-Image_GGUFs/resolve/4f21f583c9213eb2230a09e9b33bfa86605aecf2/MOSS-VAE.safetensors", "vae.safetensors", 249_521_372L),
+                RemoteFile(HF + "OpenMOSS-Team/MOSS-Image-Base/resolve/85975793d8b3d432f1b6e27f352abaa4c2a4c0d3/tokenizer/tokenizer.json", "tokenizer.json", 19_989_325L),
                 RemoteFile(HF + "lodestones/MOSS-Image-SFT-8-steps-dmd/resolve/f95df83b5e90ae91ea412434b3f9b7f1c8c6314f/lora_latest.safetensors", MOSS_SFT_LORA, MOSS_OLD_LORA_BYTES),
             ),
         ),
@@ -2076,10 +2259,10 @@ object ModelCatalog {
             minArch = DIT_GGML_MIN_ARCH,
             prompt = "a red fox sitting in a snowy pine forest at dawn, soft light, photograph",
             files = listOf(
-                RemoteFile(HF + "leejet/flux-3-image-klein-GGUF/resolve/main/flux3-image-klein-Q4_0.gguf", "dit.gguf", 3_514_023_104L),
-                RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen_Qwen3-VL-4B-Instruct-Q4_0.gguf", "llm.gguf", 2_375_774_112L),
-                RemoteFile(HF + "zhiyuanasad/flux2_klein_adreno/resolve/main/vae.safetensors", "vae.safetensors", 336_213_556L),
-                RemoteFile(HF + "Qwen/Qwen3-VL-4B-Instruct/resolve/main/tokenizer.json", "tokenizer.json", 7_032_403L),
+                RemoteFile(HF + "leejet/flux-3-image-klein-GGUF/resolve/57dfa91df2284f4985a4107c399d05d12e0f9b63/flux3-image-klein-Q4_0.gguf", "dit.gguf", 3_514_023_104L),
+                RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/30cab06d3c6ade289ddc97a9d7c75c2b847ff32a/Qwen_Qwen3-VL-4B-Instruct-Q4_0.gguf", "llm.gguf", 2_375_774_112L),
+                RemoteFile(HF + "zhiyuanasad/flux2_klein_adreno/resolve/233d195563e9f3edeb7c85c6f2b46cb9e7315411/vae.safetensors", "vae.safetensors", 336_213_556L),
+                RemoteFile(HF + "Qwen/Qwen3-VL-4B-Instruct/resolve/ebb281ec70b05090aa6165b016eac8ec08e71b17/tokenizer.json", "tokenizer.json", 7_032_403L),
             ),
         ),
         // ⭐⭐ Fibo 2.0 Edit Turbo (Bria, 8B, non-commercial, GH #69; `NOTICE`): realrebelai's Q4_0 GGUF, FLUX.3's Qwen3-VL-4B
@@ -2093,6 +2276,8 @@ object ModelCatalog {
         // is installed ([ModelSpec.partsFrom]), as FLUX.3's are. Sizes read off the files 2026-10-27.
         dit(
             "fibo2_edit_turbo", "Fibo 2.0 Edit Turbo", Family.FIBO2, KREA2, steps = 4,
+            // ⭐ The 8 Gen 2, experimental: the S25 held to v73, 1024² 4 steps, 106 s and an edit in 254, against 66 and 184; both clean, 2026-12-29.
+            gen2Too = true,
             ownDitParts = true,
             partsFrom = "krea2_turbo",
             minRamBytes = Prefs.RAM_12GB_CLASS_BYTES,
@@ -2102,10 +2287,10 @@ object ModelCatalog {
                 // ⭐ Ours: realrebelai's Q4_0 with its BF16 cross-attention, perceiver and noise refiner also Q4_0 (4.87 GB, not
                 // 6.59): the same edit within 29 dB, and 11.4 s a step on the S25 against 15 (`docs/FIBO2.md` §2).
                 RemoteFile(HF + "AbrahamPJ/fibo2-edit-turbo-q4_0-gguf/resolve/main/fibo2_edit_turbo-q4_0.gguf", "dit.gguf", 4_870_390_432L),
-                RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen_Qwen3-VL-4B-Instruct-Q4_0.gguf", "llm.gguf", 2_375_774_112L),
-                RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/main/mmproj-Qwen_Qwen3-VL-4B-Instruct-f16.gguf", "llm_vision.gguf", 836_180_256L),
-                RemoteFile(HF + "zhiyuanasad/flux2_klein_adreno/resolve/main/vae.safetensors", "vae.safetensors", 336_213_556L),
-                RemoteFile(HF + "Qwen/Qwen3-VL-4B-Instruct/resolve/main/tokenizer.json", "tokenizer.json", 7_032_403L),
+                RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/30cab06d3c6ade289ddc97a9d7c75c2b847ff32a/Qwen_Qwen3-VL-4B-Instruct-Q4_0.gguf", "llm.gguf", 2_375_774_112L),
+                RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/30cab06d3c6ade289ddc97a9d7c75c2b847ff32a/mmproj-Qwen_Qwen3-VL-4B-Instruct-f16.gguf", "llm_vision.gguf", 836_180_256L),
+                RemoteFile(HF + "zhiyuanasad/flux2_klein_adreno/resolve/233d195563e9f3edeb7c85c6f2b46cb9e7315411/vae.safetensors", "vae.safetensors", 336_213_556L),
+                RemoteFile(HF + "Qwen/Qwen3-VL-4B-Instruct/resolve/ebb281ec70b05090aa6165b016eac8ec08e71b17/tokenizer.json", "tokenizer.json", 7_032_403L),
             ),
         ),
         // ⭐ Fibo 2.0 Dev (Bria, 8B, non-commercial; the user's call 2026-11-21, Saved #8329): the base model, text to image
@@ -2122,10 +2307,10 @@ object ModelCatalog {
             prompt = "a red fox sitting in a snowy pine forest at dawn, soft light, photograph",
             files = listOf(
                 RemoteFile(HF + "AbrahamPJ/fibo2-dev-q4_0-gguf/resolve/main/fibo2_dev-q4_0.gguf", "dit.gguf", 4_870_390_432L),
-                RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen_Qwen3-VL-4B-Instruct-Q4_0.gguf", "llm.gguf", 2_375_774_112L),
-                RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/main/mmproj-Qwen_Qwen3-VL-4B-Instruct-f16.gguf", "llm_vision.gguf", 836_180_256L),
-                RemoteFile(HF + "zhiyuanasad/flux2_klein_adreno/resolve/main/vae.safetensors", "vae.safetensors", 336_213_556L),
-                RemoteFile(HF + "Qwen/Qwen3-VL-4B-Instruct/resolve/main/tokenizer.json", "tokenizer.json", 7_032_403L),
+                RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/30cab06d3c6ade289ddc97a9d7c75c2b847ff32a/Qwen_Qwen3-VL-4B-Instruct-Q4_0.gguf", "llm.gguf", 2_375_774_112L),
+                RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/30cab06d3c6ade289ddc97a9d7c75c2b847ff32a/mmproj-Qwen_Qwen3-VL-4B-Instruct-f16.gguf", "llm_vision.gguf", 836_180_256L),
+                RemoteFile(HF + "zhiyuanasad/flux2_klein_adreno/resolve/233d195563e9f3edeb7c85c6f2b46cb9e7315411/vae.safetensors", "vae.safetensors", 336_213_556L),
+                RemoteFile(HF + "Qwen/Qwen3-VL-4B-Instruct/resolve/ebb281ec70b05090aa6165b016eac8ec08e71b17/tokenizer.json", "tokenizer.json", 7_032_403L),
             ),
         ),
         // ⭐⭐ RMBG 3.0 (Bria, non-commercial, GitHub #136): Fibo 2.0 Edit Turbo fine-tuned to render an alpha matte in
@@ -2142,10 +2327,10 @@ object ModelCatalog {
             matte = true,
             files = listOf(
                 RemoteFile(HF + "AbrahamPJ/rmbg-3.0-q4_0-gguf/resolve/main/rmbg3-q4_0.gguf", "dit.gguf", RMBG3_BYTES),
-                RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen_Qwen3-VL-4B-Instruct-Q4_0.gguf", "llm.gguf", 2_375_774_112L),
-                RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/main/mmproj-Qwen_Qwen3-VL-4B-Instruct-f16.gguf", "llm_vision.gguf", 836_180_256L),
-                RemoteFile(HF + "zhiyuanasad/flux2_klein_adreno/resolve/main/vae.safetensors", "vae.safetensors", 336_213_556L),
-                RemoteFile(HF + "Qwen/Qwen3-VL-4B-Instruct/resolve/main/tokenizer.json", "tokenizer.json", 7_032_403L),
+                RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/30cab06d3c6ade289ddc97a9d7c75c2b847ff32a/Qwen_Qwen3-VL-4B-Instruct-Q4_0.gguf", "llm.gguf", 2_375_774_112L),
+                RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/30cab06d3c6ade289ddc97a9d7c75c2b847ff32a/mmproj-Qwen_Qwen3-VL-4B-Instruct-f16.gguf", "llm_vision.gguf", 836_180_256L),
+                RemoteFile(HF + "zhiyuanasad/flux2_klein_adreno/resolve/233d195563e9f3edeb7c85c6f2b46cb9e7315411/vae.safetensors", "vae.safetensors", 336_213_556L),
+                RemoteFile(HF + "Qwen/Qwen3-VL-4B-Instruct/resolve/ebb281ec70b05090aa6165b016eac8ec08e71b17/tokenizer.json", "tokenizer.json", 7_032_403L),
             ),
         ),
         // ⭐⭐ Ideogram 4 (Ideogram Non-Commercial Model Agreement; `NOTICE`): leejet's Q4_0 DiT, unsloth's Qwen3-VL-8B
@@ -2153,8 +2338,8 @@ object ModelCatalog {
         // `krea2` launch), Klein's FLUX.2 VAE, and ostris' TurboTime LoRA on every render ([ModelSpec.ownLora]): the
         // base needs a second 9.3B unconditional model and 20+ steps. ⚠ `dit/029` is what makes it usable: the stock
         // engine runs its rope as composed ops, 73-85 s a step at 768². Measured on the S25 (v79, sd-cli, `all=disk`
-        // 2.5 GiB): 768² 8 steps 324 s, 36-42 s a step, the sign's text spelled right. ⚠ v79 only. Sizes read off the
-        // files 2026-10-18.
+        // 2.5 GiB): 768² 8 steps 324 s, 36-42 s a step, the sign's text spelled right. By the app's own route 2026-12-31: 101 s, and
+        // 62 s with engine `dit/318` in INT8 on the fused blocks ([DitRoute.INT8_PICKS]). ⚠ v79 only. Sizes read off the files 2026-10-18.
         dit(
             "ideogram_4_turbo", "Ideogram 4 (8 steps)", Family.IDEOGRAM, KREA2, steps = 8,
             ownDitParts = true,
@@ -2165,11 +2350,31 @@ object ModelCatalog {
             prompt = "a cozy bookshop storefront at dusk, a wide wooden sign above the window reads OPEN LATE, warm light, realistic photograph",
             ownLora = IDEOGRAM_LORA,
             files = listOf(
-                RemoteFile(HF + "leejet/ideogram-4-GGUF/resolve/main/ideogram4-Q4_0.gguf", "dit.gguf", 5_643_820_832L),
-                RemoteFile(HF + "unsloth/Qwen3-VL-8B-Instruct-GGUF/resolve/main/Qwen3-VL-8B-Instruct-Q4_0.gguf", "llm.gguf", 4_787_333_984L),
-                RemoteFile(HF + "zhiyuanasad/flux2_klein_adreno/resolve/main/vae.safetensors", "vae.safetensors", 336_213_556L),
-                RemoteFile(HF + "Qwen/Qwen3-VL-8B-Instruct/resolve/main/tokenizer.json", "tokenizer.json", 7_032_403L),
-                RemoteFile(HF + "ostris/ideogram_4_turbotime_lora/resolve/main/ideogram_4_turbotime_v1.safetensors", IDEOGRAM_LORA, 846_778_576L),
+                RemoteFile(HF + "leejet/ideogram-4-GGUF/resolve/c93c0ac616d3abc7910c9af0bf117244ce3a11c4/ideogram4-Q4_0.gguf", "dit.gguf", 5_643_820_832L),
+                RemoteFile(HF + "unsloth/Qwen3-VL-8B-Instruct-GGUF/resolve/b93a7ee713758252c555be4210c00540df954dc2/Qwen3-VL-8B-Instruct-Q4_0.gguf", "llm.gguf", 4_787_333_984L),
+                RemoteFile(HF + "zhiyuanasad/flux2_klein_adreno/resolve/233d195563e9f3edeb7c85c6f2b46cb9e7315411/vae.safetensors", "vae.safetensors", 336_213_556L),
+                RemoteFile(HF + "Qwen/Qwen3-VL-8B-Instruct/resolve/0c351dd01ed87e9c1b53cbc748cba10e6187ff3b/tokenizer.json", "tokenizer.json", 7_032_403L),
+                RemoteFile(HF + "ostris/ideogram_4_turbotime_lora/resolve/63f528b4fa97bb3be64dff89096c83b8e9b84b87/ideogram_4_turbotime_v1.safetensors", IDEOGRAM_LORA, 846_778_576L),
+            ),
+        ),
+        // ⭐⭐ Ideogram 4.6 dev (the same non-commercial agreement; `NOTICE`): simota1987's Q4_0, Ideogram 4's encoder, VAE and tokenizer
+        // (BORROWED when Ideogram 4 is installed, [ModelSpec.partsFrom]: 5.13 GB) and lvladikov's 3-step LoRA on every render. ⭐ An editor too
+        // (`dit/316`): a reference is read in its own shape, one megapixel at most. ⚠ It needs an engine with `dit/316`. Sizes read off the files 2026-12-31.
+        dit(
+            "ideogram_46_dev", "Ideogram 4.6 (3 steps)", Family.IDEOGRAM46, KREA2, steps = 3,
+            ownDitParts = true,
+            partsFrom = "ideogram_4_turbo",
+            minRamBytes = Prefs.RAM_12GB_CLASS_BYTES,
+            minArch = DIT_V73_MIN_ARCH,  // ⭐ below v75 experimental ([ModelSpec.v73ExperimentalOn], [ModelSpec.ideogram46OnSChip])
+            startRes = Res(768, 768),
+            prompt = "a cozy bookshop storefront at dusk, a wide wooden sign above the window reads OPEN LATE, warm light, realistic photograph",
+            ownLora = IDEOGRAM46_LORA,
+            files = listOf(
+                RemoteFile(HF + "simota1987/Ideogram-4.6-dev-Q4_0-GGUF/resolve/3769de714f61c9a34f59ff43fcd09b8592d8c6fd/ideogram_4.6-Q4_0.gguf", "dit.gguf", 5_413_569_376L),
+                RemoteFile(HF + "unsloth/Qwen3-VL-8B-Instruct-GGUF/resolve/b93a7ee713758252c555be4210c00540df954dc2/Qwen3-VL-8B-Instruct-Q4_0.gguf", "llm.gguf", 4_787_333_984L),
+                RemoteFile(HF + "zhiyuanasad/flux2_klein_adreno/resolve/233d195563e9f3edeb7c85c6f2b46cb9e7315411/vae.safetensors", "vae.safetensors", 336_213_556L),
+                RemoteFile(HF + "Qwen/Qwen3-VL-8B-Instruct/resolve/0c351dd01ed87e9c1b53cbc748cba10e6187ff3b/tokenizer.json", "tokenizer.json", 7_032_403L),
+                RemoteFile(HF + "lvladikov/Ideogram-4.6-dev-Distill-3steps-eDMD-LADD-LoRA/resolve/0e0a21847a1848ba62ecf9ed8d95a83db64b01df/ideogram46_3steps_edmd_ladd_rank_64_lora_comfyui.safetensors", IDEOGRAM46_LORA, 501_413_728L),
             ),
         ),
         // ⭐ MiniMax H3 Image ([Family.H3IMAGE], `docs/MINIMAX-H3.md` §7): our Q4_0 of Comfy-Org's pruned bf16 DiT (40.2 GB:
@@ -2186,10 +2391,10 @@ object ModelCatalog {
             prompt = "a silver tabby kitten holding a hand-painted wooden sign that reads NIGHTMARE, natural daylight, realistic photograph",
             files = listOf(
                 RemoteFile(HF + "AbrahamPJ/minimax-h3-image-q4_0-gguf/resolve/main/minimax_h3_image_q4_0.gguf", "dit.gguf", H3_IMAGE_DIT_BYTES),
-                RemoteFile(HF + "Comfy-Org/MiniMax-H3-Image/resolve/main/vae/minimax_h3_image_vae_fp16.safetensors", "vae.safetensors", 1_168_505_312L),
-                RemoteFile(HF + "NicoLab28/ClipProj-MiniMax-H3/resolve/main/mmh3-4b-ClipProj-v3.1.safetensors", H3_CLIPPROJ, 26_256_128L),
-                RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen_Qwen3-VL-4B-Instruct-Q4_0.gguf", "llm.gguf", 2_375_774_112L),
-                RemoteFile(HF + "Qwen/Qwen3-VL-4B-Instruct/resolve/main/tokenizer.json", "tokenizer.json", 7_032_403L),
+                RemoteFile(HF + "Comfy-Org/MiniMax-H3-Image/resolve/bacff39403ac8e4a4cb6e34d5a130455b3da3bf2/vae/minimax_h3_image_vae_fp16.safetensors", "vae.safetensors", 1_168_505_312L),
+                RemoteFile(HF + "NicoLab28/ClipProj-MiniMax-H3/resolve/2ebdbcdc27a29a9607efdb221a9afcb9a0cdd808/mmh3-4b-ClipProj-v3.1.safetensors", H3_CLIPPROJ, 26_256_128L),
+                RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/30cab06d3c6ade289ddc97a9d7c75c2b847ff32a/Qwen_Qwen3-VL-4B-Instruct-Q4_0.gguf", "llm.gguf", 2_375_774_112L),
+                RemoteFile(HF + "Qwen/Qwen3-VL-4B-Instruct/resolve/ebb281ec70b05090aa6165b016eac8ec08e71b17/tokenizer.json", "tokenizer.json", 7_032_403L),
             ),
         ).copy(
             licence = ModelLicence(R.string.licence_h3img_title, R.string.licence_h3img_terms, "https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/main/LICENSE"),
@@ -2215,10 +2420,10 @@ object ModelCatalog {
             // ⭐ GitHub #105: on the GPU route where HMX is off, streamed, when free RAM allows ([ModelSpec.gpuNoHmx]).
             gpuNoHmx = true,
             files = listOf(
-                RemoteFile(HF + "leejet/FLUX.2-klein-9B-GGUF/resolve/main/flux-2-klein-9b-Q4_0.gguf", "dit.gguf", 5_616_208_032L),
-                RemoteFile(HF + "bartowski/Qwen_Qwen3-8B-GGUF/resolve/main/Qwen_Qwen3-8B-Q4_0.gguf", "llm.gguf", 4_787_332_640L),
-                RemoteFile(HF + "zhiyuanasad/flux2_klein_adreno/resolve/main/vae.safetensors", "vae.safetensors", 336_213_556L),
-                RemoteFile(HF + "Qwen/Qwen3-8B/resolve/main/tokenizer.json", "tokenizer.json", DIT_TOKENIZER_BYTES),
+                RemoteFile(HF + "leejet/FLUX.2-klein-9B-GGUF/resolve/cc588497a95ffc2937ebbd6b9b3916a11ada6e5b/flux-2-klein-9b-Q4_0.gguf", "dit.gguf", 5_616_208_032L),
+                RemoteFile(HF + "bartowski/Qwen_Qwen3-8B-GGUF/resolve/0b69f75b7472688e6808490aa2b85efdb81b5ce7/Qwen_Qwen3-8B-Q4_0.gguf", "llm.gguf", 4_787_332_640L),
+                RemoteFile(HF + "zhiyuanasad/flux2_klein_adreno/resolve/233d195563e9f3edeb7c85c6f2b46cb9e7315411/vae.safetensors", "vae.safetensors", 336_213_556L),
+                RemoteFile(HF + "Qwen/Qwen3-8B/resolve/b968826d9c46dd6066d109eabc6255188de91218/tokenizer.json", "tokenizer.json", DIT_TOKENIZER_BYTES),
             ),
         ),
         // ⭐ Qwen Image 2.1 — upstream local-dream v3.0.0-alpha.3 (440899f) and
@@ -2339,8 +2544,8 @@ object ModelCatalog {
         ownDitParts = true,
         minArch = DIT_V73_MIN_ARCH,  // ⭐ the 8 Gen 2 and 7+ Gen 3 on fp16 ([ModelSpec.v73ExperimentalOn]), the 8s chips on INT8 ([ModelSpec.int8VideoOn])
         files = listOf(
-            RemoteFile(HF + "hum-ma/Wan2.2-TI2V-5B-Turbo-GGUF/resolve/main/Wan2_2-TI2V-5B-Turbo-Q4_0.gguf", "dit.gguf", 3_033_897_696L),
-            RemoteFile(HF + "city96/umt5-xxl-encoder-gguf/resolve/main/umt5-xxl-encoder-Q4_K_M.gguf", "umt5.gguf", 3_655_145_312L),
+            RemoteFile(HF + "hum-ma/Wan2.2-TI2V-5B-Turbo-GGUF/resolve/9873ba175b4b204a81f4a43c9644e6c385ee4459/Wan2_2-TI2V-5B-Turbo-Q4_0.gguf", "dit.gguf", 3_033_897_696L),
+            RemoteFile(HF + "city96/umt5-xxl-encoder-gguf/resolve/b535255bee98c2b0a59ea7c0ae2dcd0c6657b3b7/umt5-xxl-encoder-Q4_K_M.gguf", "umt5.gguf", 3_655_145_312L),
             RemoteFile("https://huggingface.co/AbrahamPJ/nightmare-dit-engine/resolve/main/taehv/taew2_2.safetensors", "tae.safetensors", 22_848_048L, fallbackUrl = "https://raw.githubusercontent.com/madebyollin/taehv/fa579a9a726b0a55951998d73e309bfdf0abd342/safetensors/taew2_2.safetensors"),
         ),
     )
@@ -2359,9 +2564,9 @@ object ModelCatalog {
         partsFrom = "wan22_ti2v_turbo",
         minArch = DIT_V73_MIN_ARCH,  // ⭐ as [WAN22]
         files = listOf(
-            RemoteFile(HF + "QuantStack/Wan2.2-Fun-5B-Control-GGUF/resolve/main/Wan2.2-Fun-5B-Control-Q4_0.gguf", "dit.gguf", 3_040_004_960L),
-            RemoteFile(HF + "Kijai/WanVideo_comfy/resolve/main/FastWan/Wan2_2_5B_FastWanFullAttn_lora_rank_128_bf16.safetensors", FUN_LORA, 660_874_456L),
-            RemoteFile(HF + "city96/umt5-xxl-encoder-gguf/resolve/main/umt5-xxl-encoder-Q4_K_M.gguf", "umt5.gguf", 3_655_145_312L),
+            RemoteFile(HF + "QuantStack/Wan2.2-Fun-5B-Control-GGUF/resolve/f994aab7895ba843a404688bdd7f422b33d9fd9b/Wan2.2-Fun-5B-Control-Q4_0.gguf", "dit.gguf", 3_040_004_960L),
+            RemoteFile(HF + "Kijai/WanVideo_comfy/resolve/8260d429d19fd7a72304cad059160b95d843913f/FastWan/Wan2_2_5B_FastWanFullAttn_lora_rank_128_bf16.safetensors", FUN_LORA, 660_874_456L),
+            RemoteFile(HF + "city96/umt5-xxl-encoder-gguf/resolve/b535255bee98c2b0a59ea7c0ae2dcd0c6657b3b7/umt5-xxl-encoder-Q4_K_M.gguf", "umt5.gguf", 3_655_145_312L),
             RemoteFile("https://huggingface.co/AbrahamPJ/nightmare-dit-engine/resolve/main/taehv/taew2_2.safetensors", "tae.safetensors", 22_848_048L, fallbackUrl = "https://raw.githubusercontent.com/madebyollin/taehv/fa579a9a726b0a55951998d73e309bfdf0abd342/safetensors/taew2_2.safetensors"),
         ),
     )
@@ -2396,11 +2601,11 @@ object ModelCatalog {
         minArch = DIT_MIN_ARCH,
         minRamBytes = Prefs.RAM_12GB_CLASS_BYTES,
         files = listOf(
-            RemoteFile(HF + "QuantStack/Wan2.2-T2V-A14B-GGUF/resolve/main/LowNoise/Wan2.2-T2V-A14B-LowNoise-Q4_0.gguf", "dit.gguf", 8_556_458_496L),
-            RemoteFile(HF + "QuantStack/Wan2.2-T2V-A14B-GGUF/resolve/main/HighNoise/Wan2.2-T2V-A14B-HighNoise-Q4_0.gguf", WAN_HIGH_DIT, 8_556_458_496L),
+            RemoteFile(HF + "QuantStack/Wan2.2-T2V-A14B-GGUF/resolve/73eafba53a1a8f29254e4c77f92e74ea27d7cd6f/LowNoise/Wan2.2-T2V-A14B-LowNoise-Q4_0.gguf", "dit.gguf", 8_556_458_496L),
+            RemoteFile(HF + "QuantStack/Wan2.2-T2V-A14B-GGUF/resolve/73eafba53a1a8f29254e4c77f92e74ea27d7cd6f/HighNoise/Wan2.2-T2V-A14B-HighNoise-Q4_0.gguf", WAN_HIGH_DIT, 8_556_458_496L),
             RemoteFile(HF + "AbrahamPJ/nightmare-wan22-a14b-lightning/resolve/main/wan22_t2v_a14b_lightning_high_fp16.safetensors", WAN_HIGH_LORA, 613_558_320L),
             RemoteFile(HF + "AbrahamPJ/nightmare-wan22-a14b-lightning/resolve/main/wan22_t2v_a14b_lightning_low_fp16.safetensors", WAN_LOW_LORA, 613_558_320L),
-            RemoteFile(HF + "city96/umt5-xxl-encoder-gguf/resolve/main/umt5-xxl-encoder-Q4_K_M.gguf", "umt5.gguf", 3_655_145_312L),
+            RemoteFile(HF + "city96/umt5-xxl-encoder-gguf/resolve/b535255bee98c2b0a59ea7c0ae2dcd0c6657b3b7/umt5-xxl-encoder-Q4_K_M.gguf", "umt5.gguf", 3_655_145_312L),
             RemoteFile("https://huggingface.co/AbrahamPJ/nightmare-dit-engine/resolve/main/taehv/taew2_1.safetensors", "tae.safetensors", 22_642_902L, fallbackUrl = "https://raw.githubusercontent.com/madebyollin/taehv/fa579a9a726b0a55951998d73e309bfdf0abd342/safetensors/taew2_1.safetensors"),
         ),
     )
@@ -2421,9 +2626,9 @@ object ModelCatalog {
         minArch = DIT_GGML_MIN_ARCH,  // ⭐ 8 Gen 3 (v75) since 2026-10-26, up to 832x480 there (`WanVideoNode.A14B_LOW_ARCH`)
         minRamBytes = Prefs.RAM_12GB_CLASS_BYTES,
         files = listOf(
-            RemoteFile("https://huggingface.co/jayn7/WAN2.2-I2V_A14B-DISTILL-LIGHTX2V-4STEP-GGUF/resolve/main/low_noise/wan2.2_i2v_A14b_low_noise_lightx2v_4step-Q4_0.gguf", "dit.gguf", 8_567_937_664L),
-            RemoteFile("https://huggingface.co/jayn7/WAN2.2-I2V_A14B-DISTILL-LIGHTX2V-4STEP-GGUF/resolve/main/high_noise_1030/wan2.2_i2v_A14b_high_noise_lightx2v_4step_1030-Q4_0.gguf", WAN_HIGH_DIT, 8_567_937_664L),
-            RemoteFile(HF + "city96/umt5-xxl-encoder-gguf/resolve/main/umt5-xxl-encoder-Q4_K_M.gguf", "umt5.gguf", 3_655_145_312L),
+            RemoteFile("https://huggingface.co/jayn7/WAN2.2-I2V_A14B-DISTILL-LIGHTX2V-4STEP-GGUF/resolve/338fb8eedd8f485c9188cf1b1de541721fc81d66/low_noise/wan2.2_i2v_A14b_low_noise_lightx2v_4step-Q4_0.gguf", "dit.gguf", 8_567_937_664L),
+            RemoteFile("https://huggingface.co/jayn7/WAN2.2-I2V_A14B-DISTILL-LIGHTX2V-4STEP-GGUF/resolve/338fb8eedd8f485c9188cf1b1de541721fc81d66/high_noise_1030/wan2.2_i2v_A14b_high_noise_lightx2v_4step_1030-Q4_0.gguf", WAN_HIGH_DIT, 8_567_937_664L),
+            RemoteFile(HF + "city96/umt5-xxl-encoder-gguf/resolve/b535255bee98c2b0a59ea7c0ae2dcd0c6657b3b7/umt5-xxl-encoder-Q4_K_M.gguf", "umt5.gguf", 3_655_145_312L),
             RemoteFile("https://huggingface.co/AbrahamPJ/nightmare-dit-engine/resolve/main/taehv/taew2_1.safetensors", "tae.safetensors", 22_642_902L, fallbackUrl = "https://raw.githubusercontent.com/madebyollin/taehv/fa579a9a726b0a55951998d73e309bfdf0abd342/safetensors/taew2_1.safetensors"),
         ),
     )
@@ -2447,12 +2652,12 @@ object ModelCatalog {
         minArch = DIT_MIN_ARCH,
         files = listOf(
             RemoteFile(
-                HF + "NSFW-API/NSFW_Wan_1.3b/resolve/main/wan_1.3B_exp_e14.safetensors",
+                HF + "NSFW-API/NSFW_Wan_1.3b/resolve/4d8db25317335b4a0cfbefad9877b893f08dbc67/wan_1.3B_exp_e14.safetensors",
                 "dit.gguf", WanGguf.NSFW13_BYTES,
                 sourceBytes = 2_838_077_328L, convert = WanGguf.converter,
             ),
-            RemoteFile(HF + "Kijai/WanVideo_comfy/resolve/main/Wan21_CausVid_bidirect2_T2V_1_3B_lora_rank32.safetensors", CAUSVID_LORA, 91_233_416L),
-            RemoteFile(HF + "city96/umt5-xxl-encoder-gguf/resolve/main/umt5-xxl-encoder-Q4_K_M.gguf", "umt5.gguf", 3_655_145_312L),
+            RemoteFile(HF + "Kijai/WanVideo_comfy/resolve/8260d429d19fd7a72304cad059160b95d843913f/Wan21_CausVid_bidirect2_T2V_1_3B_lora_rank32.safetensors", CAUSVID_LORA, 91_233_416L),
+            RemoteFile(HF + "city96/umt5-xxl-encoder-gguf/resolve/b535255bee98c2b0a59ea7c0ae2dcd0c6657b3b7/umt5-xxl-encoder-Q4_K_M.gguf", "umt5.gguf", 3_655_145_312L),
             RemoteFile("https://huggingface.co/AbrahamPJ/nightmare-dit-engine/resolve/main/taehv/taew2_1.safetensors", "tae.safetensors", 22_642_902L, fallbackUrl = "https://raw.githubusercontent.com/madebyollin/taehv/fa579a9a726b0a55951998d73e309bfdf0abd342/safetensors/taew2_1.safetensors"),
         ),
     ).copy(community = true, mature = true)
@@ -2522,10 +2727,10 @@ object ModelCatalog {
 
     /** ⭐ H3's files beside its DiT, the same for both. */
     private val H3_PARTS: List<RemoteFile> get() = listOf(
-        RemoteFile(HF + "ZawShiShawn/Gestura-MiniMax-H3-VAE-GGUF/resolve/main/split/vae/minimax_h3_video_vae_Q8_0.gguf", "vae.gguf", 2_936_962_688L),
-        RemoteFile(HF + "Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_audio_vae_fp32.safetensors", "audio_vae.safetensors", 605_254_808L),
-        RemoteFile(HF + "NicoLab28/ClipProj-MiniMax-H3/resolve/main/mmh3-4b-ClipProj-v3.1.safetensors", H3_CLIPPROJ, 26_256_128L),
-        RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen_Qwen3-VL-4B-Instruct-Q4_0.gguf", "llm.gguf", 2_375_774_112L),
+        RemoteFile(HF + "ZawShiShawn/Gestura-MiniMax-H3-VAE-GGUF/resolve/ccf393e652b3e9abe649bd3a173a175a7341cc15/split/vae/minimax_h3_video_vae_Q8_0.gguf", "vae.gguf", 2_936_962_688L),
+        RemoteFile(HF + "Comfy-Org/MiniMax-H3/resolve/7361244d1a5a44bb6d1b3e72b9b2fe3d7bba968e/vae/minimax_h3_audio_vae_fp32.safetensors", "audio_vae.safetensors", 605_254_808L),
+        RemoteFile(HF + "NicoLab28/ClipProj-MiniMax-H3/resolve/2ebdbcdc27a29a9607efdb221a9afcb9a0cdd808/mmh3-4b-ClipProj-v3.1.safetensors", H3_CLIPPROJ, 26_256_128L),
+        RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/30cab06d3c6ade289ddc97a9d7c75c2b847ff32a/Qwen_Qwen3-VL-4B-Instruct-Q4_0.gguf", "llm.gguf", 2_375_774_112L),
     )
 
     /** ⭐ ClipProj's file in an H3 package: FastH3's backend reads it by name, H3 Image's launch passes its path. */
@@ -2545,20 +2750,20 @@ object ModelCatalog {
     /** Everything of H3 Reference but its LoRA. */
     private val H3_REF_REST: List<RemoteFile> get() = listOf(
         RemoteFile(HF + "AbrahamPJ/minimax-h3-ref2va-pruned-q4_0-gguf/resolve/main/h3_ref2va_pruned_q4_0.gguf", "dit.gguf", H3_REF_DIT_BYTES),
-        RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/main/mmproj-Qwen_Qwen3-VL-4B-Instruct-f16.gguf", "llm_vision.gguf", 836_180_256L),
+        RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/30cab06d3c6ade289ddc97a9d7c75c2b847ff32a/mmproj-Qwen_Qwen3-VL-4B-Instruct-f16.gguf", "llm_vision.gguf", 836_180_256L),
         // ⭐ FastH3's parts, all but its DiT: borrowed when FastH3 holds them ([ModelSpec.borrows]), as Fun Control lists
         // Wan's, so H3 Reference on its own installs whole instead of failing at launch (GitHub #93).
     ) + MINIMAX_H3.files.filter { it.name != "dit.gguf" }
 
     private val H3_REF_FILES: List<RemoteFile> get() = listOf(
         RemoteFile(
-            HF + "lightx2v/Minimax-h3-Turbo/resolve/main/minimax_h3_ref2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors", H3_REF_LORA, H3_REF_LORA_BYTES,
+            HF + "lightx2v/Minimax-h3-Turbo/resolve/ff0edf44b7a96e1b1b4a0c84287dfe9f6a7d133e/minimax_h3_ref2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors", H3_REF_LORA, H3_REF_LORA_BYTES,
             sha256 = "b4da466e43588004097dfbcde245ccc439c34a26bc997cb76a0b53a1d549ea0d",
         ),
     ) + H3_REF_REST
 
     private val H3_REF_FILES_OLD: List<RemoteFile> get() = listOf(
-        RemoteFile(HF + "Comfy-Org/MiniMax-H3/resolve/main/loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors", H3_REF_LORA_OLD, H3_REF_LORA_BYTES),
+        RemoteFile(HF + "Comfy-Org/MiniMax-H3/resolve/7361244d1a5a44bb6d1b3e72b9b2fe3d7bba968e/loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors", H3_REF_LORA_OLD, H3_REF_LORA_BYTES),
     ) + H3_REF_REST
 
     /**

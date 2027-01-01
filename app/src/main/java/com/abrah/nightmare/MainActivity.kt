@@ -69,6 +69,7 @@ import com.abrah.nightmare.ui.DeviceSheet
 import com.abrah.nightmare.ui.LibraryScreen
 import com.abrah.nightmare.ui.ModelsScreen
 import com.abrah.nightmare.ui.WorkflowsScreen
+import com.abrah.nightmare.canvas.share
 
 /** What the header shows: the build that produced this APK. */
 val HARNESS_VERSION: String =
@@ -179,6 +180,7 @@ class MainActivity : LanguageActivity() {
         // previous selection.
         SelectedModel.load(this)
         DeviceProbe.loadHmxVerdict(this)
+        AnimaNets.refresh(this)
         com.abrah.nightmare.canvas.RunProgress.load(this)
         // ⭐ The API, if it was left on (`api/ApiService.kt`).
         runCatching { com.abrah.nightmare.api.ApiService.syncWith(this) }
@@ -224,7 +226,7 @@ class MainActivity : LanguageActivity() {
                 viewModelStoreOwner = AppViewModels,
                 factory = androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.getInstance(application),
             )
-            // ⭐ Ask the chip once, at first launch (the user's call, 2026-09-17).
+            // ⭐ Ask the chip once (the user's call, 2026-09-17), when its NPU runtime is here: this never downloads.
             androidx.compose.runtime.LaunchedEffect(Unit) { vm.probeVideoSupport() }
             // ⭐ GitHub #107: pictures shared in from another app go to the Send to dialog.
             val sharedNow = shared.value
@@ -248,14 +250,13 @@ class MainActivity : LanguageActivity() {
             }
             // ⭐ Sideways, the navigation buttons hide until swiped in (GitHub #95: on the left they covered the sheets).
             val sideways = com.abrah.nightmare.ui.shortWindow()
-            androidx.compose.runtime.LaunchedEffect(sideways) {
-                com.abrah.nightmare.ui.applySidewaysBars(window, view, sideways)
-            }
+            com.abrah.nightmare.ui.SidewaysBars(window, view, sideways)
             NightmareTheme(darkTheme = dark, black = vm.theme == Prefs.Theme.BLACK, accent = vm.accent, material3 = vm.material3) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     // ⭐ What a reportable ErrorNotice's share icon opens.
                     androidx.compose.runtime.CompositionLocalProvider(
                         com.abrah.nightmare.ui.LocalErrorReport provides vm::errorReport,
+                        com.abrah.nightmare.ui.LocalFailure provides com.abrah.nightmare.ui.FailureNow(vm.failure, vm::failed, vm::worked, vm::dismissFailure),
                         com.abrah.nightmare.ui.LocalBlankDiagnose provides vm::diagnoseBlank,
                         com.abrah.nightmare.ui.LocalUseEnabled provides vm.canUse,
                     ) {
@@ -324,7 +325,7 @@ class MainActivity : LanguageActivity() {
             if (request == 0) return@LaunchedEffect
             if (vm.working || RunLock.heldBy != null) asking = true else closeApp()
         }
-        if (asking) androidx.compose.material3.AlertDialog(
+        if (asking) com.abrah.nightmare.ui.StudioDialog(
             onDismissRequest = { asking = false },
             title = { Text(stringResource(R.string.exit_busy_title)) },
             text = { Text(stringResource(R.string.exit_busy_body)) },
@@ -433,6 +434,7 @@ fun HarnessScreen(
 ) {
     // ⭐ The sidebar (`ui/ShellDrawer.kt`) and its Save flow, which opens the canvas's own dialog.
     var drawerOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    com.abrah.nightmare.ui.KeptDraft(read = { vm.chatDraft }, write = { vm.chatDraft = it })
     var saveRequest by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     // ⭐ …and the "Save, then open" answer of the unsaved-flow dialog raises the same one.
     // ⚠ Against the last ask HANDLED, saved across recreation: `saveAsk` only grows and the
@@ -494,7 +496,7 @@ fun HarnessScreen(
     if (vm.askView) {
         com.abrah.nightmare.ui.StartViewDialog({ vm.chooseDefaultView(MainView.NODES) }, { vm.chooseDefaultView(MainView.GRAPH) })
     } else vm.startOffer?.let {
-        com.abrah.nightmare.ui.StartModelDialog(it, DeviceProbe.caps(), vm::chooseStartModel)
+        com.abrah.nightmare.ui.StartModelDialog(it, DeviceProbe.caps(), vm::chooseStartModel, vm::dismissStartOffer)
     }
 
     // ⭐ Notifications asked once, after the view choice: a download's progress and its keep-alive live there.
@@ -504,7 +506,7 @@ fun HarnessScreen(
     // ⭐ GitHub #101: a finished sweep offers to go through its pictures, keep or delete each; Results' Review does
     // the same for a selection. Over every screen, as a sweep ends wherever the person is.
     vm.reviewOffer?.let { ids ->
-        androidx.compose.material3.AlertDialog(
+        com.abrah.nightmare.ui.StudioDialog(
             onDismissRequest = vm::dismissReviewOffer,
             title = { Text(stringResource(R.string.review_offer_title, ids.size)) },
             text = { Text(stringResource(R.string.review_offer_body)) },
@@ -539,7 +541,8 @@ fun HarnessScreen(
     vm.pendingLicence?.let { spec ->
         val licence = spec.licence ?: return@let
         val uri = androidx.compose.ui.platform.LocalUriHandler.current
-        androidx.compose.material3.AlertDialog(
+        com.abrah.nightmare.ui.StudioDialog(
+            ownScroll = true,
             onDismissRequest = vm::declineLicence,
             title = { Text(stringResource(licence.titleRes)) },
             text = {
@@ -582,9 +585,10 @@ fun HarnessScreen(
         // FIRST screen, because the person who needs it is the one who just
         // watched the app vanish.
         vm.crashReport?.let { r ->
-            com.abrah.nightmare.ui.CrashNotice(r, onDismiss = vm::dismissCrashReport, resumable = vm.resumePending)
+            com.abrah.nightmare.ui.CrashNotice(r, onDismiss = vm::dismissCrashReport, resumable = vm.resumePending, words = { vm.crashWords(r) })
         }
         vm.missingModel?.let { m -> MissingModelDialog(m, vm) }
+        vm.timeAsks?.let { t -> com.abrah.nightmare.canvas.TimeAsksAgain(vm.canvas.workflow.graph.byId[t.nodeId], vm.nodeTypes, vm::dismissTimeAsks) { vm.runTimeTicked(t.nodeId, it) } }
         // ⭐ Saved #8051: the face editor a Results picture asked for, once its model landed ([HarnessViewModel.askFaceModel]).
         vm.faceEditReady?.let { r ->
             com.abrah.nightmare.ui.FaceEditFor(r, vm::resultImage, vm::faceEditResult, vm::toast) { vm.faceEditShown() }
@@ -607,7 +611,7 @@ fun HarnessScreen(
         vm.upscaleNodePick?.let { node ->
             com.abrah.nightmare.ui.UpscalePicker(
                 upscalers = vm.upscaleButtonRows,
-                onPick = { id, scale -> vm.upscaleFromNode(node, id, scale) },
+                onPick = { id, scale, creativity -> vm.upscaleFromNode(node, id, scale, creativity) },
                 // ⭐ So the scales past the cap are dimmed, as Results' are.
                 width = vm.upscaleNodeSize?.first,
                 height = vm.upscaleNodeSize?.second,
@@ -637,6 +641,7 @@ fun HarnessScreen(
                     fetchError = vm.loraFetchError,
                     // ⚠ One download at a time, whatever is downloading (§8.1).
                     busy = vm.working,
+                    downloading = vm.installingNow,
                     civitaiKey = vm.civitaiKey,
                     mature = vm.matureContent,
                     onSaveKey = vm::chooseCivitaiKey,
@@ -661,10 +666,19 @@ fun HarnessScreen(
         // ⚠ `busy` too: a run that ends while the question is up leaves nothing to stop.
         if (vm.confirmCancel && vm.busy) {
             com.abrah.nightmare.canvas.StopRunDialog(
-                elapsedMs = vm.runElapsedMs(), onStop = vm::cancelRun, onKeep = vm::dismissCancel,
+                elapsedMs = vm.runElapsedMs(), carriesOn = vm.nextRunCarriesOn, onStop = vm::cancelRun, onKeep = vm::dismissCancel,
             )
         }
-        CanvasScreen(
+        val swaps = androidx.compose.ui.platform.LocalContext.current.let { c ->
+            androidx.compose.runtime.remember(c) { com.abrah.nightmare.vlm.VisionDescriber.offered && com.abrah.nightmare.vlm.SwapNames.here(c) }
+        }
+        androidx.compose.runtime.CompositionLocalProvider(
+            com.abrah.nightmare.ui.LocalCovered provides vm.canvasCovered,
+            com.abrah.nightmare.canvas.LocalSwapPrompt provides if (swaps) vm::swapPrompt else null,
+            com.abrah.nightmare.canvas.LocalPromptRolls provides vm.promptRolls,
+            com.abrah.nightmare.canvas.LocalSpeedSwitch provides com.abrah.nightmare.canvas.SpeedSwitch(vm.modelRows, vm.working, vm::toggleMossSpeed),
+            com.abrah.nightmare.canvas.LocalSeedBlinks provides vm.seedBlinking,
+        ) { CanvasScreen(
             state = vm.canvas,
             types = vm.nodeTypes,
             // ⭐⭐ The SAME import the Settings tab runs, reachable from the
@@ -728,12 +742,14 @@ fun HarnessScreen(
             } else vm.nodeTypes,
             status = vm.canvasStatus,
             busy = vm.busy,
+            chatsRun = vm.agentRunning,
             image = vm.image,
             onGesture = vm::updateCanvas,
             onGestureStep = vm::gesture,
-            onRun = vm::runCanvasOrBatch,
+            onRun = vm::runPressed,
             onBatch = vm::openBatch,
             batchProgress = vm.batchProgress,
+            timedNow = vm.timedNow,
             onCancelBatch = vm::cancelBatchRun,
             armedSweeps = vm.armedSweeps,
             onReleaseSweep = vm::releaseSweep,
@@ -741,21 +757,27 @@ fun HarnessScreen(
             runError = vm.runError,
             onDismissRunError = vm::dismissRunError,
             runLog = vm.runLog,
-            onCloseRunLog = vm::clearRunLog,
+            runStatus = vm.runStatus,
+            onCloseRunLog = vm::closeRunStatus,
+            barShows = androidx.compose.ui.platform.LocalContext.current.resources.let { words ->
+                com.abrah.nightmare.canvas.BarShows(
+                    ram = vm.lowRam.barRam, battery = vm.lowRam.barBattery, chips = vm.lowRam.chipTemps, chipsOffered = { ChipTemps.available },
+                    onSet = vm::chooseLowRam, load = { vm.load?.let { shellLoadOf(it, vm.modelLabel, words) } },
+                )
+            },
+            failedLog = vm::lastFailedLog,
             modelLabel = vm.modelLabel,
+            build = com.abrah.nightmare.ui.AppBuild.of(BuildConfig.VERSION_NAME, DeviceProbe.caps()),
             backendUp = vm.backend == BackendState.UP,
             // ⚠ A flow opened from Results has a name now, so the run bar
             // stops reading "unsaved flow" for a graph that plainly came from
             // somewhere. Saved name first, then the result's, then neither.
-            flowName = vm.activeFlow.name ?: vm.openedResultName ?: "unsaved flow",
+            flowName = vm.activeFlow.name ?: vm.openedResultName ?: stringResource(R.string.canvas_unsaved_flow),
             flowDirty = vm.activeFlow.dirty,
-            ram = vm.load?.let { l ->
-                com.abrah.nightmare.ui.ramLine(shellLoadOf(l, vm.modelLabel))
-            },
             runCards = vm.runOnSpec.let { spec ->
                 com.abrah.nightmare.canvas.RunCards(
-                    vm.deviceCaps, spec, route = spec?.let { com.abrah.nightmare.ui.routeOf(it, vm.deviceCaps) }.orEmpty(),
-                    onDevice = { vm.setDeviceInfoVisible(true) }, onRunOn = vm::setRunOn, onDecoder = vm::setDecoder,
+                    spec, route = spec?.let { com.abrah.nightmare.ui.routeOf(it, vm.deviceCaps) }.orEmpty(),
+                    onRunOn = vm::setRunOn, onDecoder = vm::setDecoder,
                     canChoose = !vm.working,
                     modes = com.abrah.nightmare.ui.stepModes(vm.runModes), modesOf = spec?.let { com.abrah.nightmare.MossModes.nameOf(it) }.orEmpty(),
                     onMode = { vm.setRunMode(it.id) },
@@ -769,14 +791,19 @@ fun HarnessScreen(
             onResults = { vm.setResultsVisible(true) },
             // ⚠ The FLOW view, also while a library sheet is up: the canvas stays itself behind it.
             mainView = vm.canvasView,
-            // A library destination is up (canvasView then differs from mainView), Settings, or the LoRA browser.
-            covered = !vm.mainView.isCanvas || !vm.showCanvas || vm.loraBrowser != null,
             onView = vm::openDestination,
             nodesVertical = vm.nodesVertical,
+            zoom = vm.defaultZoom,
+            onZoom = vm::chooseDefaultZoom,
+            zoomOpen = vm.zoomOpen,
+            onZoomDone = vm::closeZoom,
+            onTextSize = vm::chooseCanvasText,
+            textSizeOpen = vm.textSizeOpen,
             hideChat = vm.hideChat,
             // ⭐⭐ The Agent view — a full page below the top bar (the user's call, 2026-10-08: the
             // panel fought the keyboard and covered Run).
-            agentContent = { m ->
+            chatPictures = vm.chatPictures,
+            agentContent = { m, frames ->
                 val a = vm.agent
                 // ⭐ On its own card, like the Default view's pages (`PanelCard`, the user's containers).
                 com.abrah.nightmare.ui.PanelCard(m.padding(horizontal = com.abrah.nightmare.ui.SCREEN_GUTTER).padding(top = 8.dp)) {
@@ -784,21 +811,21 @@ fun HarnessScreen(
                         com.abrah.nightmare.ui.AgentUi(
                             items = a.items, busy = a.busy, config = a.config, mode = a.mode,
                             models = a.models, modelsLoading = a.modelsLoading, modelsError = a.modelsError,
-                            runLog = vm.runLog, profiles = a.profiles, attached = a.attached,
+                            runLog = vm.runLog, profiles = a.profiles, attached = a.attached, draft = a.draft, atWork = a.atWork,
                             // ⚠ Only while the agent is working: a download from the browser is not the chat's.
                             download = vm.loraDownload.takeIf { a.busy },
-                            runAspect = com.abrah.nightmare.canvas.runAspect(vm.canvas.workflow.graph, vm.nodeTypes),
+                            phoneModel = com.abrah.nightmare.vlm.PhoneChat.offered,
                         ),
                         com.abrah.nightmare.ui.AgentActions(
-                            onSend = a::send, onStop = a::stop, onNewChat = a::newChat,
+                            onSend = vm::sendChat, onDraft = { a.draft = it }, onStop = a::stop, onNewChat = a::newChat,
                             onMode = { a.mode = it }, onAnswer = a::answer,
-                            onSaveConfig = a::saveConfig, onLoadModels = a::loadModels,
+                            onSaveConfig = vm::saveChatSetup, onLoadModels = a::loadModels,
                             onUseProfile = a::useProfile, onDeleteProfile = a::deleteProfile,
                             onAttach = a::attach, onDetach = a::detach,
                             onCancelDownload = vm::cancelModelInstall,
                         ),
                         // ⚠ No `imePadding` here: the page's own insets take the keyboard (`belowChrome`).
-                        Modifier.padding(com.abrah.nightmare.ui.PANEL_PAD),
+                        Modifier.padding(com.abrah.nightmare.ui.PANEL_PAD), frames,
                     )
                 }
             },
@@ -835,7 +862,6 @@ fun HarnessScreen(
             // ⭐ Same action, one flag different — [PictureActions] has the table.
             onStarImage = { id -> vm.toggleKeepResult(id, favourite = true) },
             isFavourite = { id -> vm.isFavourite(id) },
-            keepDisabledReason = vm.keepDisabledReason,
             // ⚠⚠ Toasted as well as logged: a dimmed button whose reason
             // reached only the run log did nothing visible when tapped
             // (2026-09-27) — Results already toasts its own refusals.
@@ -870,16 +896,20 @@ fun HarnessScreen(
                     }
                 },
             onSetModel = vm::setNodeModel,
+            defaultsSaver = vm::defaultsSaver,
             plannedLoads = vm.plannedLoads,
             pendingSwap = vm.pendingSwap,
             onConfirmSwap = vm::confirmSwap,
             onCancelSwap = vm::cancelSwap,
-        )
+        ) }
         // ⚠ A dialog, so it draws OVER the canvas rather than replacing it: the
         // question it answers ("why did that fail on my phone") is asked while
         // looking at the thing that failed.
         if (vm.showDeviceInfo) {
-            DeviceSheet(vm.deviceCaps, onDismiss = { vm.setDeviceInfoVisible(false) })
+            DeviceSheet(
+                vm.deviceCaps, onDismiss = { vm.setDeviceInfoVisible(false) }, chipCheck = vm.chipCheck, onCancel = vm::cancelModelInstall,
+                onShare = vm::shareDevice,
+            )
         }
         // ⭐ The sweep builder. ⚠ A dialog over the canvas for the same reason
         // the device sheet is one: it is answering a question about the graph
@@ -909,7 +939,7 @@ fun HarnessScreen(
             flowName = vm.activeFlow.name ?: vm.openedResultName ?: stringResource(R.string.drawer_unsaved_flow),
             flowDirty = vm.activeFlow.dirty,
             onSaveFlow = { vm.closeLibrary(); vm.setCanvasVisible(true); saveRequest++ },
-            load = vm.load?.let { shellLoadOf(it, vm.modelLabel) },
+            load = vm.load?.let { shellLoadOf(it, vm.modelLabel, androidx.compose.ui.platform.LocalContext.current.resources) },
             onSettings = { vm.closeLibrary(); openLater { vm.setCanvasVisible(false) } },
             onAbout = { vm.setDeviceInfoVisible(true) },
         )
@@ -917,7 +947,10 @@ fun HarnessScreen(
     // ⭐⭐ Models / Flows / Results are SHEETS over the canvas again, like Settings (the user's call
     // 2026-10-10, reversing Violet Studio's destinations-under-the-shell of 2026-10-08).
     // ⚠ The sheet handles Back itself (its Dialog's dismiss), so the gesture never leaves the app.
-    if (vm.libraryOpen) {
+    // ⭐ A failed download or import has its own box on Models ([HarnessViewModel.modelError]): not said twice there.
+    val here = com.abrah.nightmare.ui.LocalFailure.current
+    val saidThere = vm.libraryTab == com.abrah.nightmare.ui.LibraryTab.MODELS && vm.modelError != null && here?.now?.of == com.abrah.nightmare.ui.Failure.MODELS
+    if (vm.libraryOpen) androidx.compose.runtime.CompositionLocalProvider(com.abrah.nightmare.ui.LocalFailure provides here.takeUnless { saidThere }) {
         com.abrah.nightmare.ui.PullDownSheet(onDismiss = vm::closeLibrary, onMenu = { drawerOpen = true }, overlay = sidebar, listToBar = true) {
             // ⭐⭐ Asked AT the first Download, not at launch: that is the
             // moment the answer means something. Android 13+ drops every
@@ -1003,6 +1036,7 @@ fun HarnessScreen(
                         onUseVideo = vm::askUseVideo,
                         importing = vm.importing,
                         importProgress = vm.importProgress,
+                        chipCheck = vm.chipCheck,
                         importOpen = vm.importOpen,
                         onCloseImport = { vm.importOpen = false },
                         onFindCheckpoint = vm::openCheckpointBrowser,
@@ -1034,6 +1068,9 @@ fun HarnessScreen(
                         cutout = vm.cutoutRow,
                         onInstallCutout = { askToNotify(); vm.installCutout() },
                         onDeleteCutout = vm::deleteCutout,
+                        objects = vm.trellisRow?.let {
+                            com.abrah.nightmare.ui.ObjectModel(it, { askToNotify(); vm.installTrellis() }, vm::deleteTrellis, vm::askUseTrellis)
+                        },
                         snapRef = vm.snapRefRow,
                         onInstallSnapRef = { askToNotify(); vm.installSnapRef() },
                         onDeleteSnapRef = vm::deleteSnapRef,
@@ -1085,6 +1122,9 @@ fun HarnessScreen(
                         controlnets = vm.cnRows,
                         onInstallControlNet = { askToNotify(); vm.installControlNet(it) },
                         onDeleteControlNet = vm::deleteControlNet,
+                        promptLists = com.abrah.nightmare.ui.PromptListsSlot(
+                            vm.promptLists.rows, vm::installPromptList, vm.promptLists::cancel, vm.promptLists::delete, { vm.promptLists.look() },
+                        ),
                         video = vm.videoRow?.shown(com.abrah.nightmare.npu.VideoGate.hidden),
                         wans = vm.wanRows,
                         onUseWan = vm::askUseWan,
@@ -1128,16 +1168,17 @@ fun HarnessScreen(
                         imageFor = vm::resultImage,
                         unreadable = vm::resultUnreadable,
                         detailsFor = vm::detailsOf,
-                        onUpscale = { r, u, s -> vm.upscaleResult(r.id, u, s) },
+                        onUpscale = { r, u, s, c -> vm.upscaleResult(r.id, u, s, c) },
                         onUltraFix = vm::ultrafixResult,
                         onEditFace = vm::faceEditResult,
                         onEditFaceAsk = vm::askFaceModel,
                         upscalers = vm.upscaleButtonRows,
                         onInstallUpscaler = { askToNotify(); vm.installUpscaler(it) },
                         upscaling = vm.upscalingResult,
-                        onUpscaleSelected = { picked, u, s -> vm.upscaleSelectedResults(picked, u, s) },
+                        upscalerBusy = vm.upscalerBusy,
+                        onUpscaleSelected = { picked, u, s, c -> vm.upscaleSelectedResults(picked, u, s, c) },
                         upscaleBatch = vm.upscaleBatchProgress,
-                        onCancelUpscaleBatch = vm::cancelRun,
+                        onCancelUpscale = vm::cancelRun,
                         onChooseUpscaler = vm::chooseUpscaler,
                         onShareResults = { ids, asFlow -> vm.shareResults(ids, asFlow) },
                         onToast = vm::toast,
@@ -1159,6 +1200,7 @@ fun HarnessScreen(
                         onOpenSaved = vm::openSaved,
                         onDeleteSaved = vm::deleteSaved,
                         onRenameSaved = vm::renameWorkflow,
+                        renameError = vm::renameError,
                         onShareSaved = vm::shareSavedWorkflow,
                     )
                 },
@@ -1188,6 +1230,7 @@ fun HarnessScreen(
                         // ⚠ The FULL picture, not the list thumbnail: this is the
                         // surface where the detail is the point.
                         imageFor = { id -> vm.resultImage(id) },
+                        wholeFor = vm::wholeResultImage,
                         // ⭐ Shown while the full decode is still in flight —
                         // both are async now, so this fills the gap rather than
                         // leaving a blank page for however long that takes.
@@ -1207,8 +1250,8 @@ fun HarnessScreen(
                         // ⭐⭐ The same upscale the Results row offers, from the
                         // viewer — one picker, one refusal, one in-flight name.
                         upscalers = vm.upscaleButtonRows,
-                        upscaling = vm.upscalingResult,
-                        onUpscale = { r, u, s -> vm.upscaleResult(r.id, u, s) },
+                        upscaling = vm.upscalerBusy,
+                        onUpscale = { r, u, s, c -> vm.upscaleResult(r.id, u, s, c) },
                         onUltraFix = vm::ultrafixResult,
                         onEditFace = vm::faceEditResult,
                         onEditFaceAsk = vm::askFaceModel,
@@ -1219,15 +1262,15 @@ fun HarnessScreen(
                 }
             }
         }
-        return
     }
+    if (vm.libraryOpen) return
 
     if (vm.showCanvas) {
         sidebar()
         return
     }
 
-    com.abrah.nightmare.ui.PullDownSheet(onDismiss = { vm.setCanvasVisible(true) }, onMenu = { drawerOpen = true }, overlay = sidebar) {
+    com.abrah.nightmare.ui.PullDownSheet(onDismiss = { vm.setCanvasVisible(true) }, onMenu = { drawerOpen = true }, overlay = sidebar, listToBar = true) {
 
         // ⚠⚠ **Settings is one page now** — Community and Diagnostics (the op
         // harness) were removed 2026-09-19, at the user's ask: a pack still loads
@@ -1328,6 +1371,10 @@ fun HarnessScreen(
             // ⭐ A deep link's section (the checkpoint browser's key link), cleared once shown.
             focus = vm.settingsFocus,
             onFocusShown = vm::settingsFocusShown,
+            zoom = vm.defaultZoom,
+            onAdjustZoom = vm::openZoom,
+            onAdjustTextSize = vm::openTextSize,
+            zoomRowAt = vm.settingsRowAt,
             // ⭐ GitHub #189: the model behind each upscale button.
             upscalerChoices = vm.upscalerChoices,
             upscalerRows = vm.upscalerRows,
@@ -1348,6 +1395,7 @@ fun HarnessScreen(
             onAllowLan = allowLan,
             onRegenerateApiToken = vm::regenerateApiToken,
             onApiCors = vm::chooseApiCors,
+            onApiLook = vm::refreshApi,
             defaultView = vm.defaultViewChoice,
             onDefaultView = vm::chooseDefaultView,
             nodesVertical = vm.nodesVertical,
@@ -1403,6 +1451,18 @@ fun HarnessScreen(
     }
 }
 
+/** ⭐ The model the missing engine runs, as the windows name it: the Chat's, or what Enhance or Describe would run on. */
+@Composable
+private fun engineRuns(m: HarnessViewModel.MissingModel.Describe): String {
+    if (m.forChat) return com.abrah.nightmare.vlm.PhoneChat.label
+    val ctx = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val source = remember(m) {
+        val vd = com.abrah.nightmare.vlm.VisionDescriber
+        vd.source(ctx, picture = !m.forEnhance) ?: vd.source(ctx, picture = m.forEnhance)
+    }
+    return source?.let { com.abrah.nightmare.canvas.modelName(it) } ?: stringResource(R.string.describe_vlm)
+}
+
 /**
  * ⭐⭐ A Run stopped because a flow names a checkpoint that is not here — asked
  * ON the canvas, with the download in the popup (the user's call, 2026-09-17).
@@ -1412,44 +1472,65 @@ fun HarnessScreen(
  */
 @Composable
 internal fun MissingModelDialog(m: HarnessViewModel.MissingModel, vm: HarnessViewModel) {
+    // ⭐ The dice's list landed and the prompt was not given up yet: the dice's own question, in this window's place.
+    if ((m as? HarnessViewModel.MissingModel.PromptList)?.landed == true) return com.abrah.nightmare.canvas.RollReplaces(vm::replaceWithRoll, vm::dismissMissingModel)
     val displayLabel = if (m is HarnessViewModel.MissingModel.Describe) vm.describeLabel(m.model) else m.label
-    val bytes = vm.missingBytes(m)
+    val progress = vm.missingProgress
+    // ⚠ Once: what is left shrinks while the bar below runs. ⚠ Read again when that download stops or fails with the window open.
+    val still = progress == null
+    val bytes = remember(m, still) { vm.missingBytes(m) }
     // ⭐ As the model's own card counts it ([com.abrah.nightmare.ui.gb2]).
     val inGb = m is HarnessViewModel.MissingModel.Checkpoint
+    // ⭐ A model on the phone can stand in for the flow's: asked as that, with no download in it.
+    val here = (m as? HarnessViewModel.MissingModel.Checkpoint)?.takeIf { it.here }
+    // ⭐ The dice's list: its size is the index's, which may still be on its way.
+    val list = m as? HarnessViewModel.MissingModel.PromptList
+    // ⚠ Kept: Download is the answer to it, and the sentence stays while the bar runs.
+    val rollTells = remember(m) { list != null && vm.rollTells() }
     val size = if (inGb) com.abrah.nightmare.ui.gb2(bytes) else com.abrah.nightmare.ui.addonSize(bytes)
-    val progress = vm.missingProgress
     val done = vm.missingInstalled
     // ⭐ Files deleted from a built-in: say which, and call it a repair.
-    val repair = remember(m, done) { vm.repairOf(m) }
+    val repair = remember(m, done, still) { vm.repairOf(m) }
+    val unfinished = remember(m, done, still) { vm.unfinishedOf(m) }
     // ⭐ Asked by switching a knob on ([HarnessViewModel.offerSwitchedOn]): named, and nothing to Run after.
     val knob = vm.missingForKnob
+    // ⭐ The model is here and only the engine under it is asked for. ⚠ "Enhancing a prompt needs a model" read as if the model were deleted.
+    val engineFor = (m as? HarnessViewModel.MissingModel.Describe)?.takeIf { it.model === com.abrah.nightmare.vlm.VlmEngineModel }
+    val runs = engineFor?.let { engineRuns(it) }
     // ⭐ Enhance's other models, before anything is downloading ([HarnessViewModel.MissingModel.Describe.instead]).
     val instead = (m as? HarnessViewModel.MissingModel.Describe)?.instead.orEmpty().takeIf { progress == null && !done }.orEmpty()
-    androidx.compose.material3.AlertDialog(
+    com.abrah.nightmare.ui.StudioDialog(
         onDismissRequest = { vm.dismissMissingModel() },
         title = {
             Text(
                 when {
+                    list != null -> stringResource(R.string.prompt_list_of, displayLabel)
                     done -> stringResource(R.string.model_ready, displayLabel)
                     knob != null -> stringResource(R.string.knob_needs_title, knob)
                     // ⚠ Not "this flow": a translate tap is not a Run.
                     m is HarnessViewModel.MissingModel.Translate ->
                         androidx.compose.ui.res.stringResource(R.string.translate_needs_title)
+                    // ⭐ The Chat's title names the Chat: Enhance's and Describe's is the engine's own name.
+                    engineFor != null && !engineFor.forChat -> displayLabel
                     m is HarnessViewModel.MissingModel.Describe ->
-                        androidx.compose.ui.res.stringResource(if (m.forEnhance) R.string.enhance_needs_title else R.string.describe_needs_title)
+                        androidx.compose.ui.res.stringResource(if (engineFor != null) R.string.chat_engine_title else if (m.forChat) R.string.chat_needs_title else if (m.forEnhance) R.string.enhance_needs_title else R.string.describe_needs_title)
                     else -> stringResource(R.string.model_needed_title)
                 }
             )
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                (m as? HarnessViewModel.MissingModel.Describe)?.failed?.takeIf { !done }?.let { Text(it) }
-                Text(
+                (m as? HarnessViewModel.MissingModel.Describe)?.takeIf { it.failed != null && !done }?.let { d ->
+                    com.abrah.nightmare.ui.ErrorNotice(d.failed!!, log = d.failedLog?.let { l -> { l } })
+                }
+                if (list == null || list.listed != null) Text(
                     when {
+                        list?.listed != null -> stringResource(R.string.prompt_list_needs_body, list.listed.count, size)
                         done && (knob != null || m is HarnessViewModel.MissingModel.Translate || m is HarnessViewModel.MissingModel.Describe) -> stringResource(R.string.model_downloaded)
                         done -> stringResource(R.string.model_downloaded_run)
+                        here != null -> stringResource(R.string.model_use_here_body, here.wantedLabel, displayLabel)
                         m is HarnessViewModel.MissingModel.Checkpoint && m.substitute && m.wanted.isNotBlank() ->
-                            stringResource(R.string.model_substitute_body, m.wanted, displayLabel, size)
+                            stringResource(R.string.model_substitute_body, m.wantedLabel, displayLabel, size)
                         // ⭐ The language pair by its NAME, not the enum's code,
                         // and a promise that the tap needs no repeating.
                         m is HarnessViewModel.MissingModel.Translate ->
@@ -1457,8 +1538,11 @@ internal fun MissingModelDialog(m: HarnessViewModel.MissingModel, vm: HarnessVie
                                 R.string.translate_needs_body,
                                 vm.translateRows[m.source]?.label ?: displayLabel, size,
                             )
+                        runs != null -> stringResource(R.string.chat_engine_body, runs, size)
                         m is HarnessViewModel.MissingModel.Describe ->
-                            androidx.compose.ui.res.stringResource(if (m.forEnhance) R.string.enhance_needs_body else R.string.describe_needs_body, vm.describeLabel(m.model), size)
+                            androidx.compose.ui.res.stringResource(if (m.forChat) R.string.chat_needs_body else if (m.forEnhance) R.string.enhance_needs_body else R.string.describe_needs_body, if (m.forChat) m.model.label else vm.describeLabel(m.model), size)
+                        // ⚠ Not over its moving bar (Hide, then Run).
+                        unfinished && progress == null -> stringResource(R.string.model_download_unfinished, displayLabel, size)
                         repair.isNotEmpty() -> androidx.compose.ui.res.stringResource(
                             R.string.repair_body, displayLabel, repair.joinToString(), size,
                         )
@@ -1468,32 +1552,35 @@ internal fun MissingModelDialog(m: HarnessViewModel.MissingModel, vm: HarnessVie
                         else -> stringResource(R.string.model_not_installed, displayLabel, size)
                     }
                 )
+                if (rollTells && list?.listed != null) Text(stringResource(R.string.roll_replaces))
                 if (progress != null) {
+                    // ⭐ No total while an archive unpacks: a moving bar and the phase, as the model's card has it. It read "0.00 of 0.00 GB".
+                    val sized = progress.total > 0
                     com.abrah.nightmare.ui.StudioLinearProgress(
-                        { progress.fraction },
+                        if (sized) ({ progress.fraction }) else null,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     val (done1, total1) = com.abrah.nightmare.ui.progressSizes(progress.done, progress.total, inGb)
+                    val phase = phaseText(androidx.compose.ui.platform.LocalContext.current, progress.phase)
                     Text(
-                        stringResource(R.string.model_download_progress, done1, total1, phaseText(androidx.compose.ui.platform.LocalContext.current, progress.phase)),
+                        if (sized) stringResource(R.string.model_download_progress, done1, total1, phase) else phase,
                         style = MaterialTheme.typography.bodySmall,
                     )
-                } else if (!done) {
+                } else if (!done && here == null && list == null) {
                     Text(stringResource(R.string.model_use_wifi), style = MaterialTheme.typography.bodySmall)
                 }
-                vm.modelError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                vm.modelError?.takeIf { list == null }?.let { com.abrah.nightmare.ui.ErrorNotice(it, reportable = true) }
             }
         },
         confirmButton = {
             when {
+                // ⚠ Only the index is being read: nothing to hide, and nothing to accept yet.
+                list != null && list.listed == null -> com.abrah.nightmare.ui.StudioOutlinedButton(onClick = { vm.dismissMissingModel() }) { Text(stringResource(R.string.cancel)) }
                 // ⚠ A translation or describe model has nothing to Run — the
                 // prompt it was fetched for is written the moment it lands.
                 done && (knob != null || m is HarnessViewModel.MissingModel.Translate || m is HarnessViewModel.MissingModel.Describe) ->
                     com.abrah.nightmare.ui.StudioButton(onClick = { vm.dismissMissingModel() }) { Text(stringResource(R.string.ok)) }
-                done -> com.abrah.nightmare.ui.StudioButton(onClick = {
-                    vm.dismissMissingModel()
-                    vm.runCanvasOrBatch()
-                }) { Text(stringResource(R.string.run)) }
+                done -> com.abrah.nightmare.ui.StudioButton(onClick = vm::runFromWindow) { Text(stringResource(R.string.run)) }
                 progress != null -> com.abrah.nightmare.ui.StudioButton(onClick = { vm.dismissMissingModel() }) {
                     Text(stringResource(R.string.model_hide))
                 }
@@ -1510,14 +1597,16 @@ internal fun MissingModelDialog(m: HarnessViewModel.MissingModel, vm: HarnessVie
                         Text(stringResource(R.string.model_not_now))
                     }
                 }
+                here != null -> com.abrah.nightmare.ui.StudioButton(onClick = { vm.useModelHere() }) { Text(stringResource(R.string.use)) }
                 else -> com.abrah.nightmare.ui.StudioButton(onClick = { vm.downloadMissingModel() }) {
                     Text(androidx.compose.ui.res.stringResource(if (repair.isNotEmpty()) R.string.repair else R.string.download))
                 }
             }
         },
         dismissButton = {
-            if (progress != null) {
-                com.abrah.nightmare.ui.StudioOutlinedButton(onClick = { vm.cancelModelInstall(); vm.dismissMissingModel() }) {
+            if (list != null && list.listed == null) Unit
+            else if (progress != null) {
+                com.abrah.nightmare.ui.StudioOutlinedButton(onClick = { vm.cancelMissingDownload(); vm.dismissMissingModel() }) {
                     Text(stringResource(R.string.model_cancel_download))
                 }
             } else if (!done && instead.isEmpty()) {
@@ -1912,17 +2001,17 @@ private fun PreviewSampling() = NightmareTheme {
  * says so; two checkpoints read "first +1"; "Loading" while a run is in flight, because a
  * backend launch (2.3–5 s) outlasts the 2 s poll.
  */
-internal fun shellLoadOf(l: HarnessViewModel.CanvasLoad, fallback: String): com.abrah.nightmare.ui.ShellLoad {
+internal fun shellLoadOf(l: HarnessViewModel.CanvasLoad, fallback: String, words: android.content.res.Resources): com.abrah.nightmare.ui.ShellLoad {
     val free = "%.1f".format(l.ramFreeBytes / 1e9)
     val total = "%.1f".format(l.ramTotalBytes / 1e9)
     val idleOr = if (l.running) com.abrah.nightmare.ui.LoadState.LOADING else com.abrah.nightmare.ui.LoadState.IDLE
     val (model, state) = when {
-        l.npuGraphs > 0 -> "${com.abrah.nightmare.npu.NpuFiles.LABEL} · ${l.npuGraphs} graph" +
-            (if (l.npuGraphs == 1) "" else "s") to com.abrah.nightmare.ui.LoadState.LOADED
+        l.npuGraphs > 0 -> "${com.abrah.nightmare.npu.NpuFiles.LABEL} · " +
+            words.getQuantityString(R.plurals.shell_graphs, l.npuGraphs, l.npuGraphs) to com.abrah.nightmare.ui.LoadState.LOADED
         l.resident != null -> l.resident to com.abrah.nightmare.ui.LoadState.LOADED
         !l.graphNeedsCheckpoint ->
             if (l.graphIsVideo) com.abrah.nightmare.npu.NpuFiles.LABEL to idleOr
-            else "no checkpoint needed" to com.abrah.nightmare.ui.LoadState.NONE
+            else words.getString(R.string.shell_no_checkpoint) to com.abrah.nightmare.ui.LoadState.NONE
         else -> {
             val names = l.graphModels
             val more = if (names.size > 1) " +${names.size - 1}" else ""

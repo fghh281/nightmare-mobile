@@ -1,5 +1,6 @@
 package com.abrah.nightmare
 
+import com.abrah.nightmare.canvas.opensWith
 import com.abrah.nightmare.Recommended.Role
 import com.abrah.nightmare.ui.ModelRow
 import com.abrah.nightmare.ui.recommendedRows
@@ -76,14 +77,14 @@ class RecommendedTest {
         }
     }
 
-    /** ⚠⚠ 1.6.469 said "edits your photos" on the 8 Gen 1, 8 Gen 2, 7+ Gen 3 and both 8s chips, whose Image edit flow is dimmed (A06-2). */
+    /** ⚠⚠ 1.6.469 said "edits your photos" on the 8 Gen 1, 8 Gen 2, 7+ Gen 3 and both 8s chips, whose Image edit flow is dimmed (A06-2). ⚠ On the 8 Gen 2 it opens for Fibo alone, so the card's own model decides. */
     @Test
     fun aCardSaysItEditsOnlyWhereTheEditFlowOpens() {
         val flow = com.abrah.nightmare.canvas.RECIPES.first { it.id == "flux_edit" }
         val says = DeviceProbe.SOC_TO_ARCH.mapNotNull { (soc, arch) ->
             val c = caps(soc, arch, 12)
             Recommended.picks(c).firstOrNull { it.role == Role.EDIT }?.let { p ->
-                assertEquals(soc, flow.runsOnDevice(c), Recommended.whatOf(p, c) == R.string.rec_what_edit)
+                assertEquals(soc, flow.opensWith(p.spec, c), Recommended.whatOf(p, c) == R.string.rec_what_edit)
                 soc to Recommended.whatOf(p, c)
             }
         }.toMap()
@@ -111,7 +112,7 @@ class RecommendedTest {
             assertEquals("$soc, not measured", listOf(fastest), ids(caps(soc, 68, 12, measured = false)))
             assertEquals("$soc, v73 measured", listOf(Role.QUALITY to "z_image_turbo", edit, anime, fastest), ids(caps(soc, 73, 12)))
         }
-        assertEquals("not a Snapdragon", emptyList<Any>(), ids(caps("MT6989", 68, 12).copy(qualcomm = false)))
+        assertEquals("not a Snapdragon: SD 1.5 on its CPU", listOf(fastest), ids(caps("MT6989", 68, 12).copy(qualcomm = false)))
     }
 
     /** ⚠ A time only for the chip it was measured on: the 8s, the 8 Gen 3 and the 8 Gen 1 have none of ours. */
@@ -144,8 +145,8 @@ class RecommendedTest {
 
     @Test
     fun theStartOffersTwoModelsOrNothing() {
-        assertEquals("moss_image_4step", Recommended.start(caps("SM8750", 79, 12))!!.quality.id)
-        assertEquals("z_image_turbo", Recommended.start(caps("SM8550", 73, 8))!!.quality.id)
+        assertEquals("moss_image_4step", Recommended.start(caps("SM8750", 79, 12))!!.quality!!.id)
+        assertEquals("z_image_turbo", Recommended.start(caps("SM8550", 73, 8))!!.quality!!.id)
         assertEquals(V1_MODEL, Recommended.start(caps("SM8450", 69, 8))!!.fastest.id)
         assertNull("the 888 has no second choice", Recommended.start(caps("SM8350", 68, 8)))
     }

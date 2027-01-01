@@ -26,9 +26,11 @@ data class AgentConfig(
     val instructions: String = "",
     /** ⚠ The provider and address the stored key was saved for ([KEY_FOR]); null with [hasKey] is this setup's own. */
     internal val keyBinding: String? = null,
+    /** ⭐ With [Provider.PHONE]: the provider's setup it was picked over, so going back finds its address and model too. */
+    val before: Cloud? = null,
 ) {
     /** ⚠ A local server may take no key; a cloud provider always does. */
-    val ready get() = baseUrl.isNotBlank() && model.isNotBlank() && (hasKey || provider == Provider.CUSTOM)
+    val ready get() = provider == Provider.PHONE || baseUrl.isNotBlank() && model.isNotBlank() && (hasKey || provider == Provider.CUSTOM)
 
     /**
      * ⭐ The stored key would be kept and sent for [provider] at [baseUrl] ([keyFor]'s rule, read without decrypting).
@@ -36,10 +38,24 @@ data class AgentConfig(
      */
     fun keySavedFor(provider: Provider, baseUrl: String): Boolean =
         hasKey && (keyBinding ?: binding(this.provider, this.baseUrl)) ==
-            binding(provider, if (provider == Provider.CUSTOM) baseUrl.trim() else provider.baseUrl)
+            binding(provider, addressOf(provider, baseUrl))
+
+    /** A provider's setup, without its key. */
+    data class Cloud(val provider: Provider, val baseUrl: String, val model: String)
 
     companion object {
         private const val FILE = "nightmare_agent"
+
+        /**
+         * ⭐ Pure: the address [provider] is asked at. [typed] is Other's, and one without "http://" gets it: "192.168.1.20:8080/v1"
+         * could be saved and then only said "bad provider address". ⚠ "https://" for all that is on the internet, an address in numbers too:
+         * the key goes with it ([com.abrah.nightmare.LocalNetwork.isNear]).
+         */
+        internal fun addressOf(provider: Provider, typed: String): String {
+            if (provider != Provider.CUSTOM) return provider.baseUrl
+            val plain = com.abrah.nightmare.Prefs.withScheme(typed, "http")
+            return if (com.abrah.nightmare.LocalNetwork.isNear(plain)) plain else com.abrah.nightmare.Prefs.withScheme(typed)
+        }
 
         private fun prefs(ctx: Context) = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -48,11 +64,14 @@ data class AgentConfig(
             val provider = Provider.of(p.getString("provider", null))
             return AgentConfig(
                 provider,
-                p.getString("base", null)?.takeIf { it.isNotBlank() } ?: provider.baseUrl,
+                // ⚠ One saved without its "http://", before Save completed it, is completed here.
+                p.getString("base", null)?.takeIf { it.isNotBlank() }?.let { if (provider == Provider.CUSTOM) addressOf(provider, it) else it } ?: provider.baseUrl,
                 p.getString("model", "").orEmpty(),
                 p.contains("key"),
                 p.getString("instructions", "").orEmpty(),
                 boundTo(p),
+                p.getString("before_provider", null)?.takeIf { provider == Provider.PHONE }
+                    ?.let { Cloud(Provider.of(it), p.getString("before_base", "").orEmpty(), p.getString("before_model", "").orEmpty()) },
             )
         }
 
@@ -63,18 +82,29 @@ data class AgentConfig(
          */
         fun save(ctx: Context, provider: Provider, baseUrl: String, model: String, key: String?, instructions: String) {
             val p = prefs(ctx)
-            val base = if (provider == Provider.CUSTOM) baseUrl.trim() else provider.baseUrl
+            val base = addressOf(provider, baseUrl)
             val e = p.edit()
                 .putString("provider", provider.name)
                 .putString("base", base)
                 .putString("model", model.trim())
                 .putString("instructions", instructions.trim())
             when {
+                provider == Provider.PHONE -> e.keepProviders(p)
                 key == null -> if (boundTo(p) != binding(provider, base)) e.remove("key").remove(KEY_FOR)
                 key.isBlank() -> e.remove("key").remove(KEY_FOR)
                 else -> e.putString("key", KeyVault.seal(key.trim())).putString(KEY_FOR, binding(provider, base))
             }
             e.apply()
+        }
+
+        /**
+         * ⭐⭐ Picking the phone's model never deletes or replaces a provider's key, by any path ([save], [useProfile]): it is sent none, and
+         * some providers show one once. The key stays under its provider's name, with that setup's address and model ([before]).
+         */
+        private fun android.content.SharedPreferences.Editor.keepProviders(p: android.content.SharedPreferences) {
+            boundTo(p)?.let { putString(KEY_FOR, it) }
+            val now = Provider.of(p.getString("provider", null))
+            if (now != Provider.PHONE) putString("before_provider", now.name).putString("before_base", p.getString("base", "")).putString("before_model", p.getString("model", ""))
         }
 
         fun key(ctx: Context): String {
@@ -86,7 +116,7 @@ data class AgentConfig(
         /** ⭐ The stored key, only when it was saved for [provider] at [baseUrl]; else "". */
         fun keyFor(ctx: Context, provider: Provider, baseUrl: String): String {
             val p = prefs(ctx)
-            val base = if (provider == Provider.CUSTOM) baseUrl.trim() else provider.baseUrl
+            val base = addressOf(provider, baseUrl)
             if (boundTo(p) != binding(provider, base)) return ""
             return p.getString("key", null)?.let { runCatching { KeyVault.open(it) }.getOrNull() }.orEmpty()
         }
@@ -95,12 +125,21 @@ data class AgentConfig(
 
         private fun binding(provider: Provider, base: String) = provider.name + "|" + base.trim().trimEnd('/')
 
+        /**
+         * ⭐ The [binding] stored for an Other's address without its "http://", completed as the address itself is ([addressOf]): the key
+         * stayed behind with the short one. ⚠ Another provider's is left as it is.
+         */
+        private fun completed(stored: String): String {
+            val own = Provider.CUSTOM.name + "|"
+            return if (stored.startsWith(own)) binding(Provider.CUSTOM, addressOf(Provider.CUSTOM, stored.removePrefix(own))) else stored
+        }
+
         /** ⚠ A key saved before [KEY_FOR] existed belongs to the setup it was saved with: the one stored now. */
         private fun boundTo(p: android.content.SharedPreferences): String? {
             if (!p.contains("key")) return null
-            p.getString(KEY_FOR, null)?.let { return it }
+            p.getString(KEY_FOR, null)?.let { return completed(it) }
             val provider = Provider.of(p.getString("provider", null))
-            return binding(provider, p.getString("base", null)?.takeIf { it.isNotBlank() } ?: provider.baseUrl)
+            return completed(binding(provider, p.getString("base", null)?.takeIf { it.isNotBlank() } ?: provider.baseUrl))
         }
 
         // ---- named setups (the user's choice, 2026-10-08) --------------------------------
@@ -111,14 +150,16 @@ data class AgentConfig(
         /** ⭐ The CURRENT setup saved under [name] — its sealed key copied, never decrypted. */
         fun saveProfile(ctx: Context, name: String) {
             val p = prefs(ctx)
+            // ⚠ The phone's setup carries no key: the one stored is another provider's.
+            val phone = p.getString("provider", null) == Provider.PHONE.name
             val entry = JSONObject()
                 .put("name", name.trim())
                 .put("provider", p.getString("provider", Provider.OPENROUTER.name))
                 .put("base", p.getString("base", ""))
                 .put("model", p.getString("model", ""))
                 .put("instructions", p.getString("instructions", ""))
-                .put("key", p.getString("key", null) ?: JSONObject.NULL)
-                .put(KEY_FOR, boundTo(p) ?: JSONObject.NULL)
+                .put("key", p.getString("key", null)?.takeUnless { phone } ?: JSONObject.NULL)
+                .put(KEY_FOR, boundTo(p)?.takeUnless { phone } ?: JSONObject.NULL)
             val kept = profileArray(ctx).let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
                 .filter { it.getString("name") != name.trim() }
             p.edit().putString("profiles", JSONArray(kept + entry).toString()).apply()
@@ -133,7 +174,9 @@ data class AgentConfig(
                 .putString("base", o.optString("base"))
                 .putString("model", o.optString("model"))
                 .putString("instructions", o.optString("instructions"))
-            if (o.isNull("key")) {
+            if (o.optString("provider") == Provider.PHONE.name) {
+                e.keepProviders(prefs(ctx))
+            } else if (o.isNull("key")) {
                 e.remove("key").remove(KEY_FOR)
             } else {
                 // ⚠ A setup saved before [KEY_FOR] existed: its key is its own provider's and address's.

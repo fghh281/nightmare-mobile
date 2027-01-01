@@ -248,4 +248,63 @@ N/A
         assertEquals(2 * PromptSources.CTX, PromptSources.ctxFor(PromptEnhance.ask(PromptEnhance.Target.MOSS, "a cat", 1, "word ".repeat(2500))))
         for (f in PromptEnhance.Instructions.entries) assertFalse("$f", PromptEnhance.builtIn(f).contains('\u2014'))
     }
+
+    /** ⭐ The flow says what the picture is for; a character reference and Text to image are no scene. */
+    @Test
+    fun theFlowsPictureAndWhatItIsFor() {
+        fun scene(id: String) = com.abrah.nightmare.canvas.RECIPES.first { it.id == id }.build().graph.let { g ->
+            PromptEnhance.sceneFor(g, g.nodes.first { it.type == "core.prompt" }.id)?.scene
+        }
+        assertEquals(null, scene("txt2img"))
+        assertEquals(PromptScene.IMAGE, scene("img2img"))
+        assertEquals(PromptScene.INPAINT, scene("inpaint"))
+        assertEquals(PromptScene.EDIT, scene("flux_edit"))
+        assertEquals(null, scene(com.abrah.nightmare.canvas.SNAPREF))
+        assertEquals("H3 keeps the words off its first frame", null, PromptEnhance.sceneFor(h3("image"), "prompt"))
+    }
+
+    /** ⭐ A character swap needs an Anima Inpaint with something masked. */
+    @Test
+    fun aSwapIsOfferedForAMaskInAnima() {
+        val g = com.abrah.nightmare.canvas.RECIPES.first { it.id == "inpaint" }.build().graph
+        val prompt = g.nodes.first { it.type == "core.prompt" }.id
+        val anima = com.abrah.nightmare.SdSampler.ALL.first { it.inpaint && it.family == com.abrah.nightmare.Family.ANIMA_DIT }.name
+        fun with(type: String?, ops: String) = g.copy(nodes = g.nodes.map { n ->
+            if (n.type !in com.abrah.nightmare.INPAINT_TYPES) n else n.copy(type = type ?: n.type, params = n.params + (com.abrah.nightmare.MaskNode.OPS to ops))
+        })
+        val tap = com.abrah.nightmare.MaskState(listOf(com.abrah.nightmare.MaskOp.Tap(.5f, .5f, 0))).encode()
+        assertEquals(anima, PromptEnhance.swapNode(with(anima, tap), prompt)?.type)
+        assertEquals("nobody masked", null, PromptEnhance.swapNode(with(anima, ""), prompt))
+        val other = com.abrah.nightmare.SdSampler.ALL.first { it.inpaint && it.family == com.abrah.nightmare.Family.SDXL }.name
+        assertEquals("another model", null, PromptEnhance.swapNode(with(other, tap), prompt))
+        // ⭐ Listed with a mask or without, with a photo's node or without; not for another model, and not over a picture another node draws.
+        fun from(type: String?) = with(anima, "").let { f -> f.copy(nodes = f.nodes.mapNotNull { n -> if (n.type != "core.image") n else type?.let { n.copy(type = it) } }) }
+        for (f in listOf(with(anima, tap), with(anima, ""), from(null))) assertEquals(anima, PromptEnhance.swapFlow(f, prompt)?.type)
+        for (f in listOf(with(other, tap), with(other, ""), from("core.output"))) assertEquals(null, PromptEnhance.swapFlow(f, prompt))
+    }
+
+    /** ⭐ The app says what the picture is, in the flow's own form; as warm as without one, so Try again differs. All of it fits the usual context. */
+    @Test
+    fun aPictureGoesWithTheAsk() {
+        for (s in PromptScene.entries) for (t in listOf(PromptEnhance.Target.PROSE, PromptEnhance.Target.TAGS, PromptEnhance.Target.MOSS)) {
+            val ask = PromptEnhance.ask(t, "replace her with a knight", 7, scene = s)
+            assertEquals("$s $t", PromptEnhance.ask(t, "x", 7).temp, ask.temp)
+            val slot = PromptSlot(t.instructions.kind, s)
+            assertTrue("$s $t", slot.builtIn.startsWith("The picture is ") && slot.builtIn in ask.system + ask.user)
+            // ⚠ The fixed words stand first with a person's own instructions and a picture too.
+            val own = PromptEnhance.ask(t, "a cat", 7, own = "Only the hat.", scene = s)
+            assertTrue("$s $t", own.system.startsWith("You expand ideas into prompts") && "Every person in a sexual or nude scene is an adult." in own.system)
+            // ⭐ What is sent is what the window shows, to the letter: the app's text and a person's own (the user, 2026-12-30).
+            for ((sent, shown) in listOf(ask to slot.builtIn, own to "Only the hat.")) {
+                val fixed = PromptEnhance.ask(t, "a cat", 7, own = "@", scene = s)
+                val idea = if (sent === ask) "replace her with a knight" else "a cat"
+                assertEquals("$s $t", fixed.system.replace("@", shown), sent.system)
+                assertEquals("$s $t", fixed.user.replace("@", shown).replace("The idea: a cat", "The idea: $idea"), sent.user)
+                assertEquals("$s $t: the picture sentence", if (sent === ask) 1 else 0, (sent.system + sent.user).split(s.picture).size - 1)
+            }
+            assertTrue(ask.user.endsWith("The idea: replace her with a knight"))
+            assertEquals("$s $t", PromptSources.CTX, PromptSources.ctxFor(ask, 1024))
+        }
+        assertFalse("no picture, no word of one", "The picture is" in PromptEnhance.ask(PromptEnhance.Target.TAGS, "a cat", 7, own = "Only the hat.").user)
+    }
 }

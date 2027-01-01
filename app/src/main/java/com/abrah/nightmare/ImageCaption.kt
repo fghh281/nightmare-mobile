@@ -27,6 +27,8 @@ interface DescribeModel {
     @get:androidx.annotation.StringRes
     val labelRes: Int
     val bytes: Long
+    /** ⭐ What a download brings now: [bytes], or the engine alone when the model's own files are here. */
+    fun fetchBytes(context: Context): Long = bytes
     val installed: Boolean
     val installId: String get() = "describe:$id"
     fun refresh(context: Context)
@@ -241,6 +243,7 @@ object ImageCaption : DescribeModel {
         idle.begin()
         try {
             val m = model(context) ?: return null
+            LastUse.mark(context, id)
             val t = System.nanoTime()
             val ids = generate(m, photo, length)
             val text = ByteLevel.decode(ids, m.vocab)
@@ -470,6 +473,7 @@ object ImageTagger : DescribeModel {
         idle.begin()
         try {
             val m = model(context) ?: return null
+            LastUse.mark(context, id)
             val t = System.nanoTime()
             val size = (m.session.inputInfo.values.first().info as TensorInfo).shape[1].toInt()
             val probs = OnnxTensor.createTensor(m.env, pixels(photo, size), longArrayOf(1, size.toLong(), size.toLong(), 3)).use { x ->
@@ -579,11 +583,15 @@ enum class DescribeMode(val model: DescribeModel, val vision: com.abrah.nightmar
     VLM_FLAWS(com.abrah.nightmare.vlm.VisionDescriber, com.abrah.nightmare.vlm.VisionPrompts.Style.FLAWS);
 
     /** ⭐ The text for [photo], or null. Blocking: the describe button and the harness both call it off the main thread. */
-    fun describe(context: Context, photo: Bitmap): String? = when (this) {
+    fun describe(
+        context: Context, photo: Bitmap,
+        /** ⭐ The vision modes alone: the person's own instructions ([com.abrah.nightmare.vlm.PromptStore]) and a Try again's seed. */
+        own: String? = null, seed: Int? = null,
+    ): String? = when (this) {
         TAGS -> ImageTagger.tags(context, photo)
         SHORT -> ImageCaption.caption(context, photo, ImageCaption.Length.SHORT)
         DETAILED -> ImageCaption.caption(context, photo, ImageCaption.Length.DETAILED)
-        VLM_PROSE, VLM_TAGS, VLM_LAYOUT, VLM_FLAWS -> com.abrah.nightmare.vlm.VisionDescriber.describe(context, photo, vision!!)
+        VLM_PROSE, VLM_TAGS, VLM_LAYOUT, VLM_FLAWS -> com.abrah.nightmare.vlm.VisionDescriber.describe(context, photo, vision!!, own, seed)
     }
 
     /**
@@ -598,7 +606,7 @@ enum class DescribeMode(val model: DescribeModel, val vision: com.abrah.nightmar
          * ([com.abrah.nightmare.vlm.VisionDescriber.offered]): 5 GB that an 8 GB phone cannot hold is no offer.
          */
         val models: List<DescribeModel> by lazy {
-            listOfNotNull(ImageCaption, ImageTagger, com.abrah.nightmare.vlm.VisionDescriber.takeIf { it.offered })
+            listOfNotNull(ImageCaption, ImageTagger, com.abrah.nightmare.vlm.VisionDescriber.takeIf { it.offered }, com.abrah.nightmare.vlm.PhoneChat.takeIf { it.offered })
         }
 
         /** ⭐ The vision chip's style for this prompt: tags, a MOSS layout, or sentences, by the checkpoint it feeds. */
@@ -623,8 +631,8 @@ enum class DescribeMode(val model: DescribeModel, val vision: com.abrah.nightmar
          * one ([PromptTokens.budgetFor]'s rule).
          */
         fun defaultFor(graph: Graph, promptNode: String): DescribeMode {
-            // ⭐ The vision model once it is downloaded: 5 GB fetched on purpose is the one the person wants.
-            if (com.abrah.nightmare.vlm.VisionDescriber.installed && com.abrah.nightmare.vlm.VisionDescriber.offered) {
+            // ⭐ The vision model once it is downloaded: 5 GB fetched on purpose is the one the person wants. ⚠ Without its engine too: the tap asks for that.
+            if (com.abrah.nightmare.vlm.VisionDescriber.filesHere && com.abrah.nightmare.vlm.VisionDescriber.offered) {
                 return visionFor(graph, promptNode)
             }
             return if (wiredSpecs(graph, promptNode).any { readsTags(it) }) TAGS else DETAILED

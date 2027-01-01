@@ -3,6 +3,7 @@ package com.abrah.nightmare.ui
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.layout.Column
@@ -104,7 +105,15 @@ fun LibraryScreen(
         ) {
             // ⭐⭐ Models and Flows as TWO CARDS at the top, the open one selected (the user, 2026-10-23: "go to Flows
             // from Models and vice versa, both cards on top and we can toggle"); each list's "+" after them.
-            if (tab != LibraryTab.RESULTS) Row(
+            // ⭐ Sideways they stand on the page's own line of pills ([LocalSheetHead]): two lines of heads took half the window.
+            val sideHead = if (!sideways || tab == LibraryTab.RESULTS) null else SheetHead(
+                lead = {
+                    LibraryToggleCard(null, stringResource(R.string.nav_models), tab == LibraryTab.MODELS, Modifier) { onTab(LibraryTab.MODELS) }
+                    LibraryToggleCard(null, stringResource(R.string.nav_flows), tab == LibraryTab.FLOWS, Modifier) { onTab(LibraryTab.FLOWS) }
+                },
+                trail = { if (tab == LibraryTab.MODELS) modelsAction?.invoke() else flowsAction?.invoke() },
+            )
+            if (sideHead != null) Unit else if (tab != LibraryTab.RESULTS) Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                 horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(Space.s),
@@ -125,11 +134,13 @@ fun LibraryScreen(
                 trailing = { resultsAction?.invoke() },
             )
             // ⚠ The list scrolls only the list — the sheet is pulled by its bar ([keepScrollInside]).
-            Column(Modifier.fillMaxWidth().weight(1f).padding(top = if (sideways && tab == LibraryTab.RESULTS) 0.dp else 8.dp).keepScrollInside()) {
-                when (tab) {
-                    LibraryTab.MODELS -> models()
-                    LibraryTab.FLOWS -> flows()
-                    LibraryTab.RESULTS -> results()
+            Column(Modifier.fillMaxWidth().weight(1f).padding(top = if (sideways) 0.dp else 8.dp).keepScrollInside()) {
+                androidx.compose.runtime.CompositionLocalProvider(LocalSheetHead provides sideHead) {
+                    when (tab) {
+                        LibraryTab.MODELS -> models()
+                        LibraryTab.FLOWS -> flows()
+                        LibraryTab.RESULTS -> results()
+                    }
                 }
             }
         }
@@ -219,33 +230,47 @@ fun LibraryScreen(
     }
 }
 
-/** ⭐ One of the Models / Flows cards at the top of the library sheet: [StudioCard], selected when it is open. */
+/** ⭐ One of the Models / Flows cards at the top of the library sheet, lit when it is open: 40dp, as the main button (the user, 2026-12-30). */
 @Composable
 internal fun LibraryToggleCard(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    /** ⭐ Null: the small one of a phone held sideways, as wide as its word. */
+    icon: androidx.compose.ui.graphics.vector.ImageVector?,
     label: String,
     selected: Boolean,
     modifier: Modifier,
     onClick: () -> Unit,
+) = Surface(
+    selected = selected, onClick = { if (!selected) onClick() }, modifier = modifier.heightIn(min = 40.dp).semantics { role = Role.Tab },
+    shape = RoundedCornerShape(Radius.control),
+    color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surfaceVariant,
+    border = BorderStroke(if (selected) 1.5.dp else 1.dp, if (selected) MaterialTheme.studio.accentText else MaterialTheme.colorScheme.outline),
 ) {
-    StudioCard(modifier, selected = selected, onClick = if (selected) null else onClick) {
-        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+    Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        if (icon != null) {
             androidx.compose.material3.Icon(
-                icon, contentDescription = null, modifier = Modifier.size(22.dp),
+                icon, contentDescription = null, modifier = Modifier.size(20.dp),
                 tint = if (selected) MaterialTheme.studio.accentText else MaterialTheme.colorScheme.onSurfaceVariant,
             )
             androidx.compose.foundation.layout.Spacer(Modifier.width(Space.s))
-            // ⚠ One line that ends in an ellipsis when it does not fit (a 360 dp phone at a large font), never a word
-            // broken mid-letter (review accessibility-and-small-screens-7).
-            Text(
-                label, style = MaterialTheme.typography.titleMedium, maxLines = 1,
-                softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
+        // ⚠ One line that ends in an ellipsis when it does not fit (a 360 dp phone at a large font), never a word
+        // broken mid-letter (review accessibility-and-small-screens-7).
+        Text(
+            label, style = MaterialTheme.typography.titleMedium, maxLines = 1,
+            softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
+
+/** ⭐ The logo alone, in the brand and in the main page's top row: its corners keep their share of its size. */
+@Composable
+internal fun BrandLogo(size: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier) = androidx.compose.foundation.Image(
+    painter = androidx.compose.ui.res.painterResource(com.abrah.nightmare.R.drawable.brand_logo),
+    contentDescription = null,
+    modifier = modifier.size(size).clip(RoundedCornerShape(size * 0.275f)),
+)
 
 /**
  * ⭐⭐⭐ **The logo and the wordmark, and the ONE place they are drawn.**
@@ -256,10 +281,10 @@ internal fun LibraryToggleCard(
  * must agree call the SAME function (`CLAUDE.md`); a second copy of a gradient,
  * a letter-spacing and a corner radius is a second copy that stops agreeing.
  *
- * ⚠ The canvas header is now its only caller (the library dropped it, 1.6.083).
+ * ⚠ The sidebar is now its only caller: the main page's top row has the logo alone ([BrandLogo]).
  */
 @Composable
-fun BrandMark(modifier: Modifier = Modifier, version: String = "") {
+fun BrandMark(modifier: Modifier = Modifier) {
     // ⚠⚠⚠ **The wordmark SHRINKS to the width it is given, and the icons beside
     // it never do.** Reported from the phone 2026-09-23 with a screenshot: the
     // canvas header drew save and ⓘ and no gear. At 28sp the mark and the
@@ -278,14 +303,10 @@ fun BrandMark(modifier: Modifier = Modifier, version: String = "") {
             fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
             letterSpacing = (-0.5).sp,
         )
-        val versionStyle = NoteTextStyle.copy(fontSize = 10.sp)
-        val versionW = if (version.isEmpty()) 0.dp else with(density) {
-            measurer.measure("v$version", versionStyle).size.width.toDp() + 12.dp
-        }
-        val room = maxWidth - 40.dp - 12.dp - versionW
+        val room = maxWidth - 40.dp - 12.dp
         // ⚠ Measured, not guessed from the width: a font-scale setting moves
         // the answer as much as the screen does.
-        val size = remember(room, base, version) {
+        val size = remember(room, base) {
             var sp = base.fontSize.value
             while (sp > 14f && with(density) {
                     measurer.measure("Nightmare", base.copy(fontSize = sp.sp)).size.width.toDp()
@@ -296,13 +317,7 @@ fun BrandMark(modifier: Modifier = Modifier, version: String = "") {
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
         ) {
-            androidx.compose.foundation.Image(
-                painter = androidx.compose.ui.res.painterResource(com.abrah.nightmare.R.drawable.brand_logo),
-                contentDescription = null,
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(11.dp)),
-            )
+            BrandLogo(40.dp)
             Text(
                 "Nightmare",
                 style = base.copy(
@@ -315,23 +330,32 @@ fun BrandMark(modifier: Modifier = Modifier, version: String = "") {
                 maxLines = 1,
                 softWrap = false,
             )
-            // ⭐⭐ **The build, drawn HERE** — so the canvas and the library cannot
-            // disagree about where it sits or what it looks like. The user's call,
-            // 2026-09-22: it is wanted on both, with the `v`.
-            // ⚠ The `v` is added here rather than stored in `versionName`, which
-            // Android compares numerically and a tag is cut from (`CLAUDE.md`).
-            if (version.isNotEmpty()) {
-                Text(
-                    "v$version",
-                    style = versionStyle,
-                    maxLines = 1,
-                    softWrap = false,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                )
-            }
         }
     }
 }
+
+/** ⭐ What a sheet held sideways puts on its page's line of pills: [lead] before them, [trail] at the end ([HeadLine]). */
+class SheetHead(val lead: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit, val trail: (@Composable () -> Unit)? = null)
+
+/** ⭐ [LibraryScreen]'s, for the page inside it; null upright. ⚠ The page must draw it: it holds the way to the other list. */
+internal val LocalSheetHead = androidx.compose.runtime.compositionLocalOf<SheetHead?> { null }
+
+/** ⭐ A line of [pills], alone or with a [SheetHead] round it. The pills get what is left and scroll. */
+@Composable
+internal fun HeadLine(head: SheetHead?, pills: @Composable (Modifier) -> Unit) {
+    if (head == null) return pills(Modifier.fillMaxWidth())
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+    ) {
+        head.lead(this)
+        pills(Modifier.weight(1f))
+        head.trail?.invoke()
+    }
+}
+
+/** ⭐ True on a page that a sideways swipe turns ([SwipeTabs]): a slider on it has to hold its finger against the pages. */
+internal val LocalSwipedSideways = androidx.compose.runtime.compositionLocalOf { false }
 
 /**
  * ⭐ A **pill** row over a swipeable pager, for a list that splits by family.
@@ -381,6 +405,12 @@ fun SwipeTabs(
     dividerBefore: Int? = null,
     /** ⭐ Space before the first pill — the Nodes view's card lines its pills up with its fields. */
     edge: androidx.compose.ui.unit.Dp = 4.dp,
+    /** ⭐ What stands on the pills' own line, before and after them: a phone held sideways has no line to spare for a title. */
+    head: SheetHead? = null,
+    /** ⭐ The pills of Models ([Pill]), for a list that has its search and its choices under them ([browserTop]): Flows. */
+    browser: Boolean = false,
+    /** ⚠ False hides the pills and keeps the page as it is, its focus included. */
+    pills: Boolean = true,
     page: @Composable (Int) -> Unit,
 ) {
     val state = rememberPagerState(initialPage = initialPage, pageCount = { labels.size })
@@ -415,9 +445,9 @@ fun SwipeTabs(
         // on the Upscalers and Video tabs, and as text that does not fit.
         // ⇒ One line, one weight whether selected or not (colour carries the
         // selection), and room to scroll instead of room to squeeze.
-        androidx.compose.foundation.lazy.LazyRow(
+        if (pills) HeadLine(head) { pills -> androidx.compose.foundation.lazy.LazyRow(
             state = row,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = pills,
             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = edge),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -437,7 +467,8 @@ fun SwipeTabs(
                     )
                 }
                 // ⭐ A selectable tab, so TalkBack hears which is open, not only the colour (review accessibility-and-small-screens-3).
-                Surface(
+                if (browser) Pill(label, on, Modifier.semantics { role = Role.Tab }) { scope.launch { state.animateScrollToPage(i) } }
+                else Surface(
                     selected = on,
                     onClick = { scope.launch { state.animateScrollToPage(i) } },
                     modifier = Modifier.semantics { role = Role.Tab },
@@ -474,7 +505,7 @@ fun SwipeTabs(
                 }
                 }
             }
-        }
+        } }
         // ⚠⚠ **`key(i)`, or a page inherits the scroll of the one before it.**
         // A pager REUSES composition slots between pages, so the `LazyListState`
         // a `LazyColumn` remembers is handed to whichever page lands in that
@@ -491,7 +522,7 @@ fun SwipeTabs(
             modifier = Modifier.fillMaxWidth().then(if (fillHeight) Modifier.weight(1f) else Modifier),
             verticalAlignment = androidx.compose.ui.Alignment.Top,
         ) { i ->
-            key(i) { page(i) }
+            key(i) { androidx.compose.runtime.CompositionLocalProvider(LocalSwipedSideways provides true) { page(i) } }
         }
     }
 }

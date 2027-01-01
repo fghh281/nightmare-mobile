@@ -1,5 +1,6 @@
 package com.abrah.nightmare.ui
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.IconButton
@@ -23,7 +25,6 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,7 +36,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -48,8 +48,7 @@ import kotlinx.coroutines.delay
  * Every icon button in the app is a [HintIconButton], [HintFilledIconButton] or [HintFilterChip], and anything else that is
  * only an icon calls [iconHint] and [IconHintBubble]. ⚠ Never Material's own: `IconHintTest` reads the source and fails on one.
  * [text] is also the screen reader's, so an icon inside has `contentDescription = null`.
- * ⭐ The one exception is a button whose hold opens its settings ([HintIconButton]'s `onHold`, the prompt's sparkle): the window
- * says the hint as its title, and a screen reader gets the hold as a named action.
+ * ⚠ No button does anything else on a hold (the user, 2026-12-29: the sparkle's window behind one was found by nobody).
  */
 @Stable
 class IconHint(val text: String) {
@@ -61,12 +60,10 @@ class IconHint(val text: String) {
 fun rememberIconHint(text: String): IconHint = remember(text) { IconHint(text) }
 
 /** ⚠ Goes BEFORE the clickable: it watches the finger first, and takes the release after a hold so that it presses nothing. */
-fun Modifier.iconHint(hint: IconHint, onHold: (() -> Unit)? = null, holdLabel: String? = null): Modifier = composed {
+fun Modifier.iconHint(hint: IconHint): Modifier = composed {
     val haptic = LocalHapticFeedback.current
-    val hold = rememberUpdatedState(onHold)
     semantics {
         contentDescription = hint.text
-        if (onHold != null) onLongClick(holdLabel) { onHold(); true }
     }.pointerInput(hint) {
         awaitEachGesture {
             awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -76,8 +73,8 @@ fun Modifier.iconHint(hint: IconHint, onHold: (() -> Unit)? = null, holdLabel: S
             }
             if (ended != null) return@awaitEachGesture
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            val opens = hold.value
-            if (opens != null) opens() else { hint.held = true; hint.shown = true }
+            hint.held = true
+            hint.shown = true
             try {
                 do {
                     val e = awaitPointerEvent(PointerEventPass.Initial)
@@ -121,12 +118,17 @@ private const val HINT_STAYS_MS = 1_500L
  * gives a tap beside it to the nearest one, up to the same 48dp. With no size of its own it is laid out 48dp, as before.
  */
 @Composable
-private fun OwnTarget(content: @Composable () -> Unit) =
+internal fun OwnTarget(content: @Composable () -> Unit) =
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified, content = content)
 
-private fun Modifier.iconTarget() = sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+/** ⚠ In a low field it is as high as the field ([FieldHeight]): the ✕ that comes with the first letter made the search box 4dp higher. */
+@Composable
+private fun Modifier.iconTarget(): Modifier {
+    val least = LocalMinimumInteractiveComponentSize.current.takeIf { it == fieldHeight() } ?: 48.dp
+    return sizeIn(minWidth = 48.dp, minHeight = least)
+}
 
-/** ⭐ THE icon button: Material's, plus its [hint]. The same parameters, so a call is a rename. */
+/** ⭐ THE icon button: Material's, plus its [hint]. The same parameters, so a call is a rename. ⚠ [shape] cuts the content too: a round one took ☰'s corner. */
 @Composable
 fun HintIconButton(
     onClick: () -> Unit,
@@ -134,18 +136,23 @@ fun HintIconButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     colors: IconButtonColors = IconButtonDefaults.iconButtonColors(),
-    /** ⭐ What a hold opens in place of the hint's bubble; [holdLabel] names it for a screen reader. */
-    onHold: (() -> Unit)? = null,
-    holdLabel: String? = null,
+    shape: Shape = IconButtonDefaults.standardShape,
     content: @Composable () -> Unit,
 ) {
     val h = rememberIconHint(hint)
-    val m = modifier.iconTarget().iconHint(h, onHold, holdLabel)
+    val m = modifier.iconTarget().iconHint(h)
     OwnTarget {
-        if (LocalMaterial3.current) IconButton(onClick, IconButtonDefaults.shapes(), m, enabled, colors) { content(); IconHintBubble(h) }
-        else IconButton(onClick, m, enabled, colors) { content(); IconHintBubble(h) }
+        if (LocalMaterial3.current) IconButton(onClick, IconButtonDefaults.shapes(shape = shape), m, enabled, colors) { content(); IconHintBubble(h) }
+        else IconButton(onClick, m, enabled, colors, shape = shape) { content(); IconHintBubble(h) }
     }
 }
+
+/** ⭐ An icon button with the edge of the list button it stands beside ([browserTop]): the (i) of a family, Mr.J's refresh. */
+@Composable
+internal fun HintOutlinedIconButton(onClick: () -> Unit, hint: String, modifier: Modifier = Modifier, content: @Composable () -> Unit) = HintIconButton(
+    onClick, hint, modifier.border(1.dp, MaterialTheme.studio.controlBorder, RoundedCornerShape(Radius.card)),
+    colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.studio.accentText), content = content,
+)
 
 @Composable
 fun HintFilledIconButton(

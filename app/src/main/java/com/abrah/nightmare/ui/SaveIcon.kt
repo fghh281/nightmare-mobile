@@ -2,6 +2,7 @@ package com.abrah.nightmare.ui
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.dp
@@ -238,6 +239,17 @@ private fun glyph(name: String, path: String): ImageVector = ImageVector.Builder
     build()
 }
 
+/** ⭐ Back out of a full-screen picture: an arrow that turns round (the user, 2026-12-31), as heavy and as high as the eye beside it. */
+val BackCurvedIcon: ImageVector by lazy {
+    ImageVector.Builder("BackCurved", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f, autoMirror = true).run {
+        addPath(
+            pathData = PathParser().parsePathString("M7 4.7L2.7 9L7 13.3M2.7 9H16.2A4.8 4.8 0 0 1 16.2 18.6H11.4").toNodes(),
+            stroke = SolidColor(Color.White), strokeLineWidth = 2f,
+        )
+        build()
+    }
+}
+
 /** Models — stacked layers. */
 val ModelsIcon: ImageVector by lazy {
     glyph("Models", "M11.99 18.54l-7.37-5.73L3 14.07l9 7 9-7-1.63-1.27-7.38 5.74zM12 16l7.36-5.73L21 9l-9-7-9 7 1.63 1.27L12 16z")
@@ -274,6 +286,17 @@ val SwapIcon: ImageVector by lazy {
     glyph("Swap", "M6.99 11L3 15l3.99 4v-3H14v-2H6.99v-3zM21 9l-3.99-4v3H10v2h7.01v3L21 9z")
 }
 
+/** ⭐ ☰ of the main page, wider and stronger than Material's (the user, 2026-12-30: "the sidebar 3 lines can be bigger"): the build stands under it. */
+val MenuIcon: ImageVector by lazy {
+    ImageVector.Builder("MenuLines", defaultWidth = 24.dp, defaultHeight = 16.dp, viewportWidth = 24f, viewportHeight = 16f).run {
+        addPath(
+            pathData = PathParser().parsePathString("M1.3 1.6H22.7M1.3 8H22.7M1.3 14.4H22.7").toNodes(),
+            stroke = SolidColor(Color.White), strokeLineWidth = 2.5f, strokeLineCap = StrokeCap.Round,
+        )
+        build()
+    }
+}
+
 /** ⭐ The mask editor's mask picture (GitHub #179): Material's `Image` glyph. */
 val MaskPictureIcon: ImageVector by lazy {
     glyph("MaskPicture", "M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z")
@@ -282,6 +305,8 @@ val ChevronDownIcon: ImageVector by lazy { glyph("ChevronDown", "M16.59 8.59L12 
 
 /** ⤢ Open in full: a prompt box's full-screen editor (Material `open_in_full`). */
 val OpenInFullIcon: ImageVector by lazy { glyph("OpenInFull", "M21 11V3h-8l3.29 3.29-10 10L3 13v8h8l-3.29-3.29 10-10z") }
+
+val MinusIcon: ImageVector by lazy { glyph("Minus", "M5 11h14v2H5z") }
 
 /** Collapse — a chevron up. */
 val ChevronUpIcon: ImageVector by lazy { glyph("ChevronUp", "M12 8l-6 6 1.41 1.41L12 10.83l4.59 4.58L18 14z") }

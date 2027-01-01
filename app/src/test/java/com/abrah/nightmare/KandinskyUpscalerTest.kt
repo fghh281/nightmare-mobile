@@ -1,9 +1,11 @@
 package com.abrah.nightmare
 
 import android.graphics.Bitmap
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import java.io.ByteArrayOutputStream
 import java.io.File
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -36,6 +38,7 @@ class KandinskyUpscalerTest {
         DeviceProbe.measuredForTest(null)
         for (s in UpscaleSlot.entries) Prefs.setUpscalerForTest(s, null)
         BackendProcess.modelsDir(ctx).deleteRecursively()
+        DitEngine.dir(ctx).deleteRecursively()
         UpscalerCatalog.refresh(ctx)
         DeviceProbe.hmxI8BadForTest(false)
     }
@@ -49,6 +52,10 @@ class KandinskyUpscalerTest {
         install(spec.id, "upscaler.gguf")
         sparseFile(File(spec.dir(ctx), spec.decoder!!.name), spec.decoder!!.bytes)
         UpscalerCatalog.refresh(ctx)
+        // ⚠ Its engine too, or every run here downloads the real one: 23 MB, and a 404 for one that is not published yet.
+        sparseFile(DitEngine.file(ctx), DitEngine.FILE_BYTES)
+        File(DitEngine.dir(ctx), ".dit-engine").writeText(DitEngine.URL)
+        assertTrue(DitEngine.isInstalled(ctx))
     }
 
     @Test
@@ -66,8 +73,35 @@ class KandinskyUpscalerTest {
         fun runs(soc: String, arch: Int) = spec.buildFor(DeviceProbe.Caps(arch, 8, measured = true, soc = soc)) != null
         assertTrue("8 Elite", runs("SM8750", 79))
         assertTrue("8 Gen 3", runs("SM8650", 75))
-        assertFalse("8 Gen 2", runs("SM8550", 73))
+        assertTrue("8 Gen 2", runs("SM8550", 73))
+        for (soc in listOf("SM8635", "SM8735", "SM7675")) assertFalse("$soc: no other v73 chip", runs(soc, 73))
         assertFalse("8 Gen 1", runs("SM8450", 69))
+    }
+
+    /** ⭐ 12 GB and up, as Krea 2 there; and not where this phone's own self-test found its fp16 wrong. */
+    @Test
+    fun anEightGen2TakesItWith12GbAndARightUnit() {
+        fun gen2(ram: Long) = DeviceProbe.Caps(73, 8, measured = true, soc = "SM8550", ramBytes = ram)
+        assertFalse("8 GB", spec.runsOn(gen2(7_400L shl 20)))
+        assertTrue("12 GB", spec.runsOn(gen2(11_200L shl 20)))
+        assertTrue("by its name", spec.buildFor(gen2(11_200L shl 20))!!.gen2RunsOn(gen2(11_200L shl 20)))
+        assertFalse("not on an 8 Gen 3", spec.builds.single().gen2RunsOn(DeviceProbe.Caps(75, 8, measured = true, soc = "SM8650")))
+        assertEquals(3_600_000, Ops.restoreTimeoutMs(gen2(0)))
+        assertEquals(1_800_000, Ops.restoreTimeoutMs(DeviceProbe.Caps(75, 8, measured = true, soc = "SM8650")))
+        DeviceProbe.hmxBadForTest(true)
+        try { assertFalse("its fp16 failed the self-test", spec.runsOn(gen2(0))) } finally { DeviceProbe.hmxBadForTest(false) }
+    }
+
+    /** ⭐ Each chip starts in what the S25 held to it was looked at in (2026-12-30). */
+    @Test
+    fun belowV79ItIsLoadedInParts() {
+        fun env(soc: String, arch: Int) = BackendProcess.restorerEnv(DeviceProbe.Caps(arch, 8, measured = true, soc = soc), false)
+        assertEquals(
+            mapOf("GGML_HEXAGON_OPFUSION" to "0", "NM_RESTORE_MAX_VRAM" to "1", "GGML_HEXAGON_OPFILTER" to "CONV_2D_UPSCALE|CONCAT|SWIGLU|SITU"),
+            env("SM8550", 73),
+        )
+        assertEquals(mapOf("GGML_HEXAGON_W8A8" to "1", "GGML_HEXAGON_OPFUSION" to "0", "NM_RESTORE_MAX_VRAM" to "1"), env("SM8650", 75))
+        assertTrue("the backend in this tree reads it", "NM_RESTORE_MAX_VRAM" in File("../backend/src/main.cpp").readText())
     }
 
     /** ⚠ It ran with none of these until 2026-12-29: another mode than the one looked at on a phone. */
@@ -104,15 +138,17 @@ class KandinskyUpscalerTest {
 
     private class Host(val base: OpHost = BackendHost) : OpHost by base {
         val asked = mutableListOf<Int>()
+        val creative = mutableListOf<Int>()
         var quick = 0
         override suspend fun residentHandles(): Set<String>? = emptySet()
         override suspend fun upscale(rgb: ByteArray, width: Int, height: Int, upscalerPath: String): Ops.Result<Ops.Upscaled> {
             quick++; return Ops.Result.Err(501, "no")
         }
         override suspend fun restore(
-            rgb: ByteArray, width: Int, height: Int, upscalerPath: String, factor: Int, onProgress: (Ops.Progress) -> Unit,
+            rgb: ByteArray, width: Int, height: Int, upscalerPath: String, factor: Int, creativity: Int, onProgress: (Ops.Progress) -> Unit,
         ): Ops.Result<Ops.Upscaled> {
             asked += factor
+            creative += creativity
             onProgress(Ops.Progress(1, 3, 10))
             val out = ByteArrayOutputStream()
             Bitmap.createBitmap(width * factor, height * factor, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.JPEG, 90, out)
@@ -153,5 +189,63 @@ class KandinskyUpscalerTest {
         val r = Executor(host, android = ctx, switchKey = { true }, upscaleServer = { false }).run(MediaOutputNode.upscaleGraph(picture(), spec.id, 2))
         assertTrue(r.runs.any { it.outcome == Outcome.FAILED && "engine of its own" in it.detail })
         assertTrue(host.asked.isEmpty())
+    }
+
+    /** ⭐ GitHub #235: what the node says reaches the backend, 4 when it says nothing. ⚠ Both halves ship together: an older backend is silent. */
+    @Test
+    fun theCreativityReachesTheBackend() = runBlocking {
+        installKandinsky()
+        val host = Host()
+        for ((set, sent) in listOf(4 to 4, 0 to 0, 8 to 8)) {
+            val g = MediaOutputNode.upscaleGraph(picture(), spec.id, 2, set)
+            assertEquals("not written at its own 4", set != 4, MediaOutputNode.CREATIVITY in g.byId.getValue("upscale").params)
+            assertNull(Executor(host, android = ctx, switchKey = { true }, upscaleServer = { true }).run(g).error)
+            assertEquals(sent, host.creative.last())
+        }
+        assertTrue("the backend in this tree reads it", "X-Upscaler-Creativity" in File("../backend/src/main.cpp").readText())
+        for (v in listOf(0, 4, 8)) assertEquals("and the app sends it", mapOf("X-Upscaler-Factor" to "4", "X-Upscaler-Creativity" to "$v"), Ops.restoreAsks(4, v))
+    }
+
+    /** ⭐ Upscale on a canvas picture writes the chosen value into its Output node, and none for an upscaler that does not read it. */
+    @Test
+    fun aCanvasPictureHandsItsCreativityToTheNode() {
+        installKandinsky()
+        install("upscaler_realistic", "upscaler.bin")
+        val vm = HarnessViewModel(ApplicationProvider.getApplicationContext())
+        try {
+            fun after(id: String, creativity: Int): Map<String, String> {
+                val g = Graph(listOf(Node("photo", LoadImageNode.name), Node("out", MediaOutputNode.name, inputs = sources("media" to "photo"))))
+                vm.updateCanvas(com.abrah.nightmare.canvas.CanvasState(com.abrah.nightmare.canvas.Workflow(g, emptyMap())))
+                vm.upscaleFromNode("out", id, 4, creativity)
+                return vm.canvas.workflow.graph.byId.getValue("out").params
+            }
+            for (v in listOf(0, 8)) assertEquals("$v", after(spec.id, v)[MediaOutputNode.CREATIVITY])
+            assertNull(after("upscaler_realistic", 8)[MediaOutputNode.CREATIVITY])
+        } finally {
+            vm.viewModelScope.cancel(); RunLock.release(BackendIdle.CANVAS); Backend.abortInFlight(); BackendIdle.resetForTest(); RunWakeLock.resetForTest()
+        }
+    }
+
+    /** ⭐ Another creativity is another picture; for an upscaler that does not read it, and at 4, nothing changes. */
+    @Test
+    fun theCreativityIsPartOfTheLook() {
+        fun key(id: String, c: String?) =
+            PostSteps.upscaleKey(mapOf(MediaOutputNode.UPSCALE to "true", MediaOutputNode.UPSCALER to id, MediaOutputNode.SCALE to "2x") + listOfNotNull(c?.let { MediaOutputNode.CREATIVITY to it })) { it }
+        assertEquals("${spec.id}_2", key(spec.id, null))
+        assertEquals(key(spec.id, null), key(spec.id, "4"))
+        assertEquals("${spec.id}_2_c7", key(spec.id, "7"))
+        assertEquals("upscaler_realistic_2", key("upscaler_realistic", "7"))
+        assertTrue(MediaOutputNode.CREATIVITY in PostSteps.KEYS)
+    }
+
+    /** ⭐ Offered where the chosen button runs Kandinsky, and nowhere else. */
+    @Test
+    fun onlyKandinskyTakesACreativity() {
+        installKandinsky()
+        install("upscaler_realistic", "upscaler.bin")
+        assertTrue(UpscalerChoice.takesCreativity(ctx, spec.id))
+        assertTrue(!UpscalerChoice.takesCreativity(ctx, UpscaleSlot.entries.first().id))
+        Prefs.setUpscalerForTest(UpscaleSlot.entries.first(), spec.id)
+        assertTrue(UpscalerChoice.takesCreativity(ctx, UpscaleSlot.entries.first().id))
     }
 }

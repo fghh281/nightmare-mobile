@@ -36,6 +36,8 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -151,6 +153,8 @@ fun MaskEditor(
     viewKey: Any? = source,
     /** ⭐⭐ Non-null on an OBJECT layer: select, move, resize, turn — no painting. */
     objects: ObjectLayerEdit? = null,
+    /** ⭐ A pose, clear around it, over everything: the masked person is exactly where it lies ([com.abrah.nightmare.AnimaPose]). */
+    skeleton: ImageBitmap? = null,
 ) {
     // ⚠⚠⚠ **The callbacks are read FRESH.** They are called from inside a
     // `pointerInput` that restarts only on the brush size and the tool, so it
@@ -172,6 +176,7 @@ fun MaskEditor(
     // photo would put the mask somewhere arbitrary.
     var zoom by remember(viewKey) { mutableFloatStateOf(1f) }
     var pan by remember(viewKey) { mutableStateOf(Offset.Zero) }
+    val frameWas = remember(viewKey) { floatArrayOf(0f) }
 
     /**
      * Screen point -> normalised image coordinate, undoing the view transform.
@@ -294,8 +299,7 @@ fun MaskEditor(
     // ⚠⚠ Fit the WINDOW and centre, by [CropEditor]'s own rule and constants —
     // it filled the width alone, so in the inpaint popup the Mask tab drew the
     // picture a different size and position from the Crop tab (2026-09-17).
-    val screenH = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp
-    val cap = (screenH * HEIGHT_SHARE).coerceAtLeast(MIN_FRAME)
+    val cap = editorCap()
     androidx.compose.foundation.layout.BoxWithConstraints(
         modifier.fillMaxWidth(),
         contentAlignment = androidx.compose.ui.Alignment.Center,
@@ -312,6 +316,8 @@ fun MaskEditor(
             // stores y = 0.167 rather than 0, and the mask sent to the model
             // does not match what was painted.
             .aspectRatio(aspect)
+            .testTag("mask-picture")
+            .onSizeChanged { pan = pan.inFrame(frameWas[0], it.width.toFloat()); frameWas[0] = it.width.toFloat() }
             .clip(RoundedCornerShape(8.dp))
             // ⚠⚠ ONE handler for every touch, and the FINGER COUNT decides:
             //   1 finger  -> paint, and the scrolling sheet never sees it
@@ -565,6 +571,7 @@ fun MaskEditor(
             // ⭐ The locked padding, ABOVE the painting and inside the zoom layer
             // so it moves with the picture.
             padding?.let { p -> Canvas(Modifier.fillMaxSize()) { drawPadding(p) } }
+            skeleton?.let { Image(bitmap = it, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
         }
     }
     }

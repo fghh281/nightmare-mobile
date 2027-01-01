@@ -52,6 +52,13 @@ object BackendProcess {
     internal fun vPredictionArgs(model: File): List<String> =
         if (File(model, V_PRED_MARKER).isFile) listOf("--use_v_pred") else emptyList()
 
+    /** ⭐ Another model's folder [dir] as [spec] launches from it: without what would make another model of it ([ModelSpec.notMineIn]). */
+    internal fun lentDir(context: Context, spec: ModelSpec?, dir: File, link: (File, File) -> Unit = SharedFiles::symlink): File {
+        val without = spec?.notMineIn(dir).orEmpty()
+        return if (without.isEmpty()) runCatching { SharedFiles.launchDir(context, dir) }.getOrDefault(dir)
+        else SharedFiles.launchDirWithout(context.filesDir, dir, without, link)
+    }
+
     internal fun modelLaunchArgs(backendType: String, model: File): List<String> = buildList {
         add("--type"); add(backendType)
         add("--model_dir"); add(model.absolutePath)
@@ -94,6 +101,9 @@ object BackendProcess {
     /** ⭐ Engine `dit/211`: Q4_1 weights through INT8 HMX too. Wan alone sets it ([hmxEnv]). */
     const val W8A8_Q4_1_KEY = "GGML_HEXAGON_W8A8_Q4_1"
 
+    /** ⭐ The families measured with it: Wan's DiT, and both Ideograms, whose text encoder has four Q4_1 weights. */
+    private val Q4_1_IN_INT8 = setOf(Family.WAN, Family.IDEOGRAM, Family.IDEOGRAM46)
+
     /**
      * ⭐ Engine `dit/240`: "0" builds Qwen Image 2.1's blocks from separate ops, as every engine before it did. INT8 needs the fused ones;
      * 16-bit keeps the old graph, so an NPU pick draws the earlier picture at the same seed and a chip below v75 runs nothing new.
@@ -121,17 +131,45 @@ object BackendProcess {
     internal fun qwenFusedEnv(spec: ModelSpec?, int8: Boolean): Map<String, String> =
         if (spec?.family == Family.QWEN21 && !int8) mapOf(QWEN21_FUSED_KEY to "0") else emptyMap()
 
+    /** ⭐ Pure: a `krea2` launch whose pictures are references, not a start picture ([NATIVE_EDIT_KEY]). ⚠ Not Ideogram 4, which reads none. */
+    internal fun nativeEdit(family: Family?, plainStart: Boolean): Boolean =
+        family == Family.FLUX3 || family == Family.IDEOGRAM46 || family == Family.KREA2_EDIT || (family == Family.H3IMAGE && !plainStart)
+    internal const val NATIVE_EDIT_KEY = "NM_DIT_NATIVE_EDIT"
+
+    /**
+     * ⭐ How the engine reads the picture of a Krea edit (`dit/324`, `dit/330`): as its LoRA was trained. ⚠ Boost 1 for both: at 2 the Identity LoRA kept no more of
+     * a face over 7 scenes (rented A40, 2027-01-01), held on to the photo's old background, and costs the NPU a table of tokens x tokens.
+     */
+    internal const val REF_ARGS_KEY = "NM_DIT_REF_ARGS"
+    internal fun refArgs(spec: ModelSpec?): String? =
+        spec?.takeIf { it.family == Family.KREA2_EDIT }?.let { "preset=krea2_edit,ref_boost=1" }
+
     /** ⭐ Pure: the fused blocks of a [DitRoute.INT8_PICKS] model, on in [int8] alone. */
     internal fun fusedEnv(spec: ModelSpec?, int8: Boolean): Map<String, String> = when {
         !int8 || spec?.id !in DitRoute.INT8_PICKS -> emptyMap()
         spec?.family == Family.FLUX3 -> mapOf(FLUX3_FUSED_KEY to "1")
+        spec?.family == Family.IDEOGRAM46 || spec?.family == Family.IDEOGRAM -> emptyMap()  // their own chips: [ideogramFusedEnv]
         spec?.family == Family.H3IMAGE -> emptyMap()  // fused in fp16 too, by [h3FusedEnv]
+        spec?.family == Family.KREA2_EDIT -> emptyMap()  // Krea 2's blocks are fused in the engine as they are
         else -> mapOf(FIBO2_FUSED_KEY to "1")
     }
 
-    /** ⭐ Pure: a chip somebody measured or the table names, v79, with fp16 HMX, whose fusions work: what the S25's runs speak for. */
-    private fun likeTheS25(caps: DeviceProbe.Caps, noFusion: Boolean): Boolean =
-        caps.qualcomm && !caps.ditNoHmx && !noFusion && caps.arch == 79 && (caps.measured || caps.soc.uppercase() in DeviceProbe.SOC_TO_ARCH)
+    /**
+     * ⭐ Pure: engine `dit/317`, Ideogram 4.6's blocks from fused ops, in INT8 on v79 and v75. Measured on the S25 (2026-12-31, 768², 3 steps, 18 to 22 °C), sampling off / on:
+     * text 18.5 and 18.7 / 16.3 and 16.7 s, small lettering 18.9 / 16.3, an edit 22.7 / 17.7, held to v75 20.9 / 16.6; every op of the 34 blocks fused, the words right in all.
+     * ⚠ Not run, so off: 16-bit, v81. On v73 the engine would fuse only a part.
+     * ⭐ Ideogram 4 (8 steps) on v79 alone, where it was run: its pair is at [DitRoute.INT8_PICKS]' Auto list.
+     */
+    internal fun ideogramFusedEnv(spec: ModelSpec?, caps: DeviceProbe.Caps, int8: Boolean, noFusion: Boolean): Map<String, String> =
+        if (int8 && (spec?.family == Family.IDEOGRAM46 && likeTheS25(caps, noFusion, arch = 75) ||
+                (spec?.family == Family.IDEOGRAM46 || spec?.family == Family.IDEOGRAM) && likeTheS25(caps, noFusion))) mapOf(IDEOGRAM_FUSED_KEY to "1") else emptyMap()
+
+    /** ⭐ Engine `dit/317`: Ideogram's fused blocks, off unless "1" ([ideogramFusedEnv]). */
+    const val IDEOGRAM_FUSED_KEY = "NM_IDEOGRAM_FUSED"
+
+    /** ⭐ Pure: a chip somebody measured or the table names, v79, with fp16 HMX, whose fusions work: what the S25's runs speak for. [arch]: another one it was held to. */
+    private fun likeTheS25(caps: DeviceProbe.Caps, noFusion: Boolean, arch: Int = 79): Boolean =
+        caps.qualcomm && !caps.ditNoHmx && !noFusion && caps.arch == arch && (caps.measured || caps.soc.uppercase() in DeviceProbe.SOC_TO_ARCH)
 
     /**
      * ⭐ Pure: engine `dit/253`, Wan's q, k, v and first feed-forward layer as fused ops. The engine fuses only when asked, and the app
@@ -183,14 +221,14 @@ object BackendProcess {
     private fun unitEnv(spec: ModelSpec?, caps: DeviceProbe.Caps, tinyDecoder: String?): Map<String, String> = when {
         spec == null -> emptyMap()
         // Auto's or the person's pick: INT8 products, fp16 HMX for the rest. ⭐ Wan's Q4_1 weights go with them.
-        DitRoute.int8(spec, caps) -> mapOf(W8A8_KEY to "1") + (if (spec.family == Family.WAN) mapOf(W8A8_Q4_1_KEY to "1") else emptyMap())
+        DitRoute.int8(spec, caps) -> mapOf(W8A8_KEY to "1") + (if (spec.family in Q4_1_IN_INT8) mapOf(W8A8_Q4_1_KEY to "1") else emptyMap())
         spec.v73VideoInt8(caps) -> mapOf(W8A8_KEY to "1", W8A8_Q4_1_KEY to "1")  // Wan on the 8 Gen 2: the same, its Q4_1 weights too
         !spec.noHmxOn(caps) -> emptyMap()
         spec.i8HmxOn(caps) -> buildMap {
             put(W8A8_KEY, "1")
             putAll(I8_UNIT)
             // ⭐ Wan's 30 Q4_1 weights are 88 % of a step on HVX: 376 s of sampling without this, 27.5 with it (`docs/ENGINE-PERF.md` §6d).
-            if (spec.family == Family.WAN) put(W8A8_Q4_1_KEY, "1")
+            if (spec.family in Q4_1_IN_INT8) put(W8A8_Q4_1_KEY, "1")
             when {
                 int8Decode(spec, caps) -> Unit
                 // ⭐ On the NPU: Z-Image's at 1024² took 1.4 s there and 33 s on the CPU, the same picture (S25 forced to v73, 43 dB).
@@ -218,9 +256,13 @@ object BackendProcess {
      * matrix unit and the fusions it was measured with on the S25 (2026-12-29). ⚠ The engine reads these once, when it first opens the NPU: hence a
      * launch of its own ([restorerServer]) and not a header of the request. ⚠ Below v79 unfused, as every DiT there. ⚠ INT8 by [DitRoute]'s
      * rule: v75 to v81, and not once this phone's INT8 self-test failed; elsewhere it runs in 16 bit.
+     * ⭐ Below v79 1 GiB of the model at a time (backend 064): whole it takes 2.2 GB, more than a real 8 Gen 2 gave the NPU. ⚠ On v73 the
+     * other DiTs' op filter; on v75 none. That is how each drew the PC's picture on the S25 held to it (2026-12-30).
      */
     internal fun restorerEnv(caps: DeviceProbe.Caps, noFusion: Boolean): Map<String, String> =
-        upscalerHmxEnv(caps) + (if (caps.arch in 75..81 && !DeviceProbe.hmxI8Bad) mapOf(W8A8_KEY to "1") else emptyMap()) + mapOf("GGML_HEXAGON_OPFUSION" to if (noFusion || (caps.known && caps.arch < ModelCatalog.DIT_MIN_ARCH)) "0" else ANIMA_OPFUSION)
+        upscalerHmxEnv(caps) + (if (caps.arch in 75..81 && !DeviceProbe.hmxI8Bad) mapOf(W8A8_KEY to "1") else emptyMap()) + mapOf("GGML_HEXAGON_OPFUSION" to if (noFusion || (caps.known && caps.arch < ModelCatalog.DIT_MIN_ARCH)) "0" else ANIMA_OPFUSION) +
+            (if (caps.qualcomm && caps.known && caps.arch < ModelCatalog.DIT_MIN_ARCH) mapOf("NM_RESTORE_MAX_VRAM" to "1") else emptyMap()) +
+            (if (caps.qualcomm && caps.arch == ModelCatalog.DIT_V73_MIN_ARCH) mapOf("GGML_HEXAGON_OPFILTER" to lowArchOpFilter(caps.arch, caps.ditI8Hmx)) else emptyMap())
 
     /**
      * ⭐ Pure: on an INT8-only chip this model's own decoder runs on the NPU too (engine `dit/178`, the INT8 2D convolution).
@@ -229,7 +271,7 @@ object BackendProcess {
      * ⚠ Not the full Wan / Qwen decoders (causal 3D convolutions, still fp16 only): they stay on the CPU, and Anima takes its tiny decoder on the NPU where the phone has it ([hmxEnv]).
      */
     internal fun int8Decode(spec: ModelSpec?, caps: DeviceProbe.Caps): Boolean =
-        spec != null && spec.i8HmxOn(caps) && spec.family in setOf(Family.MOSS, Family.FLUX2, Family.WAN)
+        spec != null && spec.i8HmxOn(caps) && spec.family in setOf(Family.MOSS, Family.FLUX2, Family.WAN, Family.IDEOGRAM46)
 
     /**
      * ⭐ One Diagnose leg's environment for the NEXT DiT launch ([BlankDiagnosis.Leg.env]); empty otherwise.
@@ -366,15 +408,22 @@ object BackendProcess {
      * decode after all 36 DiT segments (2026-10-17), and Klein's 1024² in #25.
      */
     private fun npuCrash(log: List<String>): String? {
-        if (log.none { "dspqueue_read failed" in it || "dspqueue_write failed" in it }) return null
+        // ⭐ Alive and silent (engine `dit/303`): the NPU owed an answer for minutes. A smaller size is no remedy for that.
+        val silent = log.any { NPU_SILENT in it }
+        if (!silent && log.none { "dspqueue_read failed" in it || "dspqueue_write failed" in it || "the NPU process stopped" in it }) return null
         val stage = log.lastOrNull { "executing segment" in it }?.substringAfter("] [dit] ")?.substringAfter(" - ")?.trim()
         val doing = when {
             stage == null -> null
             stage.startsWith("vae ") -> "while decoding the picture"
             else -> "while sampling"
         }
-        return "the NPU stopped responding" + (doing?.let { " $it" } ?: "") + ". Try a smaller size"
+        val at = doing?.let { " $it" } ?: ""
+        return if (silent) "the NPU did not answer for minutes$at, so the run was ended. Run it again; if it happens again, restart the phone"
+        else "the NPU stopped responding$at. Try a smaller size"
     }
+
+    /** ⚠ `dit/303`'s words, as `ggml_abort` prints them. */
+    private const val NPU_SILENT = "the NPU has not answered for"
 
     /** The engine's `lora <path>:<strength>` line, one per LoRA in the request. */
     private val LORA_LINE = Regex(""" - lora (/\S+\.(?:safetensors|gguf)):[\d.]+\s*$""")
@@ -523,16 +572,16 @@ object BackendProcess {
     }
 
     /**
-     * ⭐ The running model's OWN LoRA ([ModelSpec.ownLora]: MOSS-Image's 8-step distillation) as a path, or null.
-     * [Ops.generate] sends it first on EVERY render, whoever asks: the node, Diagnose, `dit_bench`, the agent API.
+     * ⭐ The LoRAs a render goes with: the running model's OWN one first ([ModelSpec.ownLora]: MOSS-Image's speed-up), then the [picked].
+     * [Ops.generate] asks this on EVERY render, whoever asks for it: the node, Diagnose, `dit_bench`, the agent API.
      * ⚠⚠ Why here and not in the node (1.6.192): it was added to `Fused.runDit` alone, and `dit_bench` rendered MOSS
      * without it, a mosaic. Derived from [launchedKey], the model that is actually running.
      */
-    fun launchedOwnLora(): String? {
-        val key = launchedKey ?: return null
-        val ctx = appContext ?: return null
-        val spec = ModelCatalog.byId(key.model) ?: return null
-        return spec.ownLoraFile(spec.dir(ctx))?.absolutePath
+    fun lorasSent(cfg: Double, picked: List<Pair<String, Double>>): List<Pair<String, Double>> {
+        val key = launchedKey ?: return picked
+        val ctx = appContext ?: return picked
+        val spec = ModelCatalog.byId(key.model) ?: return picked
+        return MossSpeed.sent(spec, spec.dir(ctx), cfg, picked, launchedHexMoss, ownLoraWeight())
     }
 
     /** ⭐ [LoraLibrary.rewriting], for a caller with no context of its own. */
@@ -546,7 +595,7 @@ object BackendProcess {
         return LoraKohya.ditFileOf(ctx, spec)
     }
 
-    /** ⚠ Diagnostic: `nightmare-own-lora-weight.txt`, the strength [launchedOwnLora] is sent at, for an A/B of a LoRA's card. */
+    /** ⚠ Diagnostic: `nightmare-own-lora-weight.txt`, the strength [lorasSent] sends the own one at, for an A/B of a LoRA's card. */
     fun ownLoraWeight(): Double =
         appContext?.let { readDiagnosticFile(it, "nightmare-own-lora-weight.txt")?.toDoubleOrNull() } ?: 1.0
 
@@ -622,6 +671,13 @@ object BackendProcess {
 
     /** A per-arch QNN library (`libQnnHtpV85Stub.so`) or the part of one, as opposed to the shared pair. */
     private val QNN_ARCH_FILE = Regex("""libQnnHtpV\d{2}(Skel|Stub)?\.so(\.part)?""")
+
+    /** ⭐ Whether [prepareRuntime] has nothing left to download on this phone. */
+    fun runtimeHere(context: Context): Boolean = runtimeMissing(context) == 0L
+
+    /** The bytes [prepareRuntime] would download on this phone. */
+    fun runtimeMissing(context: Context): Long =
+        QnnPack.missingBytes(runtimeDir(context), DeviceProbe.runtimeLibs(QnnPack.FILES.keys.toList()))
 
     @Synchronized
     fun prepareRuntime(
@@ -946,6 +1002,11 @@ object BackendProcess {
     var launchedV73Qwen = false
         private set
 
+    /** ⭐ This launch left the engine's rule for a LoRA's wide rows out ([LoraRowRule]). */
+    @Volatile
+    var launchedWithoutRowRule = false
+        private set
+
     internal fun lowArchOpFilter(arch: Int, int8Only: Boolean = false, family: Family? = null): String = when {
         int8Only -> if (arch < 75 && family != Family.ZIMAGE) "CONCAT|SWIGLU" else "CONCAT"
         arch < 75 -> "CONV_2D_UPSCALE|CONCAT|SWIGLU|SITU"
@@ -1057,6 +1118,31 @@ object BackendProcess {
             ?.mapNotNull { n -> Family.entries.firstOrNull { it.name.equals(n.trim(), ignoreCase = true) } }?.toSet().orEmpty()
 
     /**
+     * ⭐ Pure: the key a launch is recorded under ([launchedKey]), from what it was started with. ⚠ The next Run compares its own key with this one: a field
+     * left out here starts the engine again for every picture, or serves a run with an engine started for another. DitGpuTest asks for every field back.
+     */
+    internal fun keyStarted(
+        modelId: String, res: Res, memoryBudget: String?, npu: Boolean, flowShift: String?, plainStart: Boolean, snapRef: Int, snapRefStrength: String?,
+        snapRefStyle: Boolean, ownEngine: Boolean, control: Boolean, nets: Int, smallParts: Boolean,
+    ) = ContextKey(
+        ModelCatalog.backendTypeOf(modelId), modelId, res.width, res.height, memoryBudget, npu, flowShift, plainStart, snapRef, snapRefStrength, snapRefStyle,
+        ownEngine, control, nets, smallParts,
+    )
+
+    /**
+     * ⭐ What a launch asks [DitMemoryPlan] for. ⚠ [res] is the launch KEY's size ([backendContextKey]: the model's native one), never the picture's: a
+     * rule that needs that belongs in [DitMemoryPlan.keyBudget].
+     */
+    internal fun launchRequest(context: Context, spec: ModelSpec?, res: Res, gpu: Boolean) = DitMemoryPlan.Request(
+        spec,
+        // ⭐ The launch's size: Klein 4B's whole cost grows with it ([DitMemoryPlan.footprint], GitHub #170).
+        width = res.width, height = res.height,
+        ditBytes = ditBytesOf(context, spec) + ownLoraBytesOf(context, spec),
+        gpuWhole = gpuWhole(spec),
+        gpu = gpu,
+    )
+
+    /**
      * ⭐ Pure: the run log's route line, "route: GPU (Auto)", "route: NPU without HMX (Run on: NPU)". The same decisions the
      * launch makes: [gpuRoute] (the GPU and the free RAM), a CPU pick or a chip whose DiTs run on the CPU, else the NPU.
      */
@@ -1137,6 +1223,22 @@ object BackendProcess {
      */
     fun embeddingsDir(context: Context): File =
         File(ModelStorage.root(context), "embeddings")
+
+    /** ⚠ The embeddings the running engine read at its start ([embeddingsNow]); it reads them only then. */
+    @Volatile
+    private var launchedEmbeddings: String? = null
+
+    /** ⭐ Pure: which embeddings [dir] holds, by name, size and time, so a replaced file counts as another. */
+    internal fun embeddingsNow(dir: File): String =
+        dir.listFiles { f -> f.name.endsWith(".safetensors", ignoreCase = true) }.orEmpty().sortedBy { it.name }
+            .joinToString("|") { "${it.name}:${it.length()}:${it.lastModified()}" }
+
+    /** ⭐ Pure: an engine that read [launched] answers without what was imported or deleted since. ⚠ A DiT engine and Anima use none. */
+    internal fun embeddingsStale(launched: String?, now: String, family: Family?): Boolean =
+        family?.dit == false && family != Family.ANIMA && launched != null && launched != now
+
+    fun embeddingsStale(context: Context, model: String): Boolean =
+        embeddingsStale(launchedEmbeddings, embeddingsNow(embeddingsDir(context)), ModelCatalog.byId(model)?.family)
 
     /**
      * ⭐⭐ Where a LoRA adapter has to live for the engine to load it.
@@ -1247,10 +1349,16 @@ object BackendProcess {
         snapRefStyle: Boolean = false,
         /** ⭐ What a long preparation says in the run log while it works ([HexAnima.prepareWan]). */
         onPrepare: (String) -> Unit = {},
+        /** ⭐ How much of a model's first-time copy is made, 0..1, and null once it is ready ([HexAnima.onCopied]). */
+        onCopied: (Float?) -> Unit = {},
         /** ⭐ [ContextKey.ownEngine]: not HexAnima's route for this launch, whatever the switch. */
         ownEngine: Boolean = false,
         /** ⭐ [ContextKey.control]: Anima's ControlNet beside its model. */
         control: Boolean = false,
+        /** ⭐ [ContextKey.nets]: Anima's small nets beside its model. */
+        nets: Int = 0,
+        /** ⭐ [ContextKey.smallParts]: Klein 9B may use its smallest parts for this launch. */
+        smallParts: Boolean = false,
         /** ⭐ [ContextKey.clip]: the clip this launch is for, held whole or streamed by the memory free now. */
         clip: DitMemoryPlan.Clip? = null,
     ): Start =
@@ -1264,11 +1372,13 @@ object BackendProcess {
             hmxFailedThisLaunch = false
             fp16WrongThisLaunch = false
             launchedHmxRoute = null
+            launchedEmbeddings = embeddingsNow(embeddingsDir(context))
             launchedI8Hmx = false
             launchedDitBudget = null
             launchedDitCeiling = null
             launchedNpuDecode = false
             launchedV73Qwen = false
+            launchedWithoutRowRule = false
             launchedDitModel = modelId.takeUnless { upscalerOnly }
             launchedHexAnima = false
             // ⭐ GitHub #154 on 1.6.369: the launch after a Cancel or a crash carries the doubt ([restartCleanInstead]).
@@ -1329,22 +1439,30 @@ object BackendProcess {
                 // the reference cap below all read this plan. Free RAM is read now, at launch, as it always was.
                 // ⚠ Diagnostic: families tried on the GPU before they are measured ([DitRoute.trialFamilies]).
                 DitRoute.trialFamilies = readGpuFamilies(context)
-                val ditDevice = DitMemoryPlan.Device.of(DeviceProbe.caps(), ErrorReport.availableRamBytes())
-                val ditReq = DitMemoryPlan.Request(
-                    spec,
-                    // ⭐ The launch's size: Klein 4B's whole cost grows with it ([DitMemoryPlan.footprint], GitHub #170).
-                    width = res.width, height = res.height,
-                    ditBytes = ditBytesOf(context, spec) + ownLoraBytesOf(context, spec),
-                    gpuWhole = gpuWhole(spec),
-                    gpu = dit && !npu && !diagnosing && DitGpu.runs(spec),
-                    snapRef = snapRef, snapRefStyle = snapRefStyle, snapRefWeighed = snapRefStrength != null, control = control, clip = clip,
+                val atFirst = DitMemoryPlan.Device.of(DeviceProbe.caps(), ErrorReport.availableRamBytes())
+                val ditReq = launchRequest(context, spec, res, gpu = dit && !npu && !diagnosing && DitGpu.runs(spec)).copy(
+                    snapRef = snapRef, snapRefStyle = snapRefStyle, snapRefWeighed = snapRefStrength != null, control = control, nets = nets, clip = clip, smallParts = smallParts,
                 )
+                // ⭐ Klein 9B or a Krea edit short of its smallest parts ([DitMemoryPlan.leastNeeded]): what this app itself still holds goes first, and the engine just
+                // stopped gets its seconds, before anything is decided by that reading. ⚠ Not where the diagnostic budget file decides. Asked as the NPU's: so
+                // short of memory the GPU route has no room either.
+                val least = if (!dit || readDitMaxVramOverride(context) != null) null else DitMemoryPlan.leastNeeded(ditReq.copy(gpu = false), atFirst)
+                // ⭐ A large Krea 2 picture waits the same way, but is never refused here: short of it, it runs at 4 ([DitMemoryPlan.kreaLargeNeed]).
+                val waitFor = least?.let { it + DitMemoryPlan.LEAST_FLOOR } ?: if (!dit || readDitMaxVramOverride(context) != null) null else DitMemoryPlan.kreaLargeNeed(budget, ditReq)
+                val ditDevice = if (waitFor == null) atFirst else {
+                    if (atFirst.availBytes in 1 until waitFor) PictureModels.releaseAll()
+                    atFirst.copy(availBytes = DitMemoryPlan.settledFree(waitFor, atFirst.availBytes, ErrorReport::availableRamBytes, { job?.isActive == false }))
+                }
+                if (least != null && spec != null) com.abrah.nightmare.music.MusicModel.ramRefusal(spec.label, least, ditDevice.availBytes, DitMemoryPlan.LEAST_FLOOR)
+                    ?.let { return@withContext Start.Failed(if (job?.isActive == false) "cancelled" else it) }
                 // ⭐⭐ GitHub #105: Klein 9B on the GPU route only when free RAM holds its streamed footprint now; short of it
                 // this launch takes the NPU route, as every launch did before ([DitMemoryPlan.gpuRouteFits]).
                 val gpuRoute = ditReq.gpu && DitMemoryPlan.gpuRouteFits(ditReq, ditDevice)
                 if (ditReq.gpu && !gpuRoute) say(
                     "GPU route skipped: ${"%.1f".format(ditDevice.availBytes / 1e9)} GB free, ${spec?.label} needs " +
-                        "~${"%.1f".format((DitMemoryPlan.gpuNeed(ditReq) ?: 0L) / 1e9)} GB on the GPU; the NPU renders it this time (GitHub #105)",
+                        "~${"%.1f".format((DitMemoryPlan.gpuNeed(ditReq) ?: 0L) / 1e9)} GB on the GPU; it runs on the " +
+                        // ⚠ Not always the NPU: a chip below v73 has none for this model.
+                        "${spec?.let { routeWhere(it, false, hmxCaps(context, DeviceProbe.caps()), ownEngine) }} this time (GitHub #105)",
                 )
                 // ⭐ The run log says which route ran and why (the user, 2026-12-13).
                 if (dit && spec != null) say(routeLine(spec, gpuRoute, hmxCaps(context, DeviceProbe.caps()), ownEngine))
@@ -1359,7 +1477,7 @@ object BackendProcess {
                 launchedKeepNeeds = memPlan?.keepNeeds?.takeIf { !memPlan.keepDit }
                 launchedNotKept = launchedKeepNeeds?.let { Residency.whyNotKept(ditDevice.availBytes, it) }
                 if (launchedKeptBytes > 0L) askedToKeep = false
-                if (launchedKeptBytes > 0L) say("the model stays loaded between pictures (${"%.1f".format(ditDevice.availBytes / 1e9)} GB free)")
+                if (launchedKeptBytes > 0L) say("the model ${RunFacts.KEPT_FOR_PROMPT} (${"%.1f".format(ditDevice.availBytes / 1e9)} GB free)")
                 launchedDitCeiling = if (dit) DeviceProbe.caps().let { c ->
                     DitMemoryPlan.lowArchDitBudget(spec, c.arch).takeIf { c.known && c.arch < ModelCatalog.DIT_MIN_ARCH && spec?.family != Family.WAN }
                 } else null
@@ -1369,6 +1487,8 @@ object BackendProcess {
                 // file lived there. ⭐ The callers ask `DitEngine.isInstalled`
                 // first and offer the download (`modelsPresentOrAsk`); this is
                 // the backstop for a path that did not, and it names the fix.
+                // ⚠ Under Diagnose as well: such cores end the engine at its first product, so there is nothing to test.
+                if (dit && !DitEngine.startsHere) return@withContext Start.Failed(DitEngine.whyNotHere(context, spec?.label ?: "this model"))
                 if (dit && !DitEngine.isInstalled(context)) {
                     return@withContext Start.Failed(
                         "the DiT engine ($DIT_ENGINE) is not installed. " +
@@ -1388,6 +1508,7 @@ object BackendProcess {
                     try {
                         // ⚠ Asked in every wait below, the downloads' too: a Cancel there was lost, and a copy of minutes followed.
                         val cancelled = { job?.isActive == false }
+                        HexAnima.onCopied = onCopied
                         HexAnima.install(context, wan = hexWan, onSay = { say(it); onPrepare(it) }, isCancelled = cancelled)
                         if (hexWan) HexAnima.prepareWan(context, model, cancelled = cancelled) { say(it.trim()); onPrepare(it) }
                             .also { HexAnima.ensureWanVae(context, cancelled = cancelled) { l -> say(l); onPrepare(l) } }
@@ -1478,7 +1599,7 @@ object BackendProcess {
                     } else {
                         // ⭐ The donor's folder when the DiT is the donor's file ([ModelSpec.launchDir]); either through its links.
                         val dir = ModelCatalog.byId(modelId)?.launchDir(model) ?: model
-                        addAll(modelLaunchArgs(ModelCatalog.backendTypeOf(modelId), if (dir == model) look else runCatching { SharedFiles.launchDir(context, dir) }.getOrDefault(dir)))
+                        addAll(modelLaunchArgs(ModelCatalog.backendTypeOf(modelId), if (dir == model) look else lentDir(context, spec, dir)))
                     }
                     // ⭐ Always the runtime dir. ⚠ It used to be the NATIVE
                     // dir for DiT types (upstream BackendService's shape),
@@ -1541,15 +1662,17 @@ object BackendProcess {
                 val env = buildMap {
                     put(
                         "LD_LIBRARY_PATH",
-                        listOf(
+                        listOfNotNull(
                             runtime.absolutePath,
                             "/system/lib64",
                             "/vendor/lib64",
                             "/vendor/lib64/egl",
-                        ).joinToString(":"),
+                            MnnRoute.launchDir(if (upscalerOnly) null else ModelCatalog.backendTypeOf(modelId)),
+                        ).distinct().joinToString(":"),
                     )
                     put("DSP_LIBRARY_PATH", runtime.absolutePath)
                     if (upscalerOnly) hmxCaps(context, DeviceProbe.caps()).let { c -> putAll(if (restorer) restorerEnv(c, HexFallback.noFusion(context)) else upscalerHmxEnv(c)) }
+                    if (upscalerOnly && restorer) putAll(readDitEnvOverride(context))  // ⚠ Diagnostic, as in a DiT's launch below.
                     // ⭐⭐ ggml-hexagon asks FastRPC for its skel by bare name, so
                     // the runtime dir holding the skels AND the platform
                     // defaults must both be on the DSP search path — dropping
@@ -1641,6 +1764,7 @@ object BackendProcess {
                         if (!diagnosing) {
                             val noFusion = HexFallback.noFusion(context)
                             putAll(wanFusedEnv(spec, hc, noFusion))
+                            putAll(ideogramFusedEnv(spec, hc, DitRoute.int8(spec, hc), noFusion))
                             putAll(h3FusedEnv(ModelCatalog.h3FusedRan(spec, model), hc, noFusion))
                             putAll(decodeWholeEnv(spec, hc, noFusion, elsewhere = gpuRoute || get("NM_DIT_BACKEND") != null))
                         }
@@ -1650,9 +1774,12 @@ object BackendProcess {
                         // FLUX.3 (`dit/048` "default"), the path its sd-cli edit matched upstream on (`docs/FLUX3.md` §3).
                         // ⭐ MiniMax H3 Image the same (GitHub #149): `dit/100` reads the pictures as H3's reference blocks.
                         // ⚠ Not for its image to image ([ContextKey.plainStart]).
-                        if (spec?.family == Family.FLUX3 || (spec?.family == Family.H3IMAGE && !plainStart)) put("NM_DIT_NATIVE_EDIT", "1")
+                        // ⭐ Ideogram 4.6 the same (`dit/316`): its pictures are references, never a start picture at full strength.
+                        if (nativeEdit(spec?.family, plainStart)) put(NATIVE_EDIT_KEY, "1")
+                        refArgs(spec)?.let { put(REF_ARGS_KEY, it) }
                         // ⭐ SnapRef on Anima (`dit/190`) and MOSS (`dit/280`, [ContextKey.snapRef]): the adapter, and the backend's leave to pass a reference.
-                        if (control) putAll(AnimaControl.env(context))
+                        if (nets != 0) putAll(AnimaNets.env(context, nets)) else AnimaNets.idle()
+                        if (nets == 0 && control) putAll(AnimaControl.env(context))
                         if (snapRef > 0) putAll(SnapRef.env(context, snapRef, snapRefStrength, snapRefStyle, hc.arch, spec?.family))
                         // ⭐⭐ Anima, on ANY chip: every fusion but `MUL_MAT_ADD` (ggml-hexagon's bit 8;
                         // 246 = the other six). That fusion computes Anima's adds wrong and the picture
@@ -1670,6 +1797,8 @@ object BackendProcess {
                         // wrong for Anima above. Off is 1.6.251's state. The S25 forced to v75 (Wan 14B 480x832
                         // 1 s): the same 700 MB compute, sampling 126 s against 138 fused, both clean; a real 8 Gen 3 owed.
                         if (belowV79) put("GGML_HEXAGON_OPFUSION", "0")
+                        // ⭐ A LoRA on an 8 Gen 2: without the engine's old rule until this phone's NPU objects ([LoraRowRule]).
+                        putAll(LoraRowRule.env(hc, LoraRowRule.holds(context)))
                         // ⭐ MOSS-Image's Qwen3.5 is not Qwen2's vocabulary: the engine reads its tokenizer.json from here
                         // (`dit/028`), and refuses to start without it.
                         // ⭐ Its own tokenizer, else whichever model holds it now ([ModelSpec.partFile]).
@@ -1693,6 +1822,7 @@ object BackendProcess {
                         // ⚠ Read back from what the engine really gets: a CPU pick and the diagnostic files come after [v73CpuVae].
                         val runsOn = get("NM_DIT_BACKEND")
                         launchedV73Qwen = QwenDecode.applies(spec, hc) && !diagnosing && runsOn != BlankDiagnosis.CPU_ALL
+                        launchedWithoutRowRule = get(LoraRowRule.KEY) == "0"
                         launchedNpuDecode = launchedV73Qwen && QwenDecode.vaeOnNpu(runsOn)
                         // ⭐ GitHub #104: the HexAnima skel's folder first on the route. ⚠ FastRPC reads DSP_LIBRARY_PATH before
                         // ADSP_LIBRARY_PATH, and the runners inherit it: without it `mega_open` failed 0x80000406 (S25, 1.6.372).
@@ -1737,10 +1867,11 @@ object BackendProcess {
                     say("v-prediction: $V_PRED_MARKER marker detected; backend flag enabled")
                 }
                 if (!upscalerOnly) lastModelId = modelId
+                MnnRoute.lastOnGpu = false  // ⚠ A cancelled picture leaves it on: a crash of this engine is not that GPU's.
                 launched = if (upscalerOnly || spec == null) null else Launched(
                     modelId,
-                    where = if (dit) launchedMode(routeWhere(spec, gpuRoute, hmxCaps(context, DeviceProbe.caps()), ownEngine), env) else "NPU",
-                    engine = if (dit) DitEngine.pin + (if (hexTiles != null) " + HexAnima" else "") else QnnPack.SDK,
+                    where = if (dit) launchedMode(routeWhere(spec, gpuRoute, hmxCaps(context, DeviceProbe.caps()), ownEngine), env) else MnnRoute.where(spec) ?: "NPU",
+                    engine = if (dit) DitEngine.pin + (if (hexTiles != null) " + HexAnima" else "") else if (MnnRoute.takes(spec)) "MNN" else QnnPack.SDK,
                     memory = if (dit && memPlan != null) {
                         RunFacts.ditMemory(memPlan, spectrum = "NM_SPECTRUM" in env, keepsRunners = "NM_KEEP_RUNNERS" in env, availBytes = ditDevice.availBytes) +
                             listOfNotNull(RunFacts.decoder(spec.family, env, DitDecoder.full(spec.id), ownRoute = hexTiles != null))
@@ -1770,8 +1901,8 @@ object BackendProcess {
                 // a launch key that can lie.
                 // ⚠ Null for an upscale-only process: it holds no checkpoint, so
                 // there is no context key and nothing for the readout to name.
-                launchedKey = if (upscalerOnly) null else ContextKey(
-                    ModelCatalog.backendTypeOf(modelId), modelId, res.width, res.height, memoryBudget, npu, flowShift, plainStart, snapRef, snapRefStrength, snapRefStyle, ownEngine, control,
+                launchedKey = if (upscalerOnly) null else keyStarted(
+                    modelId, res, memoryBudget, npu, flowShift, plainStart, snapRef, snapRefStrength, snapRefStyle, ownEngine, control, nets, smallParts,
                 )
                 upscalerServer = upscalerOnly
                 restorerServer = upscalerOnly && restorer
@@ -2080,7 +2211,8 @@ object BackendProcess {
 
     /** ⭐ This launch's `DIT_MAX_VRAM`, or null: what [learnDitMapLimit] lowers. */
     @Volatile
-    private var launchedDitBudget: String? = null
+    internal var launchedDitBudget: String? = null
+        private set
 
     /** ⭐ This launch's model: a budget is learned and lifted per model (GitHub #144). Kept after the process dies. */
     @Volatile
@@ -2118,6 +2250,9 @@ object BackendProcess {
     }
 
     fun runEnded() { clipHeld = false }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun lastModelForTest(id: String?) { lastModelId = id }
 
     @androidx.annotation.VisibleForTesting
     internal fun launchedForTest(context: Context?, model: String?, budget: String?) {
@@ -2236,10 +2371,12 @@ object BackendProcess {
             ) hmxFailedThisLaunch = true
         }
         RunFacts.backendLine(line)
+        LoraRowRule.line(line)
         synchronized(output) {
             output.addFirst(line)
             while (output.size > 400) output.removeLast()
         }
+        LastLines.add(line)
         // ⭐ A model loaded or released goes into the restart report ([CrashReport.backendEvent]).
         appContext?.let { CrashReport.backendEvent(it, line) }
     }

@@ -1,5 +1,6 @@
 package com.abrah.nightmare.agent
 
+import com.abrah.nightmare.R
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -9,15 +10,28 @@ import java.net.URL
 /** ⭐ One chat turn: [messages] in, the assistant's message out (`content`, `tool_calls`). */
 fun interface ChatModel {
     fun complete(messages: JSONArray, tools: JSONArray): JSONObject
+
+    /** ⭐ The chat's Stop: the answer in flight is not waited for. */
+    fun abort() {}
+
+    /** ⭐ What the last question ran on and how it went, for a failure's log. ⚠ No word of the conversation. */
+    val facts: String? get() = null
+
+    /** ⭐ What the last answer cost, for the Chat's log; null = not known. */
+    val cost: StepCost? get() = null
 }
 
-/** A provider refusal or a network failure, said as a sentence. */
-class LlmError(message: String) : Exception(message)
+/** ⭐ A sentence of the app's own for the person: the string and what goes into it. */
+class Said(@androidx.annotation.StringRes val text: Int, vararg val args: Any)
+
+/** A provider refusal or a network failure, said as a sentence. [said]: the same one where it is the app's own words. */
+class LlmError(message: String, val said: Said? = null) : Exception(message)
 
 /**
  * ⭐⭐ A provider the agent talks to — every one speaks the OpenAI chat-completions shape with
  * tool calling (`docs/AGENT-API.md` §4, the user's call 2026-10-08). [CUSTOM] is any other
- * address: a local `llama-server`, LM Studio, a proxy.
+ * address: a local `llama-server`, LM Studio, a proxy. ⭐ [PHONE] is none of them: the model on this phone ([PhoneChatModel]), no address and
+ * no key; its name on screen is `R.string.agent_provider_phone`, and it is offered only where it runs ([com.abrah.nightmare.vlm.PhoneChat]).
  */
 enum class Provider(val label: String, val baseUrl: String, val keyPage: String?) {
     OPENROUTER("OpenRouter", "https://openrouter.ai/api/v1", "https://openrouter.ai/keys"),
@@ -26,6 +40,7 @@ enum class Provider(val label: String, val baseUrl: String, val keyPage: String?
     XAI("xAI", "https://api.x.ai/v1", "https://console.x.ai"),
     GROQ("Groq", "https://api.groq.com/openai/v1", "https://console.groq.com/keys"),
     CUSTOM("Other (OpenAI-compatible)", "", null),
+    PHONE("This phone", "", null),
     ;
 
     companion object {
@@ -57,6 +72,7 @@ class LlmClient(
     private val refusal: () -> String? = { null },
     /** ⭐ The chat was stopped: a request about to go does not, and one [abort] cut ends quietly. */
     private val stopped: () -> Boolean = { false },
+    private val answerMs: Int = READ_MS,
 ) : ChatModel {
 
     /** The request under way, for [abort]. */
@@ -67,11 +83,19 @@ class LlmClient(
      * so with a slow model it did nothing for up to the 180 s read timeout, the chat busy and Clear dimmed.
      * ⚠ Off the main thread: closing a TLS socket writes to it.
      */
-    fun abort() {
+    override fun abort() {
         open?.let { runCatching { it.disconnect() } }
     }
 
+    @Volatile override var cost: StepCost? = null
+        private set
+
+    @Volatile override var facts: String? = null
+        private set
+
     override fun complete(messages: JSONArray, tools: JSONArray): JSONObject {
+        cost = null
+        facts = null
         if (!capReply) return send(messages, tools, null)
         return try {
             send(messages, tools, REPLY_TOKENS)
@@ -91,9 +115,10 @@ class LlmClient(
         maxTokens?.let { body.put("max_tokens", it) }
         if (tools.length() > 0) body.put("tools", tools).put("tool_choice", "auto")
         val reply = answer(request("POST", "/chat/completions", body.toString()))
+        cost = StepCost.ofUsage(reply.optJSONObject("usage"))
         val choice = reply.optJSONArray("choices")?.optJSONObject(0)
-            ?: throw LlmError("the provider sent no answer: ${reply.toString().take(300)}")
-        return choice.optJSONObject("message") ?: throw LlmError("the provider's answer has no message")
+            ?: reply.toString().take(300).let { throw LlmError("the provider sent no answer: $it", Said(R.string.llm_no_answer, it)) }
+        return choice.optJSONObject("message") ?: throw LlmError("the provider's answer has no message", Said(R.string.llm_no_message))
     }
 
     /**
@@ -141,18 +166,21 @@ class LlmClient(
     private fun answer(text: String): JSONObject = try {
         JSONObject(text)
     } catch (e: org.json.JSONException) {
-        throw LlmError("the address did not answer as an OpenAI-compatible API: ${text.take(120)}")
+        throw LlmError("the address did not answer as an OpenAI-compatible API: ${text.take(120)}", Said(R.string.llm_not_api, text.take(120)))
     }
 
-    private fun request(method: String, path: String, body: String?, readMs: Int = 180_000): String {
+    private fun request(method: String, path: String, body: String?, readMs: Int = answerMs): String {
         refusal()?.let { throw LlmError(it) }
-        if (!keyReads(key)) throw LlmError(BAD_KEY)
+        if (!keyReads(key)) throw LlmError(BAD_KEY, Said(R.string.llm_bad_key))
         val c = try {
             (URL(baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection)
         } catch (e: Exception) {
-            throw LlmError("bad provider address: $baseUrl")
+            throw LlmError("bad provider address: $baseUrl", Said(R.string.llm_bad_address, baseUrl))
         }
         open = c
+        val began = System.nanoTime()
+        fun went(how: String) { facts = "$method $path: $how after " + String.format(java.util.Locale.ROOT, "%.1f s", (System.nanoTime() - began) / 1e9) }
+        var reached = false
         try {
             if (stopped()) throw LlmError(STOPPED)
             c.requestMethod = method
@@ -166,11 +194,19 @@ class LlmClient(
             if (body != null) {
                 c.doOutput = true
                 c.setRequestProperty("Content-Type", "application/json")
+            }
+            c.connect()
+            reached = true
+            if (body != null) {
                 c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             }
             val code = c.responseCode
+            went("HTTP $code")
             // ⚠ HttpURLConnection does not follow http <-> https: the 3xx's empty or HTML body came back as the answer.
-            if (code in 300..399) throw LlmError(c.getHeaderField("Location")?.let { "the address redirects to $it: use that address" } ?: "HTTP $code from the address")
+            if (code in 300..399) {
+                throw c.getHeaderField("Location")?.let { LlmError("the address redirects to $it: use that address", Said(R.string.llm_redirect, it)) }
+                    ?: LlmError("HTTP $code from the address", Said(R.string.llm_http, code))
+            }
             val text = (if (code < 400) c.inputStream else c.errorStream)?.bufferedReader()?.readText().orEmpty()
             if (code >= 400) throw LlmError("${providerSays(text) ?: "HTTP $code"} (HTTP $code)")
             return text
@@ -179,7 +215,13 @@ class LlmClient(
         } catch (e: Exception) {
             // ⚠ Any kind: a connection cut under its reader does not always fail with an IOException.
             if (stopped()) throw LlmError(STOPPED)
-            if (e is IOException) throw LlmError("could not reach $baseUrl: ${e.message}")
+            went((if (reached) "reached, then " else "not reached, ") + generateSequence<Throwable>(e) { it.cause }.take(4).joinToString(" < ") { it.javaClass.simpleName })
+            // ⭐ A PC that is still writing its answer was "could not reach", and the person looked at the Wi-Fi.
+            if (reached && e is java.io.InterruptedIOException) {
+                val minutes = (readMs / 60_000).coerceAtLeast(1)
+                throw LlmError("reached $baseUrl, but no answer came in $minutes min. Try a smaller model", Said(R.string.llm_slow, baseUrl, minutes))
+            }
+            if (e is IOException) throw LlmError("could not reach $baseUrl: ${e.message}", Said(R.string.llm_unreachable, baseUrl, e.message.toString()))
             throw e
         } finally {
             open = null
@@ -222,6 +264,9 @@ class LlmClient(
          * with no credits is still refused and the refusal still gives N.
          */
         const val PROBE_MIN_DOLLARS = 0.50
+
+        /** How long an answer may take: it comes in one piece, so this is the whole reply. */
+        const val READ_MS = 180_000
 
         /** ⚠ The probe waits this long, not the chat's 180 s: the suggestions wait on it. */
         const val PROBE_READ_MS = 30_000

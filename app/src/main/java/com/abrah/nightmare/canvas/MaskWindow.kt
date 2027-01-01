@@ -27,7 +27,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -245,6 +244,22 @@ internal fun DropdownSlider(choices: List<SliderChoice>, chooseDescription: Stri
 }
 
 /**
+ * ⭐ What the picture editors keep while their window is open: Undo's steps, the tool and the brush of the Mask tab, and the Draw tab's
+ * ([DrawHeld]). ⚠ It lived on the tab, and one look at the Crop tab threw it away: Undo then took back one stroke, or none (walk 2026-12-30).
+ */
+internal class EditorsHeld {
+    val tool = mutableStateOf(MaskTool.BRUSH)
+    val radius = mutableStateOf(BRUSH_DEFAULT)
+    val history = EditHistory<MaskSnapshot>()
+
+    /** By the picture drawn on. */
+    val drawings = mutableMapOf<String, DrawHeld>()
+}
+
+/** The open window's ([InpaintEditors]); null where the editor stands on a page by itself. */
+internal val LocalEditorsHeld = androidx.compose.runtime.compositionLocalOf<EditorsHeld?> { null }
+
+/**
  * The mask editor plus the three controls it needs: brush or eraser, brush
  * size, and undo/clear.
  *
@@ -315,7 +330,8 @@ internal fun MaskToolbar(
     onDeleteParser: (() -> Unit)? = null,
     onCancelParser: (() -> Unit)? = null,
 ) {
-    var tool by remember { mutableStateOf(MaskTool.BRUSH) }
+    val editors = LocalEditorsHeld.current ?: remember { EditorsHeld() }
+    var tool by editors.tool
     // ⚠ Local, not a graph param: the brush size is how you are working right
     // now, not a property of the mask. Saving it into the workflow would make a
     // reopened graph carry someone else's finger.
@@ -325,7 +341,7 @@ internal fun MaskToolbar(
     // stroke in the two apps. Asked for from the phone, 2026-09-10: use
     // DreamUI's brush properties. Its numbers are `brushRadiusFrac = 0.08f`,
     // range `0.02f..0.25f`, shown as `brush * 2 * 512` px.
-    var radius by remember { mutableStateOf(BRUSH_DEFAULT) }
+    var radius by editors.radius
 
     // ⚠ The stored mask is in the PHOTO's coordinates; the editor works in
     // [source]'s. Converting here rather than inside [MaskEditor] keeps that
@@ -350,6 +366,8 @@ internal fun MaskToolbar(
     var placeQueue by remember { mutableStateOf<List<Placing>>(emptyList()) }
     var choosingUri by remember { mutableStateOf<String?>(null) }
     var objectNote by remember { mutableStateOf<String?>(null) }
+    // ⭐ The cut broke: said with its share, unlike "nothing chosen".
+    var objectBroke by remember { mutableStateOf(false) }
     val objectScope = rememberCoroutineScope()
     val pickObjectSource = rememberImagePick { choosingUri = it }
     // ⭐ The layer one Add object fills: every region cut in that go lands on it.
@@ -478,7 +496,7 @@ internal fun MaskToolbar(
     // mask picture's. ⚠ Grow and feather are left out.
     val strokes = com.abrah.nightmare.MaskState(stored.ops.filterNot { it is com.abrah.nightmare.MaskOp.Pick })
     val snapshot = MaskSnapshot.of(strokes, nodeParams)
-    val history = rememberEditHistory(nodeId, snapshot)
+    val history = rememberEditHistory(nodeId, snapshot, editors.history)
     fun restore(to: MaskSnapshot) {
         val ops = com.abrah.nightmare.MaskState.decode(to.strokes).ops
         onEditMask(nodeId) { it.copy(ops = ops) }
@@ -508,6 +526,13 @@ internal fun MaskToolbar(
         }
         com.abrah.nightmare.AddObjects.composite(source.asAndroidBitmap(), framedCuts, objectAlpha).asImageBitmap()
     }?.takeIf { objectCuts.any { it.first.layer != active } } ?: source
+    // ⭐ Pose in the ControlNet ([com.abrah.nightmare.AnimaPose]): the skeleton of whoever stands in the mask, over the mask's own colour.
+    val keepsPose = com.abrah.nightmare.AnimaPose.on(node.copy(params = nodeParams))
+    val posed = rememberOffMain(nodeId, "mask skeleton", source, frame, state, keepsPose, settleMs = 600) {
+        if (!keepsPose || state.isEmpty || !com.abrah.nightmare.pose.WholeBodyPose.readsPictures(context)) null
+        // ⚠ The picture itself for nobody: null is also "not looked yet".
+        else keptSkeleton(context, photoBmp, source.width, source.height, frame, state)?.asImageBitmap() ?: source
+    }?.takeIf { keepsPose && !state.isEmpty && it.width == source.width && it.height == source.height }
     // ⭐⭐ This layer's objects for [MaskEditor] to draw and move, in the
     // FRAME's terms — converted back to the photo's when a gesture ends.
     val cutImages = remember(objectCuts) { objectCuts.associate { (_, b) -> b to b.asImageBitmap() } }
@@ -536,10 +561,11 @@ internal fun MaskToolbar(
             onDone = { ops ->
                 choosingUri = null
                 objectNote = context.getString(R.string.objects_cutting)
+                objectBroke = false
                 objectScope.launch {
                     val made = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                         runCatching {
-                            val src = com.abrah.nightmare.AddObjects.load(context, uri) ?: return@runCatching null
+                            val src = com.abrah.nightmare.AddObjects.loadOrRecord(context, uri) ?: return@runCatching null
                             val m = com.abrah.nightmare.AddObjects.raster(
                                 src,
                                 com.abrah.nightmare.AddObjects.resolveOn(context, src, com.abrah.nightmare.MaskState.decode(ops)),
@@ -557,8 +583,9 @@ internal fun MaskToolbar(
                                 )
                                 Placing(o, com.abrah.nightmare.AddObjects.cutout(src, m, o), null)
                             }
-                        }.getOrNull()
+                        }.onFailure(com.abrah.nightmare.ErrorReport::record).getOrNull()
                     }
+                    objectBroke = made == null
                     objectNote = when {
                         made == null -> context.getString(R.string.objects_unreadable)
                         made.isEmpty() -> context.getString(R.string.objects_nothing_chosen)
@@ -587,7 +614,32 @@ internal fun MaskToolbar(
         onDismiss = { deletingLayer = false },
     )
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    SideBySide(8.dp) {
+        // ⭐⭐ **The layer chips, on top of the frame** — only once an object
+        // is placed. ⚠ A FlowRow: three chips do not fit a narrow phone's row.
+        // ⚠ Sideways the first of the tools beside it: over the picture they pushed its bottom under the edge.
+        val sideways = com.abrah.nightmare.ui.shortWindow()
+        val layerChips: @Composable () -> Unit = {
+            if (layersShown) androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (n in listOf(com.abrah.nightmare.AddObjects.IMAGE_LAYER) + objectLayers) {
+                    com.abrah.nightmare.ui.StudioFilterChip(
+                        selected = active == n,
+                        onClick = { layer = n; selected = null },
+                        label = {
+                            Text(
+                                if (n == com.abrah.nightmare.AddObjects.IMAGE_LAYER) stringResource(R.string.mask_layer_image)
+                                else stringResource(R.string.mask_layer_objects, n),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                    )
+                }
+            }
+        }
+        if (sideways) layerChips()
         // ⭐⭐ Placing an object replaces the editor with the WHOLE photo,
         // zoomed out, and the tools with ✓ / ✕ (the user's design).
         placing?.let { pl ->
@@ -595,30 +647,12 @@ internal fun MaskToolbar(
                 if (objectCuts.isEmpty()) null
                 else com.abrah.nightmare.AddObjects.composite(photo.asAndroidBitmap(), objectCuts).asImageBitmap()
             } ?: photo
-            ObjectPlacer(photo = others, placing = pl, onChange = { o -> placing = Placing(o, pl.cut, pl.index) })
-        } ?: Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-          // ⭐⭐ **The layer chips, on top of the frame** — only once an object
-          // is placed. ⚠ A FlowRow: three chips do not fit a narrow phone's row.
-          if (layersShown) androidx.compose.foundation.layout.FlowRow(
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-              for (n in listOf(com.abrah.nightmare.AddObjects.IMAGE_LAYER) + objectLayers) {
-                  com.abrah.nightmare.ui.StudioFilterChip(
-                      selected = active == n,
-                      onClick = { layer = n; selected = null },
-                      label = {
-                          Text(
-                              if (n == com.abrah.nightmare.AddObjects.IMAGE_LAYER) stringResource(R.string.mask_layer_image)
-                              else stringResource(R.string.mask_layer_objects, n),
-                              style = MaterialTheme.typography.labelLarge,
-                          )
-                      },
-                      shape = RoundedCornerShape(10.dp),
-                  )
-              }
-          }
+            ObjectPlacer(photo = others, placing = pl, onChange = { o -> placing = Placing(o, pl.cut, pl.index) }, modifier = Modifier.sideFrame())
+        } ?: Column(Modifier.sideFrame(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          if (!sideways) layerChips()
           MaskEditor(
             source = editorSource,
+            skeleton = posed?.takeIf { it !== source },
             // ⭐ The image layer's mask, rings included, on EVERY layer: it is
             // the one mask there is, and on an object layer it shows where
             // that layer's rings fall. Nothing paints it there.
@@ -639,7 +673,7 @@ internal fun MaskToolbar(
                     // ⚠ Frame → photo, the same crossing a stroke makes.
                     onTapMask(nodeId, frame.x + u * frame.w, frame.y + v * frame.h) { note ->
                         tapping = false
-                        tapNote = note
+                        tapNote = note?.ifBlank { null }
                     }
                 }
             },
@@ -998,13 +1032,13 @@ internal fun MaskToolbar(
                             // be working — `pickMask` removes the op with no
                             // model call at all.
                             if (t.id in picked) {
-                                onPickMask?.invoke(nodeId, t.id) { pickNote = it }
+                                onPickMask?.invoke(nodeId, t.id) { pickNote = it?.ifBlank { null } }
                             } else {
                                 warmAtPick = com.abrah.nightmare.segment.Parser.isWarm(photoBmp)
                                 picking = true
                                 onPickMask?.invoke(nodeId, t.id) { note ->
                                     picking = false
-                                    pickNote = note
+                                    pickNote = note?.ifBlank { null }
                                 }
                             }
                         },
@@ -1082,10 +1116,11 @@ internal fun MaskToolbar(
             grow = live["grow"]?.toFloatOrNull() ?: com.abrah.nightmare.MaskNode.GROW_DEFAULT,
             growMin = growW?.min?.toFloat() ?: com.abrah.nightmare.MaskNode.GROW_MIN,
             growMax = growW?.max?.toFloat() ?: com.abrah.nightmare.MaskNode.GROW_MAX,
-            onGrow = if (growW == null) null else { v -> onSetParam("grow", fixed(v, 3)) },
+            // ⚠ Neither with a pose, which grows the mask its own way and to a hard edge.
+            onGrow = if (growW == null || keepsPose) null else { v -> onSetParam("grow", fixed(v, 3)) },
             feather = live["feather"]?.toFloatOrNull() ?: 0f,
             featherMax = featherW?.max?.toFloat() ?: 0.2f,
-            onFeather = if (featherW == null) null else { v -> onSetParam("feather", fixed(v, 3)) },
+            onFeather = if (featherW == null || keepsPose) null else { v -> onSetParam("feather", fixed(v, 3)) },
         )
         // ⭐⭐ **How much is covered, right under the slider that changes it**
         // — and ABOVE the tap-select container below.
@@ -1112,6 +1147,7 @@ internal fun MaskToolbar(
             style = NoteTextStyle,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (posed != null && posed === source) Text(stringResource(R.string.cn_pose_unread), style = NoteTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
         // ⭐⭐⭐ **Tap to select lives HERE, in the mask editor** — the user's
         // call, 2026-09-22. The tapping happens in this editor, so the switch
         // for it belongs here rather than in the node's knob list two screens of
@@ -1177,10 +1213,12 @@ internal fun MaskToolbar(
                     if ((canTap || hasAuto) && stored.ops.isNotEmpty()) {
                         val cutSaved = stringResource(R.string.cutout_saved)
                         val cutEmpty = stringResource(R.string.cutout_empty)
+                        val cutFailed = stringResource(R.string.save_failed)
+                        val failure = com.abrah.nightmare.ui.LocalFailure.current
                         com.abrah.nightmare.ui.StudioTextButton(
                             onClick = {
                                 objectScope.launch {
-                                    val msg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                    val done = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                                         runCatching {
                                             val resolved = com.abrah.nightmare.MaskTaps.resolve(
                                                 ringed(stored),
@@ -1197,9 +1235,12 @@ internal fun MaskToolbar(
                                                 com.abrah.nightmare.ImageSaver.saveBitmap(context, cut, "nightmare-cutout-" + System.currentTimeMillis())
                                                 cutSaved
                                             }
-                                        }.getOrElse { it.message ?: it.javaClass.simpleName }
+                                        }
                                     }
-                                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                                    done.onFailure { failure?.failed?.invoke("save", cutFailed.format(it.message ?: it.javaClass.simpleName), it) }.onSuccess { msg ->
+                                        failure?.worked?.invoke("save")
+                                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                                    }
                                 }
                             },
                             modifier = Modifier.padding(bottom = 4.dp),
@@ -1274,7 +1315,10 @@ internal fun MaskToolbar(
                             com.abrah.nightmare.MaskDefaults.set(context, com.abrah.nightmare.AddObjects.ENABLE, v)
                         },
                     )
-                    objectNote?.let { Text(it, style = NoteTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    objectNote?.let {
+                        if (objectBroke) com.abrah.nightmare.ui.ErrorNotice(it, reportable = true)
+                        else Text(it, style = NoteTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     if (objectsOn) {
                         // ⚠ No per-object rows any more: an object is moved,
                         // turned and removed on its own LAYER, above.

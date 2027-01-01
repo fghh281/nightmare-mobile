@@ -148,6 +148,17 @@ enum class Family(
      */
     IDEOGRAM("Ideogram 4", GP_DIT, GP_DIT_NEG, "ideogram", dit = true),
     /**
+     * ⭐ **Ideogram 4.6** (engine `dit/316`, `docs/IDEOGRAM.md` §7): Ideogram 4's transformer, encoder and VAE, and an editor: its pictures go in
+     * as references, in their own shape. Its own family because [edit] belongs to a family, and Ideogram 4 reads no picture.
+     */
+    IDEOGRAM46("Ideogram 4.6", GP_DIT, GP_DIT_NEG, "ideogram46", dit = true, edit = true),
+    /**
+     * ⭐ **Krea 2 Edit and Krea 2 Identity Edit** (GitHub #240, engine `dit/324`): Krea 2 Turbo's own files, a vision file and one edit LoRA on every
+     * render ([ModelSpec.ownLora]). Its own family because [edit] belongs to a family: Krea 2's picture is a start picture, this one's a reference.
+     * ⚠ One picture ([SdSampler.onePicture]): two were never tried.
+     */
+    KREA2_EDIT("Krea 2 Edit", GP_DIT, GP_DIT_NEG, "krea2edit", dit = true, edit = true),
+    /**
      * ⭐⭐ **FLUX.3 Image Klein** (Black Forest Labs) on the DiT engine (`docs/DIT.md` §FLUX.3, engine `dit/042`, a
      * backport of upstream sd.cpp's #2143): a new 3072-wide DiT with per-mode early blocks, Krea 2's Qwen3-VL-4B text
      * encoder and the FLUX.2 VAE. The distilled Klein: 16 steps, no CFG. ⭐ An editor too since 1.6.258 (GitHub #72;
@@ -401,6 +412,11 @@ data class Build(
      * 8 Gen 2 was measured too, and their own floor is v73 now. The SD 1.5 Swap models' 8s Gen 4 builds use it.
      */
     val noFp16MinArch: Int = 0,
+    /**
+     * ⭐ Opens on the 8 Gen 2 too, under [minArch] ([DeviceProbe.Caps.gen2]), while its fp16 unit is right: Krea 2 Turbo and Fibo 2.0 Edit
+     * Turbo, experimental there ([ModelSpec.v73ExperimentalOn]). ⚠ By name, so [minArch] stays v75: no other v73 chip was measured.
+     */
+    val gen2Too: Boolean = false,
     /** ⭐ A context compiled for a chip with fp16, which a [DeviceProbe.NO_FP16_SOCS] chip refuses at load (GitHub #168): never offered there. */
     val needsFp16: Boolean = false,
     /** ⭐ The build of the chips whose 16-bit unit is wrong ([DeviceProbe.DIT_FP16_WRONG_SOCS]) and of no other: Qwen Image 2.1 Turbo with its small decoder. */
@@ -412,9 +428,14 @@ data class Build(
     val features: Set<String>? = null,
     /** ⭐ Where this archive is when it is not in the model's own repo ([ModelSpec.baseUrl]): the SDXL Swap models' v73 files. */
     val archiveBase: String? = null,
+    /** ⭐ Asks nothing of the NPU ([ModelCatalog.SD15_CPU]), as an upscaler's build of that name: the RAM alone decides. */
+    val anyChip: Boolean = false,
 ) {
-    fun runsOn(caps: DeviceProbe.Caps): Boolean =
-        (!fp16WrongOnly || caps.ditFp16Wrong) && ((caps.supportsArch(minArch) && caps.vtcmMb >= minVtcmMb && !(needsFp16 && caps.noNpuFp16)) || noFp16RunsOn(caps)) && ramOk(caps)
+    fun runsOn(caps: DeviceProbe.Caps): Boolean = if (anyChip) ramOk(caps) else
+        (!fp16WrongOnly || caps.ditFp16Wrong) && ((caps.supportsArch(minArch) && caps.vtcmMb >= minVtcmMb && !(needsFp16 && caps.noNpuFp16)) || noFp16RunsOn(caps) || gen2RunsOn(caps)) && ramOk(caps)
+
+    /** ⚠ See [gen2Too]. */
+    fun gen2RunsOn(caps: DeviceProbe.Caps): Boolean = gen2Too && caps.gen2 && !caps.ditNoHmx
 
     /** ⚠ See [noFp16MinArch]. ⚠ The build's own VTCM floor counts: the 8s Gen 3 has 4 MB, and an 8 MB context cannot load there. */
     fun noFp16RunsOn(caps: DeviceProbe.Caps): Boolean =
@@ -578,8 +599,8 @@ data class ModelSpec(
      */
     val isCustom: Boolean = false,
     /**
-     * ⭐ Converted and hosted by a community member, not by us ([ModelCatalog.communityModels]): a "Community" chip
-     * on its family page and a badge on its row.
+     * ⭐ Converted and hosted by a community member, not by us ([ModelCatalog.communityModels]): a "Community" badge
+     * on its card, and the word finds it in the search.
      */
     val community: Boolean = false,
     /**
@@ -761,9 +782,11 @@ data class ModelSpec(
      * ⭐ Built-in MOSS, Qwen Image 2.1 Turbo, Wan 2.2 Turbo and Fun Control on the 8 Gen 2 and 7+ Gen 3: offered, and said to be experimental. Measured on
      * the S25 held to v73 with their 2.0 GiB budget, not on a real one. ⚠ Not the 8s chips and the 7 Gen 4 (their note is the 8-bit mode's), nor a phone whose fp16 failed:
      * that one takes the 8s chips' route ([int8VideoOn]), with their note and their full size (`WanVideoNode.turboOn`).
+     * ⭐ Ideogram 4.6 on the 8 Gen 2 alone ([ideogram46ClosedOn]); Krea 2 Turbo and Fibo 2.0 Edit Turbo too ([Build.gen2Too]), Fibo's edit up to 1024x1024 ([ModelCatalog.gen2EditMaxPixels]).
      */
     fun v73ExperimentalOn(caps: DeviceProbe.Caps): Boolean =
-        ((family == Family.MOSS && !isCustom) || id in ModelCatalog.INT8_VIDEO_IDS || id in DitRoute.INT8_MODELS) && caps.arch == ModelCatalog.DIT_V73_MIN_ARCH && !caps.ditNoHmx
+        ((family == Family.MOSS && !isCustom) || (family == Family.IDEOGRAM46 && !isCustom && caps.gen2) || id in ModelCatalog.INT8_VIDEO_IDS || id in DitRoute.INT8_MODELS || builds.any { it.gen2RunsOn(caps) }) &&
+            caps.arch == ModelCatalog.DIT_V73_MIN_ARCH && !caps.ditNoHmx
 
     /**
      * ⭐ Wan on the 8 Gen 2 and 7+ Gen 3 runs its products in INT8 beside a right fp16 HMX, until this phone's int8 self-test fails:
@@ -783,11 +806,26 @@ data class ModelSpec(
     fun qwenOnSChip(caps: DeviceProbe.Caps): Boolean =
         id in DitRoute.INT8_MODELS && caps.qualcomm && caps.arch == ModelCatalog.DIT_V73_MIN_ARCH && caps.ditFp16Wrong
 
+    /**
+     * ⭐ Ideogram 4.6 on the 8s Gen 3 and 8s Gen 4, experimental: the S25 held to them (INT8 unit alone, 2.0 GiB, 4 threads; its 8 MB of VTCM, not the 8s Gen 3's 4), 768², a text
+     * picture and an edit, clean, free memory never under 4.1 GB (2026-12-31). ⚠ Not [qwenOnSChip]: it reads pictures and decodes with its own decoder ([BackendProcess.int8Decode]).
+     */
+    fun ideogram46OnSChip(caps: DeviceProbe.Caps): Boolean =
+        family == Family.IDEOGRAM46 && !isCustom && caps.sChip
+
+    /** ⭐ ...and closed on every other chip of that generation (7+ Gen 3, 7 Gen 4, an unlisted one), and on an 8 Gen 2 whose fp16 unit failed its self-test: nothing was run for them. */
+    fun ideogram46ClosedOn(caps: DeviceProbe.Caps): Boolean =
+        family == Family.IDEOGRAM46 && !isCustom && caps.arch == ModelCatalog.DIT_V73_MIN_ARCH && !ideogram46OnSChip(caps) && !v73ExperimentalOn(caps)
+
+    /** ⭐ A v73 chip that takes this model by name, whatever its RAM: Krea 2 and Fibo on the 8 Gen 2, Ideogram 4.6 there and on the 8s Gen 3 and 8s Gen 4 ([com.abrah.nightmare.canvas.Recipe.v73Models]). */
+    fun namedOnV73(caps: DeviceProbe.Caps): Boolean =
+        builds.any { it.gen2RunsOn(caps) } || ideogram46OnSChip(caps) || (family == Family.IDEOGRAM46 && v73ExperimentalOn(caps))
+
     /** ⭐ ...and there it makes pictures from a prompt alone: nothing that reads a picture was measured, and the small decoder would read it too. */
     fun textOnlyOn(caps: DeviceProbe.Caps): Boolean = qwenOnSChip(caps)
 
     /** ⭐ ...and it needs the INT8 unit, as Wan does ([int8VideoBlocked]): switched off or failed, nobody has run it. */
-    fun int8Blocked(caps: DeviceProbe.Caps): Boolean = int8VideoBlocked(caps) || (qwenOnSChip(caps) && !caps.ditI8Hmx)
+    fun int8Blocked(caps: DeviceProbe.Caps): Boolean = int8VideoBlocked(caps) || ((qwenOnSChip(caps) || ideogram46OnSChip(caps)) && !caps.ditI8Hmx)
 
     /**
      * ⭐ GitHub #219 (the owner's call, 2026-12-24): a video model with no 8-bit route here ([int8VideoOn]) on a phone whose fp16 HMX
@@ -840,8 +878,10 @@ data class ModelSpec(
     /**
      * ⭐ Where a node starts: [startRes], else [native]. ⚠ Never over what this phone renders ([ModelCatalog.keptSize]): MiniMax H3
      * Image's 1536x1536 is more than the smallest budget a phone can learn holds, and a new node must not open on a refusal.
+     * ⭐ SD 1.5's CPU files start smaller on a phone with little memory ([ModelCatalog.sd15CpuStart]).
      */
-    val bornAt: Res get() = startRes?.let { if (isDit) ModelCatalog.keptSize(this, it.width, it.height) else it } ?: native
+    // ⚠ A Krea edit on an 8 Gen 2 takes less than its start size ([ModelCatalog.gen2EditMaxPixels]): a picture wired in would be refused at it.
+    val bornAt: Res get() = (startRes?.let { r -> ModelCatalog.gen2EditMaxPixels(id)?.takeIf { family == Family.KREA2_EDIT && it < r.width * r.height }?.let { ModelCatalog.ditLargest(r.width, r.height, it) } ?: r } ?: ModelCatalog.sd15CpuStart(this, DeviceProbe.caps()))?.let { if (isDit) ModelCatalog.keptSize(this, it.width, it.height) else it } ?: native
 
     /**
      * ⭐⭐ **What a new prompt node opens on for this checkpoint** — its own
@@ -873,12 +913,13 @@ data class ModelSpec(
      * is how a user spends 3.5 GB on a file their chip rejects at load.
      */
     fun buildFor(caps: DeviceProbe.Caps): Build? {
+        if (coresTooOld) return null  // ⚠ first: the GPU and CPU routes below answer before [chipBlocked] is asked
         if (hexOnly && !DitRoute.hexAnima(this, caps)) return null
         if (fasterOf != null && !mergedFileOn(caps)) return null
         if (id == MossModes.FULL && HexAnima.chip(caps)) return null
         // ⚠ Qwen Turbo on v73 is for a right fp16 unit (8 Gen 2, 7+ Gen 3), or for the 8s chips and the 7 Gen 4 with their own build
         // ([qwenOnSChip]). A phone that only failed the self-test decodes it on the CPU, minutes a picture: not offered there.
-        if (closedOnSChip(caps)) return null
+        if (closedOnSChip(caps) || ideogram46ClosedOn(caps)) return null
         // ⭐ The GPU route ([DitGpu]): the GGUF Q4_0 build whatever the NPU's arch, the format the Adreno kernels run
         // (no FP8 there), and the one a v69 phone, which no DiT build here targets, can render at all.
         // ⭐ [DitRoute.gpu]: Auto's rule or the person's Run on pick.
@@ -917,7 +958,10 @@ data class ModelSpec(
      * copy is told so, and its launch is refused ([BackendProcess]) except under Diagnose.
      */
     fun chipBlocked(caps: DeviceProbe.Caps): Boolean =
-        int8Blocked(caps) || videoFp16Blocked(caps) || noEngineFor(caps)
+        int8Blocked(caps) || videoFp16Blocked(caps) || noEngineFor(caps) || coresTooOld
+
+    /** ⭐ A DiT model on cores no build of the engine runs on ([DitEngine.startsHere]). */
+    val coresTooOld: Boolean get() = isDit && !DitEngine.startsHere
 
     /**
      * ⭐ A DiT model on an NPU the engine has no skel for. ⚠ v85 (the 8 Elite Gen 6) was the case (Hexagon SDK 6.6
@@ -999,14 +1043,14 @@ data class ModelSpec(
      * ⚠ Catalogue models only, in their sibling folders: an import or a Local Dream model lends nothing.
      */
     fun lentBy(modelDir: File, f: RemoteFile): File? {
-        // ⭐ The weights too between two modes of one model ([MossModes]): 6 to 8 steps finds them in the 4-step folder, and the launch
+        // ⭐ The weights too between Krea 2 Turbo and its two edits, and between two modes of one model ([ModelCatalog.weightsGroup]): 6 to 8 steps finds them in the 4-step folder, and the launch
         // goes there ([launchDir]). ⚠ Not on the 8 Gen 1's route, whose converter reads them in this model's own folder.
-        val weights = f.name == CustomModels.DIT_GGUF && MossModes.groupOf(id) != null && !HexAnima.wants(this)
+        val weights = f.name == CustomModels.DIT_GGUF && ModelCatalog.weightsGroup(id) != null && !HexAnima.wants(this)
         if (isCustom || f.name !in readsFromParts && !weights) return null
         // ⚠ Through [ModelCatalog.listers]: a scan of every entry's [active] per missing file made the model list
         // miss its 10 s start budget (WorkflowRestoreTest, 2026-11-29).
         for (other in ModelCatalog.listers(f)) {
-            if (other.id == id || other.isCustom || weights && MossModes.groupOf(other.id) == null) continue
+            if (other.id == id || other.isCustom || weights && ModelCatalog.weightsGroup(other.id) != ModelCatalog.weightsGroup(id)) continue
             // ⭐ A mode's older weights are lent too ([olderHere]): 6 to 8 steps goes on with the file 4 steps came with.
             if ((if (weights) other.files + other.builds.flatMap { it.files } else other.active).none { it.name == f.name && it.url == f.url && it.bytes == f.bytes }) continue
             val copy = File(File(modelDir.parentFile, other.id), f.name)
@@ -1051,15 +1095,30 @@ data class ModelSpec(
      * ⭐ The `--wan_parts` folders a launch passes: [donorDirs] as before, unless a part is lent by a model that is
      * not a declared donor ([lentBy]); then FIRST a folder of symbolic links to every borrowed part, app-private
      * (`/sdcard`'s FUSE makes no links), which backend 040 / 055 read like any donor folder. ⚠ Single-folder
-     * families (krea2, Qwen, Wan) read only the first, so the link folder holds every borrowed part.
+     * families (krea2, Qwen, Wan) read only the first, so the link folder holds every part that is not in the launch's own ([partsLinks]).
      */
     fun partsDirs(context: Context, modelDir: File): List<File> {
         val declared = donorDirs(modelDir)
-        val lent = active.filter { borrows(modelDir, it) }.mapNotNull { f -> lenderOf(modelDir, f)?.let { f.name to it } }
-        if (lent.all { (_, src) -> src.parentFile in declared }) return declared
+        val parts = partsLinks(modelDir) ?: return declared
         val links = File(context.filesDir, "parts/$id").apply { deleteRecursively(); mkdirs() }
-        for ((name, src) in lent) android.system.Os.symlink(src.absolutePath, File(links, name).absolutePath)
+        for ((name, src) in parts) android.system.Os.symlink(src.absolutePath, File(links, name).absolutePath)
         return listOf(links) + if (partsChain) declared else emptyList()
+    }
+
+    /**
+     * ⭐ What [partsDirs]' folder of links holds, by name; null when the declared donors' own folders hold every part.
+     * ⚠⚠ This model's OWN parts too when the launch goes to another folder ([launchDir]): MOSS at 6 to 8 steps held the encoder, the VAE and
+     * the tokenizer while the weights lay with Full, so the backend looked in Full's folder and in the links, and they were in neither (#243).
+     */
+    internal fun partsLinks(modelDir: File): Map<String, File>? {
+        val declared = donorDirs(modelDir)
+        val lent = active.filter { borrows(modelDir, it) }.mapNotNull { f -> lenderOf(modelDir, f)?.let { f.name to it } }
+        val from = launchDir(modelDir)
+        val own = if (from == modelDir) emptyList() else active.filter { it.name in readsFromParts && SharedFiles.resolve(from, it.name) == null }
+            // ⚠ Whole ones: half a download never stands before the copy another model lends.
+            .mapNotNull { f -> SharedFiles.resolve(modelDir, f.name)?.takeIf { it.length() == f.bytes || GgufHeader.isComplete(it) }?.let { f.name to it } }
+        if (own.isEmpty() && lent.all { (_, src) -> src.parentFile in declared }) return null
+        return (lent + own).toMap()
     }
 
     /**
@@ -1110,6 +1169,18 @@ data class ModelSpec(
      */
     fun launchDir(modelDir: File): File =
         filesHere(modelDir).firstOrNull { it.name == "dit.gguf" }?.takeIf { borrows(modelDir, it) }?.let { lenderOf(modelDir, it)?.parentFile } ?: modelDir
+
+    /**
+     * ⭐ What must not be seen in the lender's folder [from] by a launch of this model: a vision file this model does not have, by which the
+     * backend takes a Krea 2 launch for an editor ([SharedFiles.launchDirWithout]).
+     */
+    internal fun notMineIn(from: File): Set<String> =
+        if (backendType != ModelCatalog.KREA2 || active.any { it.name == ModelCatalog.VISION_FILE } || SharedFiles.resolve(from, ModelCatalog.VISION_FILE) == null) emptySet()
+        else setOf(ModelCatalog.VISION_FILE)
+
+    /** ⭐ Whether this model borrows any of its files from the folder [other]. */
+    internal fun readsFrom(modelDir: File, other: File): Boolean =
+        filesHere(modelDir).any { borrows(modelDir, it) && lenderOf(modelDir, it)?.parentFile == other }
 
     /** ⭐ What an install must fetch: [filesHere], or for an [update] the newest files, less what the donor holds whole. */
     fun toFetch(context: Context, update: Boolean = false): List<RemoteFile> =
@@ -1170,6 +1241,9 @@ data class ModelSpec(
      */
     fun missing(context: Context): List<String> {
         val d = dir(context)
+        // ⚠ Krea 2 Turbo with an edit installed: every file of it is on the phone and nobody installed it. Its folder says that somebody did, so
+        // Delete can take it away again and a launch finds one. ⚠ Not MOSS: its modes are one card, and the launch makes the folder.
+        if (!d.isDirectory && MossModes.groupOf(id) == null && ModelCatalog.weightsGroup(id) != null) return active.map { it.name }
         // ⭐ The small decoder alone is no reason for Repair: the launch fetches it ([DitGpu.launchTinyDecoder]) and decodes with the full one meanwhile.
         val want = missingIn(d, filesHere(d)).let { if (it == listOf(ModelCatalog.QWEN21_TAE.name)) emptyList() else it }
         if (want.isEmpty() || !isDit || builds.size < 2 || DitGpu.runs(this)) return want
@@ -1330,12 +1404,27 @@ data class ModelSpec(
             // file against [dir] counted the parts a donor lends ([partsFrom]), so MOSS Base beside SFT
             // promised ~5.6 GB more than it fetched, and the free-space story disagreed with the bar.
             val own = ownDir(context)
+            // ⭐ Less what a stopped download holds: it goes on from there, and a window offered all of it again.
             toFetch(context).sumOf { f ->
-                // ⚠ A file with a sha256 is downloaded under another name ([ModelInstaller.checked]): one of another size here is no part of it.
-                val have = File(own, f.name).takeIf { it.isFile }?.length()?.takeIf { f.sha256 == null || it == f.bytes } ?: 0L
-                (f.bytes - have).coerceAtLeast(0L)
+                val out = File(own, f.name)
+                // ⚠ A converted file's `.part` is the conversion's: what is downloaded is its source, larger than the file it becomes.
+                if (f.convert == null) ModelInstaller.toFetch(f, out)
+                else if (out.isFile && out.length() == f.bytes) 0L
+                else (f.sourceBytes - ModelInstaller.partialBytes(ModelInstaller.sourceOf(out))).coerceAtLeast(0L)
             }
-        } else build?.bytes ?: 0L
+        } else build?.let { (it.bytes - ModelInstaller.partialBytes(archiveOf(context, it))).coerceAtLeast(0L) } ?: 0L
+
+    private fun archiveOf(context: Context, build: Build) = File(ModelCatalog.downloads(context), build.archive)
+
+    /**
+     * ⭐ A download of this model was stopped and goes on where it stopped: nothing is damaged. ⚠ Not [partial], which the cards read
+     * for "Incomplete" and for Delete.
+     */
+    fun unfinished(context: Context, build: Build?): Boolean =
+        !installed(context) && (ownDir(context).list().orEmpty().any { ModelInstaller.isPartial(it) } ||
+            // ⚠ A source that is whole waits for its conversion: not a partial file, and nothing is damaged.
+            active.any { it.convert != null && ModelInstaller.sourceOf(File(ownDir(context), it.name)).isFile } ||
+            active.isEmpty() && build != null && ModelInstaller.partialBytes(archiveOf(context, build)) > 0)
 
     /**
      * Whether this model's `unet.bin` is a 512 base that resolution patches

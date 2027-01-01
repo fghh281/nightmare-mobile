@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -25,11 +26,7 @@ import com.abrah.nightmare.ui.ModeContent
 import com.abrah.nightmare.ui.ModelRow
 import com.abrah.nightmare.ui.ModelsScreen
 import com.abrah.nightmare.ui.NightmareTheme
-import com.abrah.nightmare.ui.PANEL_PAD
-import com.abrah.nightmare.ui.PanelCard
 import com.abrah.nightmare.ui.Radius
-import com.abrah.nightmare.ui.SCREEN_GUTTER
-import com.abrah.nightmare.ui.StepMode
 import com.abrah.nightmare.ui.StudioOutlinedButton
 import com.abrah.nightmare.drawGolden
 import org.junit.After
@@ -62,25 +59,41 @@ class StepModesScreenshotTest {
         MossModes.State(MossModes.FAST, MossModes.Kind.FAST, fast, null, coming != null),
     ))
 
+    /** ⭐ A locked seed on four phones: the card says less, then stands on a line above, and no digit is cut. */
+    @Composable
+    private fun narrow() = Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val locked = SeedState("1312268168", nodeId = "a")
+        val card = RunCards(four, "NPU INT8", modes = modes(), modesOf = "MOSS-Image SFT")
+        for (w in listOf(320, 360, 384, 411)) Column(Modifier.width(w.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("$w")
+            for (id in listOf(four.id, sft.id, MossModes.FULL, MossModes.FAST)) TestBar(listOf(locked), card.copy(spec = ModelCatalog.byId(id)!!))
+            TestBar(listOf(locked), RunCards(ModelCatalog.byId("z_image_turbo"), "NPU INT8"))
+        }
+    }
+    private fun narrow(name: String) = drawGolden(filePath = goldenPath(this, name)) { NightmareTheme(darkTheme = true) { Surface { narrow() } } }
+    @Test @Config(qualifiers = "w411dp-h1700dp-xhdpi") fun seedAndCard() = narrow("modes-bar-seed")
+    @Test @Config(qualifiers = "ru-w411dp-h1700dp-xhdpi") fun seedAndCardInRussian() = narrow("modes-bar-seed-ru")
+
     private fun bar(name: String, dark: Boolean = true) = drawGolden(filePath = goldenPath(this, name)) {
         NightmareTheme(darkTheme = dark) { Surface {
-            Column(Modifier.padding(SCREEN_GUTTER), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val random = SeedState(null, nodeId = "a"); val locked = random.copy(value = "1312268168")
-                val ram = "RAM 2.8 / 11.6 GB free · CPU 40° GPU 40° NPU 38° · Battery 31°"
-                val card = RunCards(S25_CAPS, four, "NPU INT8", modes = modes(), modesOf = "MOSS-Image SFT")
+                val card = RunCards(four, "NPU INT8", modes = modes(), modesOf = "MOSS-Image SFT")
                 val six = card.copy(spec = sft); val full = card.copy(spec = ModelCatalog.byId(MossModes.FULL)!!); val fast = card.copy(spec = ModelCatalog.byId(MossModes.FAST)!!)
-                for ((seed, cards, r) in listOf(
-                    Triple(random, card, null), Triple(locked, card, null), Triple(random, card, ram),
-                    Triple(locked, six, null), Triple(random, six, ram), Triple(locked, full, null), Triple(locked, fast, null),
+                for ((seed, cards) in listOf(
+                    random to card, locked to card, locked to six, locked to full, locked to fast,
                     // A model with one way to run: as before.
-                    Triple(random, RunCards(S25_CAPS, ModelCatalog.byId("z_image_turbo"), "NPU INT8"), null),
-                )) PanelCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(PANEL_PAD)) { SeedChipRow(listOf(seed), {}, emptyList(), {}, r, cards) } }
+                    random to RunCards(ModelCatalog.byId("z_image_turbo"), "NPU INT8"),
+                )) TestBar(listOf(seed), cards)
             }
         } }
     }
 
     @Test fun barAt412() = bar("modes-bar")
     @Test fun barAt412Light() = bar("modes-bar-light", dark = false)
+    @Test @Config(qualifiers = "w384dp-h900dp-xxhdpi") fun barAt384() = bar("modes-bar-w384")
+    @Test @Config(qualifiers = "ru-w384dp-h900dp-xxhdpi") fun barAt384InRussian() = bar("modes-bar-w384-ru")
+    @Test @Config(qualifiers = "ru-w411dp-h900dp-xxhdpi") fun barAt411InRussian() = bar("modes-bar-w411-ru")
     @Test @Config(qualifiers = "w360dp-h900dp-xxhdpi") fun barAt360() = bar("modes-bar-w360")
     @Test @Config(qualifiers = "w320dp-h1000dp-xxhdpi") fun barAt320() = bar("modes-bar-w320")
 

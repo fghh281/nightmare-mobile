@@ -1,10 +1,16 @@
 package com.abrah.nightmare.agent
 
 import android.content.Context
+import com.abrah.nightmare.DeviceProbe
+import com.abrah.nightmare.Graph
 import com.abrah.nightmare.ImageStore
+import com.abrah.nightmare.LoraSpec
 import com.abrah.nightmare.LoraSources
+import com.abrah.nightmare.MediaOutputNode
 import com.abrah.nightmare.ModelCatalog
+import com.abrah.nightmare.Node
 import com.abrah.nightmare.Prefs
+import com.abrah.nightmare.R
 import com.abrah.nightmare.SdSampler
 import com.abrah.nightmare.api.ApiCore
 import com.abrah.nightmare.api.ApiError
@@ -13,6 +19,7 @@ import com.abrah.nightmare.api.applyOverrides
 import com.abrah.nightmare.applyDefaults
 import com.abrah.nightmare.sizeRefusal
 import com.abrah.nightmare.canvas.PortRef
+import com.abrah.nightmare.canvas.RECIPES
 import com.abrah.nightmare.canvas.Pt
 import com.abrah.nightmare.canvas.connectionError
 import com.abrah.nightmare.canvas.WorkflowStore
@@ -38,7 +45,7 @@ import java.net.URLEncoder
  * against the widget schema), `swapWired` for a Swap node's ControlNet / IP-Adapter pictures,
  * `switchingOnFor` / `switchingOffFor` for a wire into `control` / `reference`.
  *
- * [ask] puts a question with buttons in the chat and BLOCKS until the person taps one — for a
+ * [ask] puts a question with buttons (string resources) in the chat and BLOCKS until the person taps one, which it returns — for a
  * LoRA delete and for replacing an unsaved flow (the user's choice of what asks first), and
  * for saving over another saved flow and a LoRA download of [ASK_ABOVE_MB] or more.
  */
@@ -46,84 +53,18 @@ class AgentTools(
     private val ctx: Context,
     private val core: ApiCore,
     private val host: CanvasHost,
-    private val ask: (question: String, options: List<String>) -> String = { _, o -> o.first() },
+    private val ask: (question: String, options: List<Int>) -> Int = { _, o -> o.first() },
     /** ⭐ Pictures the person attached in the chat, `attachment:N` → file (`AgentSession.describe`). */
     private val attachments: () -> Map<String, String> = { emptyMap() },
     /** ⭐ The person pressed the chat's Stop: a download or a Run about to start does not. */
     private val stopped: () -> Boolean = { false },
+    /** ⭐ The person's own last message where the phone's model answers ([heldToModel]); null for every other provider: nothing is held. */
+    private val said: () -> String? = { null },
+    /** ⭐ The chat's own answer right before [said] ([answerBefore]): a short yes is an answer to it. */
+    private val offered: () -> String? = { null },
 ) : ToolBox {
 
-    override val specs: JSONArray = JSONArray()
-        .put(fn("list_models", "The checkpoints installed on this phone: id, family, native size, recommended steps / cfg / scheduler, features (lora, cn = ControlNet, ip = IP-Adapter).", JSONObject()))
-        .put(fn("list_flows", "The flows that can be opened: recipes (txt2img, img2img, inpaint, upscale, swap_t2i, swap_i2i, flux_edit, t2v, i2v) and saved flows (saved:<name>).", JSONObject()))
-        .put(fn("get_canvas", "The flow on the canvas now: its name, whether it has unsaved edits, and every node (id, type, wires, params, and the widgets it accepts with types, ranges and options). A value like ${PickedForAgent.PICTURE} means a file the person picked is set there; leave that param out when you change others. Call before editing.", JSONObject()))
-        .put(
-            fn(
-                "new_flow", "Replace the canvas with a recipe or a saved flow (the person is asked first if the canvas has unsaved edits). Optionally switch its model.",
-                props("flow" to str("A flow id from list_flows"), "model" to str("A model id from list_models")), listOf("flow"),
-            ),
-        )
-        .put(
-            fn(
-                "set_params",
-                "Change the canvas flow. Shortcuts apply to every sampler that has the setting; 'params' sets any widget of a node by id; 'model' switches every sampler to that model with its recommended settings.",
-                props(
-                    "model" to str("A model id from list_models"),
-                    "prompt" to str("The positive prompt (every prompt node)"),
-                    "negative" to str("The negative prompt"),
-                    "seed" to JSONObject().put("type", "integer").put("description", "0 = random every run"),
-                    "steps" to JSONObject().put("type", "integer"),
-                    "cfg" to JSONObject().put("type", "number"),
-                    "denoise" to JSONObject().put("type", "number").put("description", "img2img strength, 0..1"),
-                    "scheduler" to str("One the sampler's widget lists"),
-                    "width" to JSONObject().put("type", "integer"),
-                    "height" to JSONObject().put("type", "integer"),
-                    "aspect" to str("e.g. 3:4, 16:9 on fixed-canvas families"),
-                    "loras" to str("Installed LoRA files: name.safetensors@0.8, other.safetensors"),
-                    "params" to JSONObject().put("type", "object").put("description", "{nodeId: {widget: value}}"),
-                    "input_images" to JSONObject().put("type", "object")
-                        .put("description", "{imageNodeId: resultUrl or attachment:N}. Put an earlier result, or a picture the person attached, into an image node"),
-                ),
-            ),
-        )
-        .put(
-            fn(
-                "add_node", "Add a node to the canvas; returns its id. Types: core.prompt, core.image, core.output, or a sampler type seen in get_canvas.",
-                props("type" to str("Node type"), "params" to JSONObject().put("type", "object").put("description", "{widget: value}")), listOf("type"),
-            ),
-        )
-        .put(
-            fn(
-                "connect", "Wire node 'from' (its output) into input 'port' of node 'to'. A node with several outputs gives the first that fits the port, or name one as node:output (a video node has video and last_frame).",
-                props("from" to str("Source node id, or node:output"), "to" to str("Target node id"), "port" to str("An input port of the target, e.g. prompt, image, media, control, reference")),
-                listOf("from", "to", "port"),
-            ),
-        )
-        .put(fn("disconnect", "Remove the wire into input 'port' of node 'to'.", props("to" to str("Node id"), "port" to str("Input port")), listOf("to", "port")))
-        .put(fn("remove_node", "Delete a node and its wires.", props("id" to str("Node id")), listOf("id")))
-        .put(fn("save_flow", "Save the canvas flow. Under the name given, else its own name, else a suggested one. The person is asked before another saved flow is replaced.", props("name" to str("Letters, digits, spaces, - and _"))))
-        .put(fn("run", "Press Run on the canvas and wait; the person watches the nodes and the log. Returns any error, the log's last lines and the result urls. Takes seconds (SD 1.5) to minutes (SDXL, FLUX.2, video).", JSONObject()))
-        .put(fn("list_loras", "The LoRA files installed on the phone with each one's note (its first line is the trigger words to put in the prompt). Use them in set_params 'loras'.", JSONObject()))
-        .put(
-            fn(
-                "search_loras", "Search LoRAs online (CivitAI, else Hugging Face) for the canvas model's family. Returns ids and versions for download_lora.",
-                props("query" to str("What to look for"), "source" to str("civitai or huggingface (default civitai)")), listOf("query"),
-            ),
-        )
-        .put(
-            fn(
-                "download_lora", "Download a LoRA found by search_loras onto the phone, and wait for it.",
-                props("source" to str("civitai or huggingface"), "id" to str("The hit's id"), "version" to str("A version id (default: the newest)")), listOf("source", "id"),
-            ),
-        )
-        .put(fn("delete_lora", "Delete an installed LoRA file (the person is asked first).", props("name" to str("A file name from list_loras")), listOf("name")))
-        .put(
-            fn(
-                "civitai_settings",
-                "Research on CivitAI: for a checkpoint name, its base model, trigger words and what its most-liked images used (sampler, steps, cfg, size, example prompts).",
-                props("query" to str("The checkpoint's name, e.g. 'Illustrious XL'")), listOf("query"),
-            ),
-        )
+    override val specs: JSONArray = toolList()
 
     override fun summary(name: String, args: JSONObject): String = when (name) {
         "new_flow" -> listOfNotNull(args.optString("flow"), args.optString("model").takeIf { it.isNotBlank() }).joinToString(" · ")
@@ -134,6 +75,7 @@ class AgentTools(
             args.optString("loras").takeIf { it.isNotBlank() }?.let { add(it) }
             args.optJSONObject("params")?.keys()?.forEach { add(it) }
         }.joinToString(" · ")
+        "run" -> if (args.optBoolean("upscale")) "upscale" else ""
         "add_node" -> args.optString("type")
         "connect" -> "${args.optString("from")} → ${args.optString("to")}.${args.optString("port")}"
         "disconnect" -> "${args.optString("to")}.${args.optString("port")}"
@@ -175,7 +117,7 @@ class AgentTools(
             "disconnect" -> disconnect(args)
             "remove_node" -> removeNode(args.getString("id"))
             "save_flow" -> saveFlow(args.optString("name").trim().takeIf { it.isNotBlank() })
-            "run" -> run()
+            "run" -> run(args.optBoolean("upscale"))
             "list_loras" -> ToolResult(JSONObject().put("loras", loraList()))
             "search_loras" -> searchLoras(args)
             "download_lora" -> downloadLora(args)
@@ -200,7 +142,7 @@ class AgentTools(
         val own = host.flowState().first
         val taken = WorkflowStore(File(ctx.filesDir, "workflows")).saved().any { it.name == name }
         if (name != null && name != own && taken &&
-            ask("A saved flow “$name” already exists. Replace it with the flow on the canvas?", listOf(REPLACE, CANCEL)) != REPLACE
+            ask(ctx.getString(R.string.agent_ask_replace, name), listOf(REPLACE, CANCEL)) != REPLACE
         ) {
             return ToolResult(JSONObject().put("error", "the person kept the saved flow “$name”. Save under another name"))
         }
@@ -212,6 +154,14 @@ class AgentTools(
         return core.schemaOf("current", PickedForAgent.forAgent(host.workflow()), host.types)
             .put("name", flowName ?: JSONObject.NULL)
             .put("unsaved", dirty)
+            .apply {
+                val seeds = host.seeds()
+                seeds.entries.firstOrNull()?.let { (output, seed) ->
+                    put("last_seed", seed)
+                    // ⚠ Only where two pictures have two seeds: every other flow reads as before.
+                    if (seeds.values.distinct().size > 1) put("last_seed_of", output)
+                }
+            }
     }
 
     /** A short read-back after an edit: ids, types and wires, no widget schema. */
@@ -233,13 +183,16 @@ class AgentTools(
         if (host.rendering()) return ToolResult(JSONObject().put("error", RENDERING))
         val (flowName, dirty) = host.flowState()
         if (dirty) {
-            val what = flowName?.let { "“$it”" } ?: "The flow on the canvas"
-            when (ask("$what has unsaved changes. Save it before opening $id?", listOf(SAVE, DISCARD, CANCEL))) {
+            // ⭐ By the name the Flows list gives it, not the model's id for it.
+            val next = RECIPES.firstOrNull { it.id == id }?.let { r -> r.labelRes?.let { ctx.getString(it) } ?: r.label } ?: id.removePrefix("saved:")
+            val question = if (flowName != null) ctx.getString(R.string.agent_ask_unsaved_named, flowName, next) else ctx.getString(R.string.agent_ask_unsaved, next)
+            when (ask(question, listOf(SAVE, DISCARD, CANCEL))) {
                 SAVE -> host.save(null)
                 DISCARD -> Unit
                 else -> return ToolResult(JSONObject().put("error", "the person cancelled. The canvas was left as it was"))
             }
         }
+        switchedOn = false
         host.replace(wf, id.takeUnless { it.startsWith("saved:") || it == "current" })
         model?.let { m ->
             setParams(JSONObject().put("model", m)).takeIf { !it.ok }?.let { return it }
@@ -257,6 +210,7 @@ class AgentTools(
         body.remove("input_images")
         // ⭐ A marker `get_canvas` gave, sent back with the node's other params, leaves the picked file as it is.
         body.optJSONObject("params")?.let { p ->
+            com.abrah.nightmare.api.paramsWithoutNode(host.graph(), host.types, p)?.let { throw ApiError(400, it) }
             body.put("params", PickedForAgent.keepingPicked(p, host.graph(), inputs?.keys()?.asSequence()?.toSet().orEmpty()))
         }
         val req = RunRequest.parse(body.toString())
@@ -266,8 +220,8 @@ class AgentTools(
         val copies = mutableListOf<File>()
         try {
         inputs?.keys()?.forEach { node ->
-            val n = g.byId[node] ?: throw ApiError(400, "input_images: no node \"$node\"")
-            if (n.type != "core.image") throw ApiError(400, "input_images: \"$node\" is not an image node")
+            val n = g.byId[node] ?: throw ApiError(400, "input_images: no node \"$node\". ${imageNodesOf(g)}")
+            if (n.type != "core.image") throw ApiError(400, "input_images: \"$node\" is not an image node. ${imageNodesOf(g)}")
             val ref = inputs.getString(node)
             val path = if (ref.startsWith("attachment:")) {
                 attachments()[ref] ?: throw ApiError(400, "no picture \"$ref\" was attached")
@@ -300,14 +254,76 @@ class AgentTools(
         }
         val swapEdits = req.params.flatMap { (id, p) -> p.map { (k, v) -> Triple(id, k, v) } }
             .filter { (id, _, _) -> g.byId[id]?.type?.let { SdSampler.hasControlNet(it) } == true }
-        val result = g
-        host.edit { s ->
+        val held = said()?.let { heldToModel(host.graph(), g, host.types, req, it) }
+        // ⚠ Out of the call too: the chat's line under it read "cfg 7.5" over a node at 1 ([summary]).
+        held?.knobs?.forEach { args.remove(it) }
+        val (result, unasked) = heldFromEnlarging(host.graph(), held?.graph ?: g)
+        val note = listOfNotNull(held?.note, unasked, absentLoras(host.graph(), result), coloursSwitchedOn(host.graph(), result, req)).joinToString(". ").ifEmpty { null }
+        val placedOn = inputs?.keys()?.asSequence()?.toSet().orEmpty()
+        host.edit(placedOn, own = { id -> req.knobs.keys + req.params[id].orEmpty().keys }) { s ->
             // ⭐ A Swap node's ControlNet / IP-Adapter edits wire their picture nodes exactly as the
             // inspector's do (`swapWired`) — one set of wiring rules, whoever edits.
             swapEdits.fold(s.copy(workflow = s.workflow.copy(graph = result))) { acc, (id, k, v) -> acc.swapWired(id, k, v, s) }
         }
-        return ToolResult(brief())
+        return ToolResult(brief().apply { note?.let { put("note", it) } })
     }
+
+    /** ⭐ A call of the model switched an Output's upscale on since the last Run: that Run enlarges, as if asked with `run`. */
+    private var switchedOn = false
+
+    /** ⚠ The phone's small model does things nobody asked for ([heldToModel]): it may enlarge only when the person's message speaks of it, or says yes to an offer that did. */
+    private fun mayEnlarge() = said()?.let { speaksOfEnlarging(it) || saysYes(it) && offered()?.let(::speaksOfEnlarging) == true } ?: true
+
+    /** ⭐ [after], its Outputs' upscale left off where this call switched it on and nobody asked, and the sentence that says so. */
+    private fun heldFromEnlarging(before: Graph, after: Graph): Pair<Graph, String?> {
+        val on = after.nodes.filter { n -> MediaOutputNode.autoUpscales(n) && before.byId[n.id]?.let { MediaOutputNode.autoUpscales(it) } != true }.map { it.id }
+        if (on.isEmpty()) return after to null
+        if (mayEnlarge()) { switchedOn = true; return after to null }
+        return on.fold(after) { g, id -> g.withParam(id, MediaOutputNode.UPSCALE, "false") } to "\"${MediaOutputNode.UPSCALE}\" stays off: $NOT_ASKED"
+    }
+
+    /** ⭐ Said when a colour this call changed switched its node's "Adjust colours" on ([applyOverrides]), or null. */
+    private fun coloursSwitchedOn(before: Graph, after: Graph, req: RunRequest): String? {
+        fun on(n: Node?) = n?.params?.get(MediaOutputNode.ADJUST).equals("true", ignoreCase = true)
+        val ids = after.nodes.filter { on(it) && !on(before.byId[it.id]) && MediaOutputNode.ADJUST !in req.params[it.id].orEmpty() }.map { it.id }
+        // ⚠ A clip's colours stay as they are, and a value there was taken without a word too.
+        val clips = after.nodes.filter { n ->
+            n.type == MediaOutputNode.name && MediaOutputNode.takesVideo(after, n, host.types) &&
+                MediaOutputNode.ADJUST in MediaOutputNode.withColourSwitch(req.params[n.id].orEmpty() - MediaOutputNode.ADJUST)
+        }.map { it.id }
+        return listOfNotNull(
+            ids.takeIf { it.isNotEmpty() }?.let { "${MediaOutputNode.ADJUST} on ${quoted(it)} was off and is on now, so the colours take effect" },
+            clips.takeIf { it.isNotEmpty() }?.let { "${quoted(it)} shows a clip, and these colours change pictures only" },
+        ).joinToString(". ").ifEmpty { null }
+    }
+
+    /** ⭐ Which nodes `input_images` can name, for its refusals: "no node" alone left a model guessing at a flow that has none. */
+    private fun imageNodesOf(g: Graph): String {
+        val ids = g.nodes.filter { it.type == "core.image" }.map { "\"${it.id}\"" }
+        if (ids.isNotEmpty()) return "This flow's image nodes: ${ids.joinToString(", ")}"
+        val caps = DeviceProbe.caps()
+        val flows = RECIPES.filter { r -> r.runsOnDevice(caps) && r.build().graph.nodes.any { it.type == "core.image" } }.map { it.id }
+        return "This flow has no image node. Flows with one: ${flows.joinToString(", ")}"
+    }
+
+    /**
+     * ⭐ The LoRAs this call set that the phone does not have, or null. ⚠ Said, not refused: setting one, then downloading it, then
+     * running works. The file is looked for where a run looks ([SdSampler.parseLoras]).
+     */
+    private fun absentLoras(before: Graph, after: Graph): String? {
+        val dir = com.abrah.nightmare.BackendProcess.lorasDir(ctx)
+        val absent = after.nodes.filter { n -> n.params[SdSampler.LORAS] != before.byId[n.id]?.params?.get(SdSampler.LORAS) }
+            .flatMap { LoraSpec.parse(it.params[SdSampler.LORAS]) }.map { it.name }.distinct().filterNot { File(dir, it).isFile }
+        val (models, loras) = absent.partition { ModelCatalog.byId(it.removeSuffix(".safetensors")) != null }
+        return listOfNotNull(
+            models.takeIf { it.isNotEmpty() }?.let { "${quoted(it)}: a checkpoint, not a LoRA. Set it with \"model\", and take it out of \"loras\"" },
+            loras.takeIf { it.isNotEmpty() }?.let {
+                "${quoted(it)}: not on the phone yet, and run refuses it until it is. Download_lora fetches one; then set \"loras\" to the file name it answers with"
+            },
+        ).joinToString(". ").ifEmpty { null }
+    }
+
+    private fun quoted(names: List<String>) = names.joinToString(", ") { "\"$it\"" }
 
     private fun addNode(args: JSONObject): ToolResult {
         val name = args.getString("type")
@@ -333,6 +349,7 @@ class AgentTools(
                 undo()
                 return set
             }
+            set.json.optString("note").takeIf { it.isNotEmpty() }?.let { return ToolResult(JSONObject().put("id", id).put("note", it)) }
         }
         return ToolResult(JSONObject().put("id", id))
     }
@@ -390,22 +407,36 @@ class AgentTools(
     }
 
     /** ⭐ Presses Run, waits, and hands back what the output nodes hold — and the chat shows the pictures. */
-    private fun run(): ToolResult {
+    private fun run(upscale: Boolean): ToolResult {
         if (stopped()) return ToolResult(JSONObject().put("error", STOPPED))
-        host.run()?.let { return ToolResult(JSONObject().put("error", it)) }
+        val enlarge = (upscale || switchedOn) && mayEnlarge()
+        switchedOn = false
+        host.run(enlarge)?.let { return ToolResult(JSONObject().put("error", it)) }
         val (error, log, pictures) = host.lastRun()
         val runId = "r" + System.currentTimeMillis().toString(36)
         val dir = File(core.resultsDir, runId).apply { mkdirs() }
         val results = JSONArray()
         val paths = mutableListOf<String>()
+        // ⭐ "The same, but at night" needs the seed the picture was made with: the flow still says 0 after a random one.
+        val seeds = host.seeds()
+        val held = host.clips()
+        val clips = mutableMapOf<String, String>()
+        val images = host.images()
+        val made = mutableMapOf<String, Pair<String, String>>()
         for ((node, bmp) in pictures) {
             val f = File(dir, ApiCore.fileStem(node) + ".png").apply { writeBytes(ImageStore.encodePng(bmp)) }
             paths += f.absolutePath
-            results.put(JSONObject().put("node", node).put("w", bmp.width).put("h", bmp.height).put("url", "/results/$runId/${f.name}"))
+            held[node]?.let { clips[f.absolutePath] = it }
+            images[node]?.let { made[f.absolutePath] = node to it }
+            results.put(
+                JSONObject().put("node", node).put("w", bmp.width).put("h", bmp.height).put("url", "/results/$runId/${f.name}")
+                    .apply { seeds[node]?.let { put("seed", it) } },
+            )
         }
         val out = JSONObject().put("results", results).put("log_tail", JSONArray(log.takeLast(8)))
         error?.let { out.put("error", it) }
-        return ToolResult(out, paths, log = log.takeLast(LOG_LINES))
+        if (upscale && !enlarge) out.put("note", "not upscaled: $NOT_ASKED")
+        return ToolResult(out, paths, log = log.takeLast(LOG_LINES), clips = clips, made = made, shared = if (paths.isEmpty()) emptyList() else host.sharedLog())
     }
 
     /**
@@ -469,9 +500,22 @@ class AgentTools(
                 ?: throw ApiError(404, "no CivitAI model $id for ${target.label}")
         }
         val want = args.optString("version").takeIf { it.isNotBlank() }
-        val version = hit.versions.firstOrNull { (want == null || it.id == want) && it.file != null }
-            ?: throw ApiError(404, "no downloadable .safetensors in ${hit.name}" + (want?.let { " (version $it)" } ?: ""))
-        return installLora(hit.name, version)
+        return installLora(hit.name, versionOf(hit, want))
+    }
+
+    /**
+     * ⭐ The version of [hit] that [want] is: its id, or a name only one version has; null is the newest with a file.
+     * ⚠ A name ("v1.0") got "no downloadable .safetensors", which a model read as a LoRA that cannot be had.
+     */
+    internal fun versionOf(hit: LoraSources.Hit, want: String?): LoraSources.Version {
+        val files = hit.versions.filter { it.file != null }
+        if (files.isEmpty()) throw ApiError(404, "${hit.name} has no .safetensors file to download")
+        if (want == null) return files.first()
+        val found = hit.versions.firstOrNull { it.id == want } ?: hit.versions.singleOrNull { it.name.trim().equals(want.trim(), ignoreCase = true) }
+        val have = files.take(8).joinToString(", ") { "${it.id} (${it.name})" }
+        if (found == null) throw ApiError(404, "\"version\" must be a version's id from search_loras, not \"$want\". ${hit.name} has: $have")
+        return found.takeIf { it.file != null }
+            ?: throw ApiError(404, "version ${found.id} (${found.name}) of ${hit.name} has no .safetensors file. These have one: $have")
     }
 
     /** ⭐ [version], found by [downloadLora], onto the phone. Apart from the lookup, which needs the network. */
@@ -479,7 +523,7 @@ class AgentTools(
         // ⚠ A big file asks first: the request (and its size) can come from text the model read online.
         val mb = (version.file?.bytes ?: 0L) / (1L shl 20)
         if (mb >= ASK_ABOVE_MB &&
-            ask("Download “$name” ($mb MB) onto the phone?", listOf(DOWNLOAD, CANCEL)) != DOWNLOAD
+            ask(ctx.getString(R.string.agent_ask_download, name, mb), listOf(DOWNLOAD, CANCEL)) != DOWNLOAD
         ) {
             return ToolResult(JSONObject().put("error", "the person did not download it"))
         }
@@ -497,7 +541,7 @@ class AgentTools(
 
     private fun deleteLora(name: String): ToolResult {
         if (name !in host.loras()) throw ApiError(404, "no installed LoRA \"$name\"")
-        if (ask("Delete the LoRA “$name” from the phone?", listOf(DELETE, CANCEL)) != DELETE) {
+        if (ask(ctx.getString(R.string.agent_ask_delete_lora, name), listOf(DELETE, CANCEL)) != DELETE) {
             return ToolResult(JSONObject().put("error", "the person kept it"))
         }
         host.deleteLora(name)
@@ -563,18 +607,20 @@ class AgentTools(
         /** How much of a run's log stays in the chat. */
         const val LOG_LINES = 30
 
-        // ⭐ The answers [ask] offers — the chat's buttons. ⚠ Compared as strings; keep them stable.
-        const val SAVE = "Save first"
-        const val DISCARD = "Discard"
-        const val DELETE = "Delete"
-        const val REPLACE = "Replace"
-        const val DOWNLOAD = "Download"
-        const val CANCEL = "Cancel"
+        // ⭐ The answers [ask] offers, the chat's buttons: string resources, each known by its place in the question.
+        val SAVE = R.string.agent_save_first
+        val DISCARD = R.string.agent_discard
+        val DELETE = R.string.delete
+        val REPLACE = R.string.agent_replace
+        val DOWNLOAD = R.string.download
+        val CANCEL = R.string.cancel
 
         const val RENDERING = "the flow on the canvas is still rendering. Open another one when it has finished"
 
         /** What the model hears of a call the person's Stop kept from starting. */
         const val STOPPED = "the person stopped it"
+
+        private const val NOT_ASKED = "the person did not ask for a larger picture"
 
         /** ⭐ A LoRA download at least this big asks first; most LoRAs are 10 to 300 MB. */
         const val ASK_ABOVE_MB = 512L
@@ -598,6 +644,79 @@ class AgentTools(
                 is String -> out.append(v).append(' ')
             }
         }
+
+        /** ⭐ What the model is told it can call. ⚠ Here, not on an instance: the harness times the Chat with the same list and no canvas ([ChatProbe]). */
+        internal fun toolList(): JSONArray = JSONArray()
+            .put(fn("list_models", "The checkpoints installed on this phone: id, family, native size, recommended steps / cfg / scheduler, features (lora, cn = ControlNet, ip = IP-Adapter).", JSONObject()))
+            .put(fn("list_flows", "The flows that can be opened: recipes (txt2img, img2img, inpaint, upscale, swap_t2i, swap_i2i, flux_edit, t2v, i2v) and saved flows (saved:<name>).", JSONObject()))
+            .put(fn("get_canvas", "The flow on the canvas now: its name, whether it has unsaved edits, and every node (id, type, wires, params, and the widgets it accepts with types, ranges and options). A value like ${PickedForAgent.PICTURE} means a file the person picked is set there; leave that param out when you change others. Call before editing.", JSONObject()))
+            .put(
+                fn(
+                    "new_flow", "Replace the canvas with a recipe or a saved flow (the person is asked first if the canvas has unsaved edits). Optionally switch its model.",
+                    props("flow" to str("A flow id from list_flows"), "model" to str("A model id from list_models")), listOf("flow"),
+                ),
+            )
+            .put(
+                fn(
+                    "set_params",
+                    "Change the canvas flow. Shortcuts go to the picture samplers, or without one to the video; 'params' sets any widget of a node by id; 'model' switches every sampler to that model with its recommended settings.",
+                    props(
+                        "model" to str("A model id from list_models"),
+                        "prompt" to str("The positive prompt (every prompt node)"),
+                        "negative" to str("The negative prompt"),
+                        "seed" to JSONObject().put("type", "integer").put("description", "0 = random every run"),
+                        "steps" to JSONObject().put("type", "integer"),
+                        "cfg" to JSONObject().put("type", "number"),
+                        "denoise" to JSONObject().put("type", "number").put("description", "img2img strength, 0..1"),
+                        "scheduler" to str("One the sampler's widget lists"),
+                        "width" to JSONObject().put("type", "integer"),
+                        "height" to JSONObject().put("type", "integer"),
+                        "aspect" to str("e.g. 3:4, 16:9. Not SD 1.5 or video"),
+                        "loras" to str("Installed LoRA files: name.safetensors@0.8, other.safetensors"),
+                        "params" to JSONObject().put("type", "object").put("description", "{nodeId: {widget: value}}"),
+                        "input_images" to JSONObject().put("type", "object")
+                            .put("description", "Puts an earlier result, or a picture the person attached, into a core.image node of the flow. Key: that node's id in get_canvas. Value: a result's url, or attachment:N. E.g. {\"image\": \"attachment:1\"}"),
+                    ),
+                ),
+            )
+            .put(
+                fn(
+                    "add_node", "Add a node to the canvas; returns its id. Types: core.prompt, core.image, core.output, or a sampler type seen in get_canvas.",
+                    props("type" to str("Node type"), "params" to JSONObject().put("type", "object").put("description", "{widget: value}")), listOf("type"),
+                ),
+            )
+            .put(
+                fn(
+                    "connect", "Wire node 'from' (its output) into input 'port' of node 'to'. A node with several outputs gives the first that fits the port, or name one as node:output (a video node has video and last_frame).",
+                    props("from" to str("Source node id, or node:output"), "to" to str("Target node id"), "port" to str("An input port of the target, e.g. prompt, image, media, control, reference")),
+                    listOf("from", "to", "port"),
+                ),
+            )
+            .put(fn("disconnect", "Remove the wire into input 'port' of node 'to'.", props("to" to str("Node id"), "port" to str("Input port")), listOf("to", "port")))
+            .put(fn("remove_node", "Delete a node and its wires.", props("id" to str("Node id")), listOf("id")))
+            .put(fn("save_flow", "Save the canvas flow. Under the name given, else its own name, else a suggested one. The person is asked before another saved flow is replaced.", props("name" to str("Letters, digits, spaces, - and _"))))
+            .put(fn("run", "Press Run on the canvas and wait; the person watches the nodes and the log. Returns any error, the log's last lines and the result urls. Takes seconds (SD 1.5) to minutes (SDXL, FLUX.2, video).", props("upscale" to JSONObject().put("type", "boolean").put("description", "true only when the person asked to upscale"))))
+            .put(fn("list_loras", "The LoRA files installed on the phone with each one's note (its first line is the trigger words to put in the prompt). Use them in set_params 'loras'.", JSONObject()))
+            .put(
+                fn(
+                    "search_loras", "Search LoRAs online (CivitAI, else Hugging Face) for the canvas model's family. Returns ids and versions for download_lora.",
+                    props("query" to str("What to look for"), "source" to str("civitai or huggingface (default civitai)")), listOf("query"),
+                ),
+            )
+            .put(
+                fn(
+                    "download_lora", "Download a LoRA found by search_loras onto the phone, and wait for it.",
+                    props("source" to str("civitai or huggingface"), "id" to str("The hit's id"), "version" to str("The version's id from search_loras, not its name (default: the newest)")), listOf("source", "id"),
+                ),
+            )
+            .put(fn("delete_lora", "Delete an installed LoRA file (the person is asked first).", props("name" to str("A file name from list_loras")), listOf("name")))
+            .put(
+                fn(
+                    "civitai_settings",
+                    "Research on CivitAI: for a checkpoint name, its base model, trigger words and what its most-liked images used (sampler, steps, cfg, size, example prompts).",
+                    props("query" to str("The checkpoint's name, e.g. 'Illustrious XL'")), listOf("query"),
+                ),
+            )
 
         private fun fn(name: String, description: String, params: JSONObject, required: List<String> = emptyList()) =
             JSONObject().put("type", "function").put(
@@ -630,8 +749,9 @@ class AgentTools(
             How to work:
             - Run or not: a request for a picture ("a fox in snow", "make it darker") means build the flow and run it. When the person asks only to set something up, change a setting or prepare a flow, do that and do not run.
             - Change the flow already on the canvas when the request is about it ("make it 3:4", "add a LoRA"); open a new one with new_flow only for a different kind of job.
+            - To change a picture and keep the rest of it ("the same but at night", "more trees"), set 'seed' to the seed that made it (last_seed in get_canvas) together with the changed prompt, then run. For new variations set 'seed' to 0.
             - Use get_canvas to see the flow before changing it; use list_models and list_flows when you do not know what is installed. Use only installed models.
-            - Pick the flow that fits: txt2img for a new picture, img2img to rework a picture (input_images), inpaint needs a mask painted in the app, swap_t2i / swap_i2i for LoRA, ControlNet and IP-Adapter on Swap models, flux_edit to edit a picture with FLUX.2.
+            - Pick the flow that fits: txt2img for a new picture, img2img to rework a picture (input_images), inpaint needs a mask painted in the app, swap_t2i / swap_i2i for LoRA, ControlNet and IP-Adapter on Swap models, flux_edit to edit a picture with an edit model (FLUX.2, FLUX.3 Klein, Qwen Image, Fibo 2.0 Edit, Ideogram 4.6, Krea 2 Edit, Krea 2 Identity Edit, MiniMax H3 Image).
             - Set node params only with widgets and options get_canvas lists. Use the model's recommended steps, cfg and scheduler unless asked otherwise; renders are slow on a phone.
             - LoRAs: list_loras for what is installed; search_loras + download_lora to get one for the canvas model's family (SD 1.5 Swap, SDXL Swap, Anima; on FLUX.2, Z-Image, Qwen and Krea 2 they are experimental, so say so); then set it with set_params 'loras' and add its trigger words to the prompt.
             - Do not ask to see a result: the person sees the picture in the chat and says what to change.

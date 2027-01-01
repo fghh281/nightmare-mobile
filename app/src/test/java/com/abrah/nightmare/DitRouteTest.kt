@@ -24,6 +24,8 @@ class DitRouteTest {
     private val v69 = DeviceProbe.Caps(arch = 69, vtcmMb = 8, measured = true, soc = "SM8450", ramBytes = 11L shl 30)
     private val klein4 = ModelCatalog.byId("flux2_klein_4b")!!
     private val qwenTurbo = ModelCatalog.byId("qwen_image_2_1_turbo")!!
+    private val ideogram46 = ModelCatalog.byId("ideogram_46_dev")!!
+    private val ideogram4 = ModelCatalog.byId("ideogram_4_turbo")!!
 
     /** A FLUX.2 import, as [CustomModels] builds one: no builds, its weights first in [ModelSpec.requiredFiles]. */
     private fun import(weights: String, family: Family = Family.FLUX2) = ModelSpec(
@@ -86,6 +88,38 @@ class DitRouteTest {
         DeviceProbe.hmxI8BadForTest(false)
         Prefs.ditGpuForTest(on = true, byHand = true)
         assertTrue("the switch set by hand", DitGpu.runs(klein4, s8g4))
+    }
+
+    /**
+     * ⭐ The switch off and on again on a chip that has it on by itself is where it was: Klein 4B went to the GPU for good. ⚠ On a
+     * chip where it is off from the start, on is a pick by hand, after a restart too.
+     */
+    @Test
+    fun theSwitchOffAndOnAgainOnAn8sChipIsTheDefaultAgain() {
+        val chip = android.os.Build.SOC_MODEL
+        fun chip(name: String?) = org.robolectric.util.ReflectionHelpers.setStaticField(android.os.Build::class.java, "SOC_MODEL", name)
+        DitGpu.openClForTest = true
+        try {
+            chip("SM8735")
+            Prefs.setLowRam(ctx, Prefs.KEY_DIT_GPU, false)
+            assertFalse("off", DitGpu.switchOn(s8g4))
+            assertTrue(Prefs.ditGpuSetByHand)
+            Prefs.setLowRam(ctx, Prefs.KEY_DIT_GPU, true)
+            for (restarted in listOf(false, true)) {
+                if (restarted) Prefs.load(ctx)
+                assertTrue("on", DitGpu.switchOn(s8g4))
+                assertFalse("the default, restarted: $restarted", Prefs.ditGpuSetByHand)
+                assertFalse("Klein 4B on the NPU", DitGpu.runs(klein4, s8g4))
+                assertTrue("Klein 9B on the GPU", DitGpu.runs(ModelCatalog.byId("flux2_klein_9b")!!, s8g4))
+            }
+            chip("SM8750")
+            Prefs.setLowRam(ctx, Prefs.KEY_DIT_GPU, false)
+            Prefs.setLowRam(ctx, Prefs.KEY_DIT_GPU, true)
+            Prefs.load(ctx)
+            assertTrue("a pick by hand where it is off from the start", Prefs.ditGpuSetByHand && DitGpu.runs(klein4, s25))
+        } finally {
+            chip(chip)
+        }
     }
 
     /**
@@ -180,6 +214,13 @@ class DitRouteTest {
                 Case("Qwen Turbo on an 8 Gen 2", qwenTurbo, s25.copy(arch = 73, soc = "SM8550"), true),
                 Case("Qwen Turbo on a 7+ Gen 3", qwenTurbo, s25.copy(arch = 73, soc = "SM7675"), true),
                 Case("Qwen Turbo on an 8s Gen 4", qwenTurbo, s8g4, false),
+                Case("Ideogram 4.6 on an 8 Elite", ideogram46, s25, true),
+                Case("Ideogram 4.6 on an 8 Gen 3", ideogram46, g3, true),
+                Case("Ideogram 4 on an 8 Elite", ideogram4, s25, true),
+                Case("Ideogram 4 on an 8 Elite Gen 5, not measured: a pick only", ideogram4, g5, false),
+                Case("Ideogram 4.6 on an 8 Gen 2", ideogram46, s25.copy(arch = 73, soc = "SM8550"), true),
+                Case("Ideogram 4.6 on an 8 Elite Gen 5, not measured: a pick only", ideogram46, g5, false),
+                Case("Ideogram 4.6 on an 8s Gen 4 (the INT8 unit alone, a launch of its own)", ideogram46, s8g4, false),
                 Case("the Qwen base model, not measured", ModelCatalog.byId("qwen_image_2_1")!!, s25, false),
                 Case("a Qwen import, not measured", import(CustomModels.DIT_GGUF, Family.QWEN21), s25, false),
             )
@@ -194,7 +235,7 @@ class DitRouteTest {
             )
             if (c.int8) assertEquals(c.what, "NPU INT8", com.abrah.nightmare.ui.routeOf(c.spec, c.caps))
             // ⚠ Wan's files hold Q4_1 parts too, with a switch of their own.
-            val env = mapOf(BackendProcess.W8A8_KEY to "1") + if (c.spec == ModelCatalog.WAN22) mapOf(BackendProcess.W8A8_Q4_1_KEY to "1") else emptyMap()
+            val env = mapOf(BackendProcess.W8A8_KEY to "1") + if (c.spec == ModelCatalog.WAN22 || c.spec == ideogram46 || c.spec == ideogram4) mapOf(BackendProcess.W8A8_Q4_1_KEY to "1") else emptyMap()
             assertEquals(c.what, c.int8, BackendProcess.hmxEnv(c.spec, c.caps) == env)
             if (c.int8) {
                 assertEquals(c.what, "route: NPU, INT8 HMX (Auto)", BackendProcess.routeLine(c.spec, false, c.caps))
@@ -202,6 +243,37 @@ class DitRouteTest {
                 for (on in listOf(RunOn.NPU, RunOn.CPU)) assertFalse("${c.what}, ${on.name}", DitRoute.int8(c.spec, c.caps, on))
                 assertEquals(c.what, "NPU", com.abrah.nightmare.ui.routeOf(c.spec, c.caps, RunOn.NPU))
             }
+        }
+    }
+
+    /** ⭐ Ideogram 4.6 on the 8s chips: the INT8 unit alone with its Q4_1 weights, the decode on it too, no fused blocks and none of Qwen's rules; said to be experimental there and on the 8 Gen 2. */
+    @Test
+    fun ideogram46BelowV75() {
+        val env = BackendProcess.hmxEnv(ideogram46, s8g4)
+        for (k in listOf(BackendProcess.W8A8_KEY, BackendProcess.W8A8_Q4_1_KEY, BackendProcess.I8ONLY_KEY)) assertEquals(k, "1", env[k])
+        assertEquals("the decode stays on the NPU", null, env["NM_DIT_BACKEND"])
+        assertTrue(BackendProcess.int8Decode(ideogram46, s8g4))
+        assertEquals(emptyMap<String, String>(), BackendProcess.fusedEnv(ideogram46, int8 = true))
+        assertFalse("it reads pictures there", ideogram46.textOnlyOn(s8g4))
+        assertTrue(ideogram46.ideogram46OnSChip(s8g4))
+        val g2 = s25.copy(arch = 73, soc = "SM8550")
+        assertTrue(ideogram46.v73ExperimentalOn(g2)); assertFalse(ideogram46.ideogram46OnSChip(g2))
+        for (c in listOf(s25, s25.copy(arch = 75, soc = "SM8650"))) assertFalse(c.soc, ideogram46.v73ExperimentalOn(c) || ideogram46.ideogram46OnSChip(c))
+        assertEquals("CONCAT|SWIGLU", BackendProcess.lowArchOpFilter(73, int8Only = true, family = Family.IDEOGRAM46))
+        // ⭐ Open on the three chips it was run for, with 12 GB; closed on the rest of their generation.
+        fun card(c: DeviceProbe.Caps) = com.abrah.nightmare.ui.cardLine(com.abrah.nightmare.ui.ModelRow(ideogram46, ideogram46.buildFor(c), false, false), c)?.res
+        for (soc in listOf("SM8735", "SM8635")) {
+            val c = s8g4.copy(soc = soc, vtcmMb = if (soc == "SM8635") 4 else 8)
+            assertTrue(soc, ideogram46.buildFor(c) != null)
+            assertEquals(soc, null, card(c))
+        }
+        assertTrue(ideogram46.buildFor(g2) != null)
+        assertEquals(null, card(g2))
+        assertEquals("8 GB", null, ideogram46.buildFor(g2.copy(ramBytes = 7L shl 30)))
+        for (soc in listOf("SM7675", "SM7750", "SM9999")) {
+            val c = s25.copy(arch = 73, soc = soc)
+            assertEquals(soc, null, ideogram46.buildFor(c))
+            assertEquals(soc, "8 Gen 3+", com.abrah.nightmare.ui.modelChipLabel(ideogram46, c))
         }
     }
 
@@ -245,7 +317,7 @@ class DitRouteTest {
     @Test
     fun flux3AndFiboInt8IsAPickAndAutosWhereMeasured() {
         val keys = mapOf("flux3_klein" to BackendProcess.FLUX3_FUSED_KEY, "fibo2_edit_turbo" to BackendProcess.FIBO2_FUSED_KEY, "fibo2_dev" to BackendProcess.FIBO2_FUSED_KEY)
-        assertEquals(DitRoute.INT8_PICKS - "minimax_h3_image", keys.keys)
+        assertEquals(DitRoute.INT8_PICKS - "minimax_h3_image" - "ideogram_46_dev" - "ideogram_4_turbo" - "krea2_edit" - "krea2_identity_edit", keys.keys)
         for ((id, key) in keys) for ((arch, soc) in listOf(75 to "SM8650", 79 to "SM8750", 81 to "SM8850")) {
             val m = ModelCatalog.byId(id)!!
             val c = s25.copy(arch = arch, soc = soc)
@@ -269,12 +341,27 @@ class DitRouteTest {
         assertEquals("another INT8 model hears of neither", mapOf(BackendProcess.W8A8_KEY to "1"), BackendProcess.hmxEnv(klein4, s25))
     }
 
+    /** ⭐ The Krea edits: the row is there on every chip with INT8, Auto stays in 16-bit until a phone has made their pair, and the pick turns on no other family's switch. */
+    @Test
+    fun kreaEditInt8IsAPickAlone() {
+        for (id in listOf("krea2_edit", "krea2_identity_edit")) for ((arch, soc) in listOf(75 to "SM8650", 79 to "SM8750", 81 to "SM8850")) {
+            val m = ModelCatalog.byId(id)!!
+            val c = s25.copy(arch = arch, soc = soc)
+            DitRoute.setForTest(emptyMap())
+            assertEquals("$id $soc: it can be picked", null, DitRoute.whyNot(m, RunOn.NPU_INT8, c))
+            assertFalse("$id $soc: Auto", DitRoute.int8(m, c))
+            DitRoute.setForTest(mapOf(id to RunOn.NPU_INT8))
+            assertEquals("$id $soc: the pick", mapOf(BackendProcess.W8A8_KEY to "1"), BackendProcess.hmxEnv(m, c))
+        }
+        assertEquals(emptyMap<String, String>(), BackendProcess.fusedEnv(ModelCatalog.byId("krea2_edit")!!, int8 = true))
+    }
+
     /** ⭐ A phone whose INT8 products failed the engine's own test gets 16-bit under Auto, and a stored INT8 pick is not applied. */
     @Test
     fun aFailedInt8TestTurnsInt8Off() {
         DitGpu.openClForTest = true
         val int8 = ModelCatalog.all.filter { DitRoute.autoInt8(it, s25) }
-        assertEquals("every approved family, Qwen Turbo, FLUX.3, Fibo and H3 Image", DitRoute.INT8_FAMILIES + Family.QWEN21 + Family.FLUX3 + Family.FIBO2 + Family.H3IMAGE, int8.map { it.family }.toSet())
+        assertEquals("every approved family, Qwen Turbo, FLUX.3, Fibo, H3 Image and both Ideograms", DitRoute.INT8_FAMILIES + Family.QWEN21 + Family.FLUX3 + Family.FIBO2 + Family.H3IMAGE + Family.IDEOGRAM46 + Family.IDEOGRAM, int8.map { it.family }.toSet())
         DitRoute.setForTest(int8.drop(1).associate { it.id to RunOn.NPU_INT8 })  // the first stays on Auto
         assertTrue("before: INT8, by Auto and by hand", int8.all { DitRoute.int8(it, s25) })
         // A phone that passed the test (or has not run it): no reason on any row, so the popup says nothing of a test.

@@ -56,9 +56,14 @@ data class UpscalerBuild(
     val anyChip: Boolean = false,
     /** ⭐ Not on a chip whose fp16 matrix unit is missing or wrong ([DeviceProbe.Caps.ditNoHmx]). */
     val fp16Unit: Boolean = false,
+    /** ⭐ Also on an 8 Gen 2, by name and below [minArch], with 12 GB and up: the rule of [Build.gen2Too], experimental there. */
+    val gen2Too: Boolean = false,
 ) {
+    fun gen2RunsOn(caps: DeviceProbe.Caps): Boolean =
+        gen2Too && caps.gen2 && !caps.ditNoHmx && caps.vtcmMb >= minVtcmMb && (caps.ramBytes <= 0L || caps.ramBytes >= Prefs.RAM_12GB_CLASS_BYTES)
+
     fun runsOn(caps: DeviceProbe.Caps): Boolean =
-        anyChip || (caps.qualcomm || !fp16Unit) && !(fp16Unit && caps.ditNoHmx) && (caps.supportsArch(minArch) && caps.vtcmMb >= minVtcmMb)
+        gen2RunsOn(caps) || anyChip || (caps.qualcomm || !fp16Unit) && !(fp16Unit && caps.ditNoHmx) && (caps.supportsArch(minArch) && caps.vtcmMb >= minVtcmMb)
 }
 
 /** ⭐ A second file an upscaler needs beside its model, under this [name]: Kandinsky's small decoder. */
@@ -104,7 +109,8 @@ data class UpscalerSpec(
     val ggml: Boolean get() = fileName != UpscalerCatalog.FILE_NAME
 
     /** ⭐ A chip with no Snapdragon NPU runs only the engine's upscalers; a `.bin` is a QNN file. */
-    fun runsOn(caps: DeviceProbe.Caps): Boolean = if (diffusion) buildFor(caps) != null else caps.qualcomm || ggml
+    fun runsOn(caps: DeviceProbe.Caps): Boolean =
+        if (ggml && !DitEngine.startsHere) false else if (diffusion) buildFor(caps) != null else caps.qualcomm || ggml
 
     fun dir(context: Context): File {
         val own = ownDir(context)
@@ -153,7 +159,7 @@ object UpscalerCatalog {
     /** ⭐ An imported ESRGAN's file, by the extension it came with ([UpscalerSpec.ggml]). */
     val GGML_FILES = listOf("upscaler.pth", "upscaler.safetensors")
 
-    const val BASE_URL = "https://huggingface.co/xororz/upscaler/resolve/main/"
+    const val BASE_URL = "https://huggingface.co/xororz/upscaler/resolve/8cad540f76a4061f5aa601e6f6473f4a98b53021/"
 
     /** ⭐ Our mirror of the ESRGANs in [ALL] that `xororz/upscaler` does not carry, at a pinned commit (#189). */
     const val HOSTED = "https://huggingface.co/AbrahamPJ/nightmare-upscalers/resolve/a27b935a3216953c4d6f9b3f1dc6268630eea94c/"
@@ -276,14 +282,15 @@ object UpscalerCatalog {
         UpscalerSpec(
             id = "upscaler_kandinsky",
             label = "Kandinsky 4x",
-            about = "Kandinsky ImageSR 2.0 Flash: redraws skin, hair and fine detail. About 3 minutes for 1024x1024 on an 8 Elite. Photos and art.",
+            about = "Kandinsky ImageSR 2.0 Flash: redraws skin, hair and fine detail. Takes minutes, not seconds. Photos and art.",
             remoteDir = "",
             builds = listOf(
-                // ⚠ v75: the fp16 matrix unit its decoder needs. Not below: the 8 Gen 2 and 8s chips compute fp16 wrong or not at all there.
+                // ⚠ It needs a right fp16 matrix unit: v75 and up, and the 8 Gen 2 by name (2026-12-30, the S25 held to v73: 42.5 dB to the
+                // PC, 43.3 as itself; not run on a real one). Not the 8s chips, where that unit returns zeros.
                 UpscalerBuild(
                     "Q8_0", 2_198_999_776L, ModelCatalog.DIT_GGML_MIN_ARCH, 8,
-                    url = "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash-GGUF/resolve/main/Kandinsky-ImageSR-2.0-Flash-Q8_0.gguf",
-                    sha256 = "44cc74a132d8f06a570b2ec6954d8542772bf0b54e9314bf576a871991af80b9", fp16Unit = true,
+                    url = "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash-GGUF/resolve/4c1adf1eac12d9a48734c28583c834aa9fb77a6d/Kandinsky-ImageSR-2.0-Flash-Q8_0.gguf",
+                    sha256 = "44cc74a132d8f06a570b2ec6954d8542772bf0b54e9314bf576a871991af80b9", fp16Unit = true, gen2Too = true,
                 ),
             ),
             labelRes = R.string.upscaler_kandinsky_label,
@@ -292,7 +299,7 @@ object UpscalerCatalog {
             slots = setOf(UpscaleSlot.REALISTIC, UpscaleSlot.ANIME),
             model = "Kandinsky ImageSR 2.0 Flash",
             decoder = UpscalerPart(
-                "taef1.safetensors", "https://huggingface.co/madebyollin/taef1/resolve/main/diffusion_pytorch_model.safetensors",
+                "taef1.safetensors", "https://huggingface.co/madebyollin/taef1/resolve/b1b2d00e9e440cfbf3dedb34266864da86016ceb/diffusion_pytorch_model.safetensors",
                 9_848_636L, "47a6c2bff850da04b267cab70fe3553fef57255eb9a8e76852baa0a87850e54d",
             ),
         ),
@@ -383,10 +390,14 @@ object UpscalerCatalog {
      * import" of an upscaler that was imported, listed only at the next refresh. ⚠ ...and after the checks: a name the
      * import refuses is answered at once, not after 23 MB. ⚠ Blocking, network.
      */
-    fun importWithEngine(context: Context, name: String, ext: String, open: () -> InputStream): UpscalerSpec {
+    fun importWithEngine(
+        context: Context, name: String, ext: String,
+        onProgress: (ModelInstaller.Progress) -> Unit = {}, isCancelled: () -> Boolean = { false }, open: () -> InputStream,
+    ): UpscalerSpec {
         checkImport(context, name, ext)
-        if ("upscaler.$ext" != FILE_NAME && !DitEngine.isInstalled(context)) DitEngine.install(context, onProgress = {})
-        return importCustom(context, name, ext, open)
+        if ("upscaler.$ext" != FILE_NAME && !DitEngine.isInstalled(context)) DitEngine.install(context, onProgress, isCancelled)
+        onProgress(ModelInstaller.Progress("importing", 0, 0))
+        return importCustom(context, name, ext, isCancelled, open)
     }
 
     /**
@@ -399,6 +410,7 @@ object UpscalerCatalog {
         name: String,
         /** ⭐ "bin" (QNN), or "pth" / "safetensors" for an ESRGAN the DiT engine runs. */
         ext: String = "bin",
+        isCancelled: () -> Boolean = { false },
         open: () -> InputStream,
     ): UpscalerSpec {
         val fileName = "upscaler.$ext"
@@ -412,7 +424,17 @@ object UpscalerCatalog {
         val dest = File(dir, fileName)
         val tmp = File(dir, "$fileName.part")
         try {
-            open().use { input -> tmp.outputStream().use { input.copyTo(it) } }
+            open().use { input ->
+                tmp.outputStream().use { out ->
+                    val buf = ByteArray(1 shl 20)
+                    while (true) {
+                        if (isCancelled()) throw ModelInstaller.Cancelled()
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                    }
+                }
+            }
             if (tmp.length() == 0L) throw IOException("that file was empty")
             if (dest.exists()) dest.delete()
             if (!tmp.renameTo(dest)) throw IOException("could not finish writing ${dest.name}")
@@ -550,6 +572,7 @@ object UpscalerCatalog {
      * start-up update and never costs a run a wait for the network. ⚠ Blocking, network.
      */
     fun ensureEngine(context: Context, spec: UpscalerSpec?, isCancelled: () -> Boolean = { false }) {
+        if (spec?.ggml == true && !DitEngine.startsHere) throw IOException(DitEngine.whyNotHere(context, spec.label))
         // ⚠ The diffusion one needs an engine that has it, so there an older file is brought up to date.
         if (spec?.ggml != true || if (spec.diffusion) DitEngine.isInstalled(context) else DitEngine.file(context).length() > 0L) return
         try {
@@ -695,6 +718,16 @@ object UpscalerChoice {
 
     /** ⭐ The node widgets' default: [auto], else the first button (a fresh install; the run names the download). */
     fun nodeDefault(): String = auto() ?: UpscaleSlot.entries.first().id
+
+    /** ⭐ GitHub #235: the diffusion upscaler's own creativity, of 0 (closest to the picture) to 8 (most detail invented). */
+    const val CREATIVITY = 4
+    const val MAX_CREATIVITY = 8
+
+    /** ⭐ Whether [id], a button's or a model's, runs as the one upscaler that reads a creativity. */
+    fun takesCreativity(context: Context, id: String): Boolean = resolve(context, id)?.diffusion == true
+
+    fun creativityOf(p: Map<String, String>): Int =
+        p[MediaOutputNode.CREATIVITY]?.trim()?.toIntOrNull()?.coerceIn(0, MAX_CREATIVITY) ?: CREATIVITY
 
     /** ⭐ The node widgets' options: the two buttons, as every picker offers them. */
     val nodeOptions: List<String> get() = UpscaleSlot.entries.map { it.id }

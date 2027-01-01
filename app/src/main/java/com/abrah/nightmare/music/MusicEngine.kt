@@ -41,8 +41,8 @@ object MusicEngine {
     const val TRANSCRIBE = "yue-transcribe"
 
     /**
-     * ⭐ The CI run the files come from (private branch `ace-ci`: acestep.cpp `973517b` + ggml-hexagon, patches 001-015);
-     * the version stamp. 004: SIN on the NPU, so the VAE's snake stays there (3 min: 159 s to 129 s on the S25). 005:
+     * ⭐ The CI run the programs come from (private branch `ace-ci`: acestep.cpp `973517b` + ggml-hexagon, patches 001-015), and what a kept song is
+     * filed under: [MUSIC_BUILD]'s are byte for byte the same. ⚠ An engine that makes another song moves it. 004: SIN on the NPU, so the VAE's snake stays there (3 min: 159 s to 129 s on the S25). 005:
      * `ACE_MLP_SCALE` ([MusicNode]), the fp16 guard that lets the CondEncoder run on HTP0 (`docs/MUSIC.md` §8). 006:
      * `ACE_PREVIEW_PCM`, each VAE tile's audio for the live preview ([MusicPreview]). 007: a LoRA merged on the CPU (on
      * HTP0 the merge asserted, `docs/MUSIC.md` §9). 008: the VAE's transposed convs as convs the NPU has. 009: the NPU's
@@ -59,15 +59,28 @@ object MusicEngine {
     const val BUILD = "ace-ci-51776487689"
 
     /**
+     * ⭐ The run the four NPU libraries come from: [BUILD]'s source and patches and 016. A job of the NPU's threads could get lost, and the song stood still for
+     * ever (as Flash's, [FLASH]; never seen on these engines). 017 and 018, Flash's 013 for this ggml: a job of the matrix unit counts as done, and a range as
+     * cleaned out of the cache, only when its stores have landed, and no 64-byte line of the range is left out. Archive 5 is archive 2 with these libraries
+     * and [YUE_BUILD]'s `yue-synth`.
+     */
+    const val MUSIC_BUILD = "ace-ci-52914233559"
+
+    /**
      * ⭐ The run `yue-synth` comes from (the same private line, `yue/`): yue-ci's 001 to 006, 007 (the decoder's upsampling as convs the INT8 unit
      * has, only with [MusicNode.INT8_ENV]), 008 (`--tokens-only`, the notes alone) and ace's 013 to 015. ⚠ Not in a kept song's key: without a switch
      * run 51875254837, the same but for 008, sang an S25's song byte for byte as the one before it.
      * ⭐ 009: a score of its own is not read a second time before the notes. On the processor (the 8s chips) that took 10.7 s of a 10 s song and
      * now 0.06; the same score, notes and WAV to the byte (S25 as an 8s chip, 2026-12-29, `docs/MUSIC.md` §7a).
+     * ⭐ 012 (TG-094, a 180 s song on an 8s phone): the notes' cache goes before the sound decoder comes, and the engine tells what the NPU answers when it gives
+     * memory back. The same song to the byte; whether a real 8s phone now has room for 180 s is open. ⚠ Without 010 and 011, the score from the NPU.
      */
-    const val YUE_BUILD = "ace-ci-52038692320+009"
+    const val YUE_BUILD = "ace-ci-52038692320+009+012"
 
-    /** What [BEFORE]'s `yue-synth` was. */
+    /** Archive 2's. */
+    private const val YUE_BUILD_2 = "ace-ci-52038692320+009"
+
+    /** What archive 1's `yue-synth` was. */
     private const val YUE_BUILD_1 = "ace-ci-52038692320"
 
     /**
@@ -77,35 +90,40 @@ object MusicEngine {
     internal val FILES: List<Triple<String, Long, String>> = listOf(
         Triple(MAIN, 2_486_040L, "0b1b49986ffd8f8d5715a6c964aa53f75d067ebcf1d713801e16a10a92c739a1"),
         Triple(LM, 2_280_168L, "3bf52fdd7b642d421d1008c02d55b75cdff76816ff4d689b49f16da5cc287723"),
-        Triple(YUE, 2_399_472L, "beedcbdcea33242de0e7e6f51750e2a8edb7cd8c424e1a14c658cb20e9cc257e"),
+        Triple(YUE, 2_401_584L, "31869acc343f677399787bcbf6b56092ed7d97e21ca3217d93ee71724c0ec911"),
         Triple(TRANSCRIBE, 2_202_952L, "5ed4861b41ed3495de22b3b3a9418ec491823c7189a1e563cfc54ce58789259b"),
-        Triple("libggml-htp-v73.so", 1_063_496L, "fbad3966e5d719e49c9cdd2066560251e4d13b4554babf5cc60317aab0b3a958"),
-        Triple("libggml-htp-v75.so", 1_063_496L, "b0daf0c699093e41faa0ad16f7e191bec1b5f8bea2dcc10547ac2f5850e6b7c7"),
-        Triple("libggml-htp-v79.so", 1_088_136L, "c4f254eb37e06b2f7c610ce2abd07dea7f4d6bd7ad3ccf618daba020d11f95e0"),
-        Triple("libggml-htp-v81.so", 1_100_456L, "fe4ee4731a28001567cb28347bad4385b8bb8782f762e7f873553fc6df931679"),
+        Triple("libggml-htp-v73.so", 1_063_496L, "a3005cae56457f960d93db9554525a3af946d748dc1ee1823a4c65f858c03513"),
+        Triple("libggml-htp-v75.so", 1_063_496L, "dfd56ee856286bd19ba599a93353e2827307f65558ad2a2b57c4af6b07cbefb8"),
+        Triple("libggml-htp-v79.so", 1_088_136L, "b13cba4436accfe9ba238769ed706b190869d71c7e17d8610f8ad92a9e7163df"),
+        Triple("libggml-htp-v81.so", 1_100_456L, "804f6e057e0260283b8633962af2fbe64840710110679a4a4ba7dda7c51a3a0a"),
     )
 
     /**
      * ⭐ ACE-Music V1 Flash's engine ([MusicModel.FLASH_FILE]): audio.cpp's CLI (ShugoAI, Apache-2.0), the `ace_music`
-     * family only, from the public CI branch `flash-ci` with its patches 001 to 010: each module on its own device with the
+     * family only, from the public CI branch `flash-ci` with its patches 001 to 013: each module on its own device with the
      * CPU fallback capped (001), the DiT, the decoder and the LM's layers on the NPU (002, 004, 005, 007 to 009), one module
-     * loaded at a time (003), and an `_exit` once the song is written, its `audio_out=` line flushed first (010, as ace-ci 012).
+     * loaded at a time (003), and an `_exit` once the song is written, its `audio_out=` line flushed first (010, as ace-ci 012). 011: the DiT
+     * is freed before the decoder comes, which the NPU of an 8 Gen 2 needs. 012 and 013: a job of the NPU's threads could get lost and the song stood
+     * still for ever (seen once, on an S25), and a job counts as done only when its results have landed.
      * ⚠ Its own ggml, so its own Hexagon skels in its own folder ([flashDir]), and the NDK's `libomp.so`, which the CLI
      * loads by that name. `docs/MUSIC.md` §10.
      */
     const val FLASH = "flash-cli"
 
     /** ⭐ The CI run Flash's files come from: the version stamp of [flashDir]. */
-    const val FLASH_BUILD = "flash-ci-51491687746"
+    const val FLASH_BUILD = "flash-ci-52887668025"
+
+    /** ⭐ The build a kept Flash song is filed under: the first one whose songs are byte for byte [FLASH_BUILD]'s for the same seed (S25, 2026-12-31). ⚠ An engine that makes another song moves it. */
+    const val FLASH_SONGS = "flash-ci-51491687746"
 
     /** Flash's files, as [FILES]; `libomp.so` too is byte for byte the NDK's. */
     internal val FLASH_FILES: List<Triple<String, Long, String>> = listOf(
-        Triple(FLASH, 5_605_016L, "eade229367e044baf94bd1a482d33d2d0bdd17726718d515a27cb875aae8cc21"),
+        Triple(FLASH, 5_606_744L, "7b8e407c63ebe2621c6bd8a7abba6c2c82e925c8a227e1b05a3bb5226565c864"),
         Triple("libomp.so", 1_234_864L, "b0b507bb9e89360304272ba335d5fb2f6661f88842c2b3c749474cb7b8acda76"),
-        Triple("libggml-htp-v73.so", 399_816L, "0f77bc78ae61aaa80ba389e6adde82fa0653b8bc8de052193469c1ff1e30e1a6"),
-        Triple("libggml-htp-v75.so", 354_440L, "3dbd76012158a9faf3acdb99a63025d17ae625c6af640f6419eb845e179332ad"),
-        Triple("libggml-htp-v79.so", 366_696L, "cdf78b43203cb233d8179b8656682f91753bd049dbb6056f37dda0e3b696d158"),
-        Triple("libggml-htp-v81.so", 366_696L, "f96ea1862e7d3b15c60d9b79678f041de31f67b6482cefab494546092442402a"),
+        Triple("libggml-htp-v73.so", 399_816L, "86c157da52bec5a94443f7124cd584ebb8689c397a0e90323128ca5bf51e2439"),
+        Triple("libggml-htp-v75.so", 354_440L, "50ba853cc4393f50c70ae40089d334cd0492b810eb0c05fc16ea714faa6c2634"),
+        Triple("libggml-htp-v79.so", 366_696L, "ab37967293d89d8589f2a93308551e5d3c197ce3454685dbd3bb92ee9d68b58d"),
+        Triple("libggml-htp-v81.so", 366_696L, "3eb5c976fdc4c9c2f0763c24f8f895a608ad630f0b85f2978e98cfcdf79f5626"),
     )
 
     /** ⚠ Pure: a Flash file's name in jniLibs (`flash-cli` is `libflash_cli.so`, `libomp.so` `libflash_omp.so`). */
@@ -133,6 +151,10 @@ object MusicEngine {
         private val folder: String, private val stampName: String, private val jni: (String) -> String,
         /** ⭐ The archive before this one, where a phone that has it goes on with it: its address and its files' sizes ([isNewest], [refresh]). */
         val before: Pair<String, Map<String, Long>>? = null,
+        /** ⭐ …and the ones before that, as good for a phone that skipped a version of the app. */
+        val older: List<Pair<String, Map<String, Long>>> = emptyList(),
+        /** ⚠ False: this archive's files do not run beside an older one's, so a folder with some of each is no engine ([hasBefore]). */
+        val mixes: Boolean = true,
     ) {
         val hfUrl: String get() = "https://huggingface.co/AbrahamPJ/nightmare-dit-engine/resolve/main/" + url.substringAfterLast('/')
         val unpacked: Long = files.sumOf { it.second }
@@ -149,11 +171,13 @@ object MusicEngine {
 
     /** ⭐ ACE-Step 1.5, YuE2 and YuE2's covers: [FILES]. */
     internal val MUSIC = Pack(
-        "Music engine", RELEASES + "music-engine-2/music-engine-2.zip", 6_812_057L,
-        "c946c55e8f1c478a99d6466c1c65ada54889ce8121f55c0060d92a45ec276a20",
-        FILES, BUILD, "music-engine", ".music-engine", ::jniName,
-        // ⭐ Archive 1 (1.6.489 to 1.6.491) differs in `yue-synth` alone, and by time alone: no reason to stop anyone's song for a download.
-        before = RELEASES + "music-engine-1/music-engine-1.zip" to FILES.associate { (n, size, _) -> n to if (n == YUE) 2_398_768L else size },
+        "Music engine", RELEASES + "music-engine-5/music-engine-5.zip", 6_813_082L,
+        "7e851b145c924bc635ffa8676947d54502e063e1c2191f46970e16c60330b0db",
+        FILES, MUSIC_BUILD, "music-engine", ".music-engine", ::jniName,
+        // ⭐ Archives 2 (1.6.492 to 1.6.500) and 1 (1.6.489 to 1.6.491), each with its own `yue-synth`, go on offline; with a network the next new song on the
+        // NPU fetches this one first ([MusicNode]). ⚠ 3 and 4 were never on a release.
+        before = RELEASES + "music-engine-2/music-engine-2.zip" to FILES.associate { (n, size, _) -> n to if (n == YUE) 2_399_472L else size },
+        older = listOf(RELEASES + "music-engine-1/music-engine-1.zip" to FILES.associate { (n, size, _) -> n to if (n == YUE) 2_398_768L else size }),
     )
 
     /**
@@ -182,9 +206,11 @@ object MusicEngine {
 
     /** ⭐ ACE-Music V1 Flash: [FLASH_FILES]. */
     internal val FLASH_PACK = Pack(
-        "ACE-Music V1 Flash engine", RELEASES + "flash-engine-1/flash-engine-1.zip", 3_576_950L,
-        "4bc8db62b4b014ba2b28eebc9156b873a889299450f4bf85439a4b8245a27aeb",
+        "ACE-Music V1 Flash engine", RELEASES + "flash-engine-2/flash-engine-2.zip", 3_577_920L,
+        "4d2f4454530e4aa4a7d7ca4227023fc80e91e33818be0efd905964c3cd1aae15",
         FLASH_FILES, FLASH_BUILD, "flash-engine", ".flash-engine", ::flashJniName,
+        // ⭐ Archive 1 (1.6.489 to 1.6.500) goes on offline; with a network the next new song fetches this one first ([MusicNode]).
+        before = RELEASES + "flash-engine-1/flash-engine-1.zip" to FLASH_FILES.associate { (n, size, _) -> n to if (n == FLASH) 5_605_016L else size },
     )
 
     internal fun packOf(name: String): Pack = if (name == FLASH) FLASH_PACK else music
@@ -228,10 +254,10 @@ object MusicEngine {
     internal fun isNewest(context: Context, pack: Pack): Boolean =
         bundled(context, pack) || version(context, pack) == pack.url && pack.files.all { pack.file(context, it.first).length() == it.second }
 
-    /** ⚠ A file may be the new archive's already: [unpack] cut off between two of its renames. Every program runs with every skel of the two. */
-    private fun hasBefore(context: Context, pack: Pack): Boolean = pack.before?.let { (url, sizes) ->
-        version(context, pack) == url && pack.files.all { (n, size, _) -> pack.file(context, n).length().let { it == sizes[n] || it == size } }
-    } == true
+    /** ⚠ A file may be the new archive's already: [unpack] cut off between two of its renames. Every program runs with every skel of the two, but for [Pack.mixes]. */
+    private fun hasBefore(context: Context, pack: Pack): Boolean = (listOfNotNull(pack.before) + pack.older).any { (url, sizes) ->
+        version(context, pack) == url && pack.files.all { (n, size, _) -> pack.file(context, n).length().let { it == sizes[n] || pack.mixes && it == size } }
+    }
 
     /**
      * ⭐ The new archive in place of [Pack.before], for the song that gains by it. ⚠ It never stops that song: no network, no space or a host
@@ -250,14 +276,21 @@ object MusicEngine {
         }
     }
 
-    /** ⭐ The build of `yue-synth` on this phone, for the run log. */
-    internal fun yueBuild(context: Context): String = if (isNewest(context, MUSIC)) YUE_BUILD else YUE_BUILD_1
+    /** ⭐ The build of `yue-synth` on this phone, for the run log; +016 = with [MUSIC_BUILD]'s NPU libraries. */
+    internal fun yueBuild(context: Context): String = when {
+        isNewest(context, MUSIC) -> "$YUE_BUILD+016"
+        version(context, MUSIC) == MUSIC.before?.first -> YUE_BUILD_2
+        else -> YUE_BUILD_1
+    }
+
+    /** ⭐ …and of ACE-Step 1.5 and the covers. */
+    internal fun build(context: Context): String = if (isNewest(context, MUSIC)) MUSIC_BUILD else BUILD
 
     fun isInstalled(context: Context): Boolean = isInstalled(context, music)
 
     fun isFlashInstalled(context: Context): Boolean = isInstalled(context, FLASH_PACK)
 
-    private fun version(context: Context, pack: Pack): String? = runCatching { pack.stamp(context).readText().trim() }.getOrNull()
+    internal fun version(context: Context, pack: Pack): String? = runCatching { pack.stamp(context).readText().trim() }.getOrNull()
 
     internal fun sources(pack: Pack, downloadBase: String): List<String> =
         if (downloadBase != Prefs.HF_ORIGIN) listOf(pack.hfUrl, pack.url) else listOf(pack.url, pack.hfUrl)

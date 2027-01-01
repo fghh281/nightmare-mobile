@@ -1,13 +1,13 @@
 package com.abrah.nightmare.agent
 
 import android.content.Context
-import android.graphics.BitmapFactory
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.abrah.nightmare.ImageCaption
+import com.abrah.nightmare.ImageStore
 import com.abrah.nightmare.ImageTagger
 import com.abrah.nightmare.api.ApiCore
 import kotlinx.coroutines.CoroutineScope
@@ -31,6 +31,7 @@ class AgentSession(
     private val core: ApiCore,
     private val host: CanvasHost,
     private val scope: CoroutineScope,
+    clock: () -> Long = android.os.SystemClock::elapsedRealtime,
 ) {
     val items = mutableStateListOf<ChatItem>()
     var busy by mutableStateOf(false)
@@ -44,6 +45,8 @@ class AgentSession(
     /** ⭐ The picture waiting to go with the next message — a copy on disk. */
     var attached by mutableStateOf<String?>(null)
         private set
+    /** ⭐ The words in the message box, not sent yet. ⚠ Here and not in the box: a look at the flow or at the setup takes the box away. */
+    var draft by mutableStateOf("")
 
     /** ⭐ Each provider's model ids, fetched once per address and key ([loadedFor]) for the search box. */
     val models = mutableStateMapOf<Provider, List<String>>()
@@ -56,12 +59,29 @@ class AgentSession(
     var modelsError by mutableStateOf<String?>(null)
         private set
 
+    /** ⭐ The chat model at work now, by name, for the line over the Chat's bar (Abraham, 2027-01-01: "each model running"); null while a tool is. */
+    var atWork by mutableStateOf<String?>(null)
+        private set
+
+    private fun namedAtWork(m: ChatModel): ChatModel = object : ChatModel by m {
+        override fun complete(messages: org.json.JSONArray, tools: org.json.JSONArray): org.json.JSONObject {
+            val name = config.let { ChatLog.modelOf(it.provider, it.model, com.abrah.nightmare.vlm.PhoneChat.label) }
+            scope.launch(Dispatchers.Main) { atWork = name }
+            try { return m.complete(messages, tools) } finally { scope.launch(Dispatchers.Main) { atWork = null } }
+        }
+    }
+
     private var agent: Agent? = null
+    /** The person's newest message, their own words only: a picture's description has numbers too. */
+    @Volatile private var said = ""
+    /** The chat's answer it is about ([answerBefore]). */
+    @Volatile internal var offered: String? = null
     /** The client of the chat's newest [Agent], for [stop]. */
-    @Volatile private var llm: LlmClient? = null
+    @Volatile private var llm: ChatModel? = null
     private var job: Job? = null
+    private val meter = ChatMeter(clock)
     @Volatile private var stopping = false
-    private val asks = ConcurrentHashMap<Int, CompletableFuture<String>>()
+    private val asks = ConcurrentHashMap<Int, CompletableFuture<Int>>()
     private val nextAsk = AtomicInteger()
     /** `attachment:N` → its file, for the agent's `input_images`. */
     private val attachments = ConcurrentHashMap<String, String>()
@@ -78,19 +98,25 @@ class AgentSession(
         File(ctx.filesDir, "agent").listFiles().orEmpty().forEach { runCatching { it.deleteRecursively() } }
     }
 
-    fun send(text: String) {
+    /** False = not sent: the box keeps the words. */
+    fun send(text: String): Boolean {
         val t = text.trim()
         val picture = attached
-        if ((t.isEmpty() && picture == null) || busy) return
-        // ⚠ Said, not swallowed: a refused Send used to clear the box and show nothing.
+        if ((t.isEmpty() && picture == null) || busy) return false
+        // ⚠ Said, not swallowed, and the words stay for after the setup.
         if (!config.ready) {
             android.util.Log.i("Agent", "send refused: setup not ready (model=${config.model.isNotBlank()} key=${config.hasKey})")
             items += ChatItem.Error(ctx.getString(com.abrah.nightmare.R.string.agent_not_ready))
-            return
+            return false
         }
+        meter.start()
+        val head = logHead()
         // ⭐ The start choice travels with the chat's FIRST message, where the model reads it once.
         val first = items.none { it is ChatItem.User }
+        // ⚠ Before their message stands in the list.
+        offered = answerBefore(items)
         items += ChatItem.User(t)
+        said = t
         picture?.let { items += ChatItem.Picture(it) }
         attached = null
         busy = true
@@ -98,26 +124,72 @@ class AgentSession(
         job = scope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    val note = picture?.let { describe(it) }
+                    val note = picture?.let { meter.tool("describe") { describe(it) } }
                     val sent = listOfNotNull(
                         AgentTools.modeNote(mode).takeIf { first && mode != null },
                         note,
                         t.ifEmpty { null },
                     ).joinToString("\n")
+                    val onPhone = config.provider == Provider.PHONE
                     val a = agent ?: Agent(
-                        client().also { llm = it },
-                        AgentTools(ctx, core, host, ::ask, attachments = { attachments.toMap() }, stopped = { stopping }),
+                        namedAtWork(meter.of(client().also { llm = it })),
+                        meter.of(AgentTools(ctx, core, host, ::ask, attachments = { attachments.toMap() }, stopped = { stopping }, said = { said.takeIf { onPhone } }, offered = { offered })),
                         AgentTools.systemPrompt(language(), config.instructions),
+                        words = { english, said -> said(english, said).orEmpty() },
                     ).also { agent = it }
-                    a.send(sent, emit = { item -> scope.launch(Dispatchers.Main) { items += explained(item) } }, cancelled = { stopping })
+                    a.send(sent, emit = { item -> withLog(explained(item), a).takeUnless { it is ChatItem.Assistant && it.text.isBlank() }?.let { scope.launch(Dispatchers.Main) { items += it } } }, cancelled = { stopping })
                 }
             } catch (e: Exception) {
-                items += ChatItem.Error(e.message ?: e.javaClass.simpleName)
+                items += withLog(ChatItem.Error(e.message ?: e.javaClass.simpleName), agent, e)
             } finally {
+                items += meter.took(head())
                 busy = false
             }
         }
+        return true
     }
+
+    /**
+     * ⭐⭐ An error with its log (Abraham, 2026-12-31: "Why error but no log share?"), made as it happens. ⚠⚠ Never in it: the conversation, the key,
+     * a server's address ([com.abrah.nightmare.ErrorReport.ofPromptModel]); a provider's refusal may quote them.
+     */
+    private fun withLog(item: ChatItem, a: Agent?, e: Throwable? = null): ChatItem {
+        if (item !is ChatItem.Error) return item
+        val c = config
+        val history = a?.history
+        // ⚠ The tools hand the canvas's prompts to the model, and the person's own instructions go with every request.
+        val canvas = runCatching { com.abrah.nightmare.RunFacts.privateTexts(host.workflow().graph) }.getOrDefault(emptyList()) + com.abrah.nightmare.RunFacts.privateTexts()
+        val words = listOf(said, c.instructions) + canvas + (0 until (history?.length() ?: 0)).mapNotNull { i ->
+            history?.optJSONObject(i)?.takeIf { it.optString("role") in setOf("user", "assistant") && !it.isNull("content") }?.optString("content")
+        }
+        val home = runCatching { java.net.URI(c.baseUrl).host }.getOrNull()
+        val facts = listOfNotNull(
+            "chat model: " + ChatLog.modelOf(c.provider, c.model, com.abrah.nightmare.vlm.PhoneChat.label),
+            llm?.facts, meter.soFar(),
+        ).joinToString("\n")
+        val log = runCatching {
+            com.abrah.nightmare.ErrorReport.ofPromptModel(ctx, "the Chat", item.text, facts, e, words, listOfNotNull(AgentConfig.keyFor(ctx, c.provider, c.baseUrl), c.baseUrl, home))
+        }.getOrNull()
+        return item.copy(log = log)
+    }
+
+    /**
+     * ⭐ What the log says over its steps. The memory is read as the request starts, so it is what the model finds; the engine's name once it
+     * is over: a newer one can have come first ([com.abrah.nightmare.vlm.VlmEngine.update]).
+     */
+    private fun logHead(): () -> List<String> {
+        val free = com.abrah.nightmare.ErrorReport.availableRamBytes()
+        val asked = config
+        return { logHead(free, asked) }
+    }
+
+    private fun logHead(freeBytes: Long, config: AgentConfig): List<String> = ChatLog.head(
+        com.abrah.nightmare.BuildConfig.VERSION_NAME,
+        runCatching { com.abrah.nightmare.ErrorReport.chipName(com.abrah.nightmare.DeviceProbe.caps()) }.getOrDefault("unknown"),
+        freeBytes, com.abrah.nightmare.DeviceProbe.totalRamBytes(),
+        config.provider, config.model,
+        onPhone = com.abrah.nightmare.vlm.PhoneChat.let { "${it.label} · ${it.source(ctx).model.name}" } + " · " + com.abrah.nightmare.vlm.VlmEngine.named(ctx),
+    )
 
     /**
      * ⭐⭐ An attached picture as the model will hear of it (the user's call, 2026-10-08: the model
@@ -125,29 +197,24 @@ class AgentSession(
      * installed), and named `attachment:N` for `set_params` `input_images`. The picture itself
      * never leaves the phone. ⚠ Blocking, IO.
      */
-    private fun describe(path: String): String {
+    internal fun describe(path: String): String {
         val id = "attachment:" + (attachments.size + 1)
         attachments[id] = path
-        val bmp = runCatching {
-            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(path, o)
-            var s = 1
-            while (maxOf(o.outWidth, o.outHeight) / (s * 2) >= 1024) s *= 2
-            BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = s })
-        }.getOrNull()
+        val bmp = ImageStore.forChat(File(path))
         val caption = bmp?.let { runCatching { ImageCaption.caption(ctx, it, ImageCaption.Length.DETAILED) }.getOrNull() }
         val tags = bmp?.let { runCatching { ImageTagger.tags(ctx, it) }.getOrNull() }
         scope.launch(Dispatchers.Main) {
-            items += ChatItem.Tool("describe", listOfNotNull(caption?.let { "caption" }, tags?.let { "tags" }).joinToString(" · ").ifEmpty { "no describe models installed" }, true)
+            items += ChatItem.Tool("describe", listOfNotNull(caption?.let { "caption" }, tags?.let { "tags" }).joinToString(" · ").ifEmpty { ctx.getString(com.abrah.nightmare.R.string.agent_no_describe) }, true)
         }
         return buildString {
             append("[The person attached a picture: $id")
-            bmp?.let { append(" (${it.width}x${it.height})") }
+            // ⚠ The whole picture's size: [bmp] is a smaller copy.
+            ImageStore.sizeOf(File(path))?.let { (w, h) -> append(" (${w}x$h)") }
             append(". ")
             caption?.let { append("Description: $it ") }
             tags?.let { append("Tags: $it ") }
             if (caption == null && tags == null) append("No description models are installed on the phone; ask what it shows if you need to. ")
-            append("Use it with set_params input_images {imageNodeId: \"$id\"}: the photo of img2img / flux_edit, or a Swap flow's control or IP-Adapter picture node.]")
+            append("Place it with set_params input_images, the image node's id as the key and \"$id\" as the value: the photo of img2img / flux_edit, or a Swap flow's control or IP-Adapter picture node.]")
         }
     }
 
@@ -165,24 +232,47 @@ class AgentSession(
                     }
                 }.getOrNull()
             }
-            if (path != null) attached = path else items += ChatItem.Error("that picture could not be read")
+            if (path != null) attached = path else items += ChatItem.Error(ctx.getString(com.abrah.nightmare.R.string.run_picture_unreadable))
         }
     }
 
+    /** ⭐ A picture a Run of the canvas made: its pixels, the clip it is the still of, its Output and its id. */
+    class Made(val picture: android.graphics.Bitmap, val clip: String?, val node: String, val image: String)
+
     /** ⭐ A canvas Run pressed in the Agent view: its pictures join the chat. Main thread. */
-    fun showPictures(bitmaps: List<android.graphics.Bitmap>) {
+    fun showPictures(bitmaps: List<Made>) {
         if (bitmaps.isEmpty()) return
         scope.launch {
             cleanup.join()
             val paths = withContext(Dispatchers.IO) {
-                bitmaps.mapIndexed { i, bmp ->
-                    File(File(ctx.filesDir, "agent").apply { mkdirs() }, "run_${System.currentTimeMillis()}_$i.png")
-                        .apply { writeBytes(com.abrah.nightmare.ImageStore.encodePng(bmp)) }.absolutePath
-                }
+                bitmaps.mapIndexed { i, m -> filed(m.picture, "$i") }
             }
-            paths.forEach { items += ChatItem.Picture(it) }
+            paths.zip(bitmaps).forEach { (path, m) -> items += ChatItem.Picture(path, m.clip, m.node, m.image) }
         }
     }
+
+    private fun filed(bmp: android.graphics.Bitmap, name: String): String =
+        File(File(ctx.filesDir, "agent").apply { mkdirs() }, "run_${System.currentTimeMillis()}_$name.png")
+            .apply { writeBytes(ImageStore.encodePng(bmp)) }.absolutePath
+
+    /** ⭐ Output [node] shows another look ([image]) of a picture that is in the chat as one of [was]: the chat's follows. Main thread. */
+    fun follow(node: String, was: Set<String>, image: String, picture: android.graphics.Bitmap) {
+        fun mine(it: ChatItem) = it is ChatItem.Picture && it.node == node && it.image in was && it.image != image
+        newestLook[node] = image
+        if (items.none(::mine)) return
+        scope.launch {
+            val path = withContext(Dispatchers.IO) { runCatching { filed(picture, "look") }.getOrNull() } ?: return@launch
+            // ⚠ Id and file together, or a full disk leaves the old look's file under the new id. ⚠ Another look was chosen while this one was written.
+            if (newestLook[node] != image) return@launch
+            items.indices.forEach { i -> items[i].let { if (mine(it)) items[i] = (it as ChatItem.Picture).copy(path = path, image = image) } }
+        }
+    }
+
+    /** ⭐ By Output: the look [follow] was last told of. Main thread. */
+    private val newestLook = mutableMapOf<String, String>()
+
+    /** ⭐ Out of the chat: the picture was cleared from here. */
+    fun remove(image: String) { items.removeAll { it is ChatItem.Picture && it.image == image } }
 
     fun detach() {
         attached = null
@@ -190,37 +280,41 @@ class AgentSession(
 
     /**
      * ⭐ A question for the person, BLOCKING the agent's thread until a button is tapped
-     * ([answer]) or the chat is stopped ([AgentTools.CANCEL]). Never call it on main.
+     * ([answer]) or the chat is stopped ([AgentTools.CANCEL], the last of [options]). Never call it on main.
+     * ⚠ [options] are string resources and the one chosen comes back by its place: the words differ with the language.
      */
-    fun ask(question: String, options: List<String>): String {
+    fun ask(question: String, options: List<Int>): Int {
         val id = nextAsk.incrementAndGet()
-        val f = CompletableFuture<String>()
+        val f = CompletableFuture<Int>()
         asks[id] = f
-        scope.launch(Dispatchers.Main) { items += ChatItem.Ask(id, question, options) }
-        if (stopping) f.complete(AgentTools.CANCEL)
+        scope.launch(Dispatchers.Main) { items += ChatItem.Ask(id, question, options.map { ctx.getString(it) }) }
+        if (stopping) f.complete(STOPPED)
         // ⚠ A question answered by [stop] is answered in the chat too: its buttons stayed live, and a tap on Delete or Save
         // first read "→ Delete" with nothing done. ⚠ Posted after the item itself, so it is there to settle.
         return try {
-            f.get().also { said -> scope.launch(Dispatchers.Main) { settle(id, said) } }
+            val place = meter.waiting { f.get() }.takeIf { it in options.indices } ?: options.lastIndex
+            scope.launch(Dispatchers.Main) { settle(id, place) }
+            options[place]
         } finally {
             asks.remove(id)
         }
     }
 
-    private fun settle(id: Int, option: String) {
+    private fun settle(id: Int, place: Int) {
         val i = items.indexOfFirst { it is ChatItem.Ask && it.id == id && it.answer == null }
-        if (i >= 0) items[i] = (items[i] as ChatItem.Ask).copy(answer = option)
+        if (i >= 0) items[i] = (items[i] as ChatItem.Ask).copy(answer = place)
     }
 
-    fun answer(id: Int, option: String) {
-        settle(id, option)
-        asks[id]?.complete(option)
+    /** The button at [place] of question [id] was tapped. */
+    fun answer(id: Int, place: Int) {
+        settle(id, place)
+        asks[id]?.complete(place)
     }
 
     /** ⭐ Stops now: the model's answer is not waited for, a question waiting is answered Cancel, a render cancelled. */
     fun stop() {
         stopping = true
-        asks.values.forEach { it.complete(AgentTools.CANCEL) }
+        asks.values.forEach { it.complete(STOPPED) }
         llm?.let { c -> scope.launch(Dispatchers.IO) { c.abort() } }
         runCatching { host.cancelRun() }
     }
@@ -232,6 +326,7 @@ class AgentSession(
         agent = null
         mode = null
         attached = null
+        draft = ""
         attachments.clear()
         // ⚠ Every file the chat showed, not only what it sent: run pictures and a dropped attachment were kept forever.
         cleanup = scope.launch(Dispatchers.IO) { clearFiles() }
@@ -281,7 +376,8 @@ class AgentSession(
      * offered the old server's models, and a new OpenRouter key the old key's chat-only filter.
      */
     fun loadModels(provider: Provider, baseUrl: String, typedKey: String?) {
-        val wanted = listFor(if (provider == Provider.CUSTOM) baseUrl else provider.baseUrl, typedKey)
+        val url = AgentConfig.addressOf(provider, baseUrl)
+        val wanted = listFor(url, typedKey)
         val running = loading?.takeIf { it.first == provider }?.second
         if (!needsFetch(models.containsKey(provider), loadedFor[provider], running, wanted)) return
         models.remove(provider)
@@ -297,7 +393,6 @@ class AgentSession(
                 runCatching {
                     // ⚠ The stored key only for the provider and address it was saved for ([AgentConfig.keyFor]).
                     val key = typedKey?.takeIf { it.isNotBlank() } ?: AgentConfig.keyFor(ctx, provider, baseUrl)
-                    val url = if (provider == Provider.CUSTOM) baseUrl else provider.baseUrl
                     LlmClient(url, key, "", refusal = { lanRefusal(url) })
                         .models(chatOnly = provider == Provider.OPENROUTER)
                 }
@@ -305,7 +400,7 @@ class AgentSession(
             if (loading !== request) return@launch
             loading = null
             modelsLoading = false
-            r.onSuccess { models[provider] = it; loadedFor[provider] = wanted }.onFailure { modelsError = it.message }
+            r.onSuccess { models[provider] = it; loadedFor[provider] = wanted }.onFailure { modelsError = said(it.message, (it as? LlmError)?.said) }
         }
     }
 
@@ -316,12 +411,17 @@ class AgentSession(
      * few cents of leeway, then every paid model refuses, and only credits or a free model help.
      */
     private fun explained(item: ChatItem): ChatItem {
+        if (item is ChatItem.Assistant) return ChatItem.Assistant(com.abrah.nightmare.ui.withoutPictures(item.text))
         if (item !is ChatItem.Error || config.provider != Provider.OPENROUTER) return item
         if ("(HTTP 402)" !in item.text || "image or video output" in item.text) return item
         return ChatItem.Error(ctx.getString(com.abrah.nightmare.R.string.agent_openrouter_credits) + "\n\n" + item.text)
     }
 
-    private fun client(): LlmClient {
+    /** ⭐ [said] in the person's language; [english] where a sentence is somebody else's (a provider's refusal). */
+    private fun said(english: String?, said: Said?): String? = said?.let { ctx.getString(it.text, *it.args) } ?: english
+
+    private fun client(): ChatModel {
+        if (config.provider == Provider.PHONE) return PhoneChatModel(ctx) { stopping }
         val url = config.baseUrl
         return LlmClient(
             url, AgentConfig.key(ctx), config.model, capReply = config.provider == Provider.OPENROUTER,
@@ -336,6 +436,9 @@ class AgentSession(
     private fun language() = ctx.resources.configuration.locales[0].displayLanguage
 
     companion object {
+        /** No button: the chat's Stop answered. */
+        private const val STOPPED = -1
+
         /**
          * ⚠ Pure: what a model list is fetched for, the address and the key typed (only its hash is kept; "saved" for the
          * stored key, which changes only through a save, and a save clears [loadedFor]).

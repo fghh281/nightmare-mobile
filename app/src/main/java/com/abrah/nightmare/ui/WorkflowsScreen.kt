@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Button
@@ -66,6 +65,8 @@ fun WorkflowsScreen(
     onOpenSaved: (String) -> Unit,
     onDeleteSaved: (String) -> Unit,
     onRenameSaved: (String, String) -> Unit = { _, _ -> },
+    /** Why a flow (first) cannot be given a name (second), or null: the store's rule. */
+    renameError: (String, String) -> String? = { _, _ -> null },
     /** ⭐ Hand a saved flow to another app, as importable JSON. */
     onShareSaved: (String) -> Unit = {},
     /**
@@ -81,6 +82,9 @@ fun WorkflowsScreen(
     // unanswered dialog is not something to persist.
     var renaming by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<String?>(null) }
+    // ⭐ The search is one for both lists; [section] is what the Category list is set to, null for all.
+    var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var section by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
 
     // ⚠ No header and no `statusBarsPadding`: [LibraryScreen] owns both, since
     // this is a TAB now rather than a whole screen. A second inset would
@@ -99,20 +103,31 @@ fun WorkflowsScreen(
                 stringResource(R.string.flows_recommended),
                 stringResource(R.string.flows_saved),
             ),
-            modifier = Modifier.padding(top = 8.dp),
+            modifier = Modifier.padding(top = if (LocalSheetHead.current != null) 0.dp else 8.dp),
+            head = LocalSheetHead.current,
+            edge = 0.dp,
+            browser = true,
         ) { page ->
-            val words = longestWord(recipes.map { r -> r.labelRes?.let { stringResource(it) } ?: r.label })
+            val names = recipes.associateWith { r -> r.labelRes?.let { stringResource(it) } ?: r.label }
+            val groups = recipes.mapNotNull { it.section }.distinct().associateWith { sectionLabel(it) }
+            val words = longestWord(names.values.toList())
+            val oneLine = LocalSheetHead.current != null
             LazyColumn(
                 // ⚠ No `navigationBarsPadding()` here any more: [LibraryScreen]
                 // applies it for all three tabs, and both would double it.
-                Modifier.fillMaxWidth().padding(top = 10.dp),
+                Modifier.fillMaxWidth().padding(top = 8.dp),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = LocalSheetTail.current),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (page == 0) {
                     // ⭐⭐ One CARD per section ([Recipe.section]: Pictures, Faces, Advanced, Edit, Video), the user's
                     // call 2026-10-23; a run of recipes sharing one is a section, so the list's cost order holds.
-                    val sections = recipes.fold(mutableListOf<MutableList<Recipe>>()) { acc, r ->
+                    val list = flowRows(recipes, groups)
+                    val picked = pickedOf(list, section)
+                    browserTop(oneLine, query, { query = it }, R.string.flows_search_hint, R.string.mb_tool_kind, list, picked, { section = it })
+                    val shown = flowsShown(recipes, picked, query, names, groups)
+                    if (shown.isEmpty()) item { NoFlow() }
+                    val sections = shown.fold(mutableListOf<MutableList<Recipe>>()) { acc, r ->
                         if (acc.lastOrNull()?.first()?.section == r.section) acc.last().add(r) else acc.add(mutableListOf(r))
                         acc
                     }
@@ -152,8 +167,10 @@ fun WorkflowsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                    }
-                    items(saved, key = { "s-${it.name}" }) { w ->
+                    } else browserTop(oneLine, query, { query = it }, R.string.flows_search_hint)
+                    val kept = saved.filter { matchesWords(it.name, query) }
+                    if (saved.isNotEmpty() && kept.isEmpty()) item { NoFlow() }
+                    items(kept, key = { "s-${it.name}" }) { w ->
                         // ⭐ Tap the card to open, as with a recipe.
                         //
                         // ⚠⚠ The rename and delete icons stay ICONS inside it and keep
@@ -231,6 +248,7 @@ fun WorkflowsScreen(
             confirm = stringResource(R.string.flows_rename),
             onDismiss = { renaming = null },
             onConfirm = { onRenameSaved(from, it); renaming = null },
+            validate = { renameError(from, it) },
         )
     }
 
@@ -246,6 +264,26 @@ fun WorkflowsScreen(
     }
 }
 
+/** ⚠ Pure: the Category list of the recommended flows, the sections that exist ([groups]: each one's name) with how many flows each has. */
+internal fun flowRows(recipes: List<Recipe>, groups: Map<String, String>): List<FilterRow> =
+    listOf(FilterRow(null, recipes.size) { stringResource(R.string.flows_all) }) +
+        groups.map { (id, name) -> FilterRow(id, recipes.count { it.section == id }) { name } }
+
+/** ⚠ Pure: the flows of [picked] (null: all) that match [query] by their name, in the reader's language or English, or their section's. Their order holds. */
+internal fun flowsShown(recipes: List<Recipe>, picked: String?, query: String, names: Map<Recipe, String>, groups: Map<String, String>): List<Recipe> =
+    recipes.filter { r ->
+        (picked == null || r.section == picked) &&
+            searchRank(names[r] ?: r.label, listOfNotNull(r.label, r.section, groups[r.section]).joinToString(" "), query) != null
+    }
+
+@Composable
+private fun NoFlow() = Text(
+    stringResource(R.string.flows_no_match),
+    style = MaterialTheme.typography.bodyMedium,
+    color = MaterialTheme.colorScheme.onSurfaceVariant,
+    modifier = Modifier.padding(vertical = 16.dp),
+)
+
 /**
  * One name, typed into a dialog.
  *
@@ -259,23 +297,29 @@ internal fun NameDialog(
     confirm: String,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
+    /** ⭐ Why a name will not do, or null, said under the field as Save's dialog says it: Rename closed on a refused name and lost it. */
+    validate: (String) -> String? = { null },
 ) {
     var name by remember { mutableStateOf(initial) }
-    AlertDialog(
+    val why = remember(name) { if (name.isBlank() || name.trim() == initial) null else validate(name) }
+    StudioDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            StudioTextField(
-                value = name,
-                onValueChange = { name = it },
-                label = { Text(stringResource(R.string.name)) },
-                singleLine = true,
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                StudioTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(stringResource(R.string.name)) },
+                    singleLine = true,
+                )
+                why?.let { Text(it, style = NoteTextStyle, color = MaterialTheme.colorScheme.error) }
+            }
         },
         confirmButton = {
             StudioButton(
                 onClick = { onConfirm(name) },
-                enabled = name.isNotBlank() && name.trim() != initial,
+                enabled = name.isNotBlank() && name.trim() != initial && why == null,
             ) { Text(confirm) }
         },
         dismissButton = { StudioOutlinedButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
@@ -334,15 +378,6 @@ private fun RecipeCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = fade),
                     modifier = Modifier.padding(top = 6.dp),
                 )
-                // ⭐ Open on a chip with no Snapdragon NPU ([Recipe.anyChip]), and says what it runs with: no download here will.
-                // ⚠ Not a flow that takes no checkpoint: Remove background brings its own model, for any phone.
-                if (ok && !caps.qualcomm && r.usesCheckpoint) {
-                    Text(
-                        stringResource(R.string.flow_no_npu_route, caps.soc.ifEmpty { stringResource(R.string.flow_this_chip) }),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
                 if (!ok) {
                     // ⚠⚠ Names THIS phone, not just the requirement. ⭐ Not a Snapdragon at all: says that (GitHub #85).
                     // ⭐ ...or its RAM, where the chip would do ([com.abrah.nightmare.canvas.flowRefusal]).
@@ -418,6 +453,7 @@ private fun recipeIcon(id: String): androidx.compose.ui.graphics.vector.ImageVec
     "remove_bg" -> TapObjectIcon
     "t2v", "i2v", "h3_ref", "t2v14", "motion" -> Icons.Filled.PlayArrow
     com.abrah.nightmare.canvas.MUSIC -> MusicIcon
+    com.abrah.nightmare.canvas.IMAGE_TO_3D -> ObjectIcon
     else -> FlowsIcon
 }
 
@@ -435,6 +471,21 @@ val MusicIcon: androidx.compose.ui.graphics.vector.ImageVector by lazy {
     }
 }
 
+/** ⭐ A cube: the flow's card and a 3D object's tile in Results. Drawn here, as [MusicIcon]. */
+val ObjectIcon: androidx.compose.ui.graphics.vector.ImageVector by lazy {
+    androidx.compose.ui.graphics.vector.ImageVector.Builder(
+        name = "Object3d", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f,
+    ).run {
+        addPath(
+            pathData = androidx.compose.ui.graphics.vector.PathParser()
+                .parsePathString("M12 2L3 7v10l9 5 9-5V7zM12 4.3L17.9 7.6 12 10.9 6.1 7.6zM5 9.3l6 3.3v6.6L5 15.8zM13 19.2v-6.6l6-3.3v6.5z").toNodes(),
+            fill = androidx.compose.ui.graphics.SolidColor(androidx.compose.ui.graphics.Color.White),
+            pathFillType = androidx.compose.ui.graphics.PathFillType.EvenOdd,
+        )
+        build()
+    }
+}
+
 /**
  * ⭐ A recipe section's heading in the reader's language. ⚠ [com.abrah.nightmare.canvas.Recipe.section] stays an id
  * ([com.abrah.nightmare.canvas.ADVANCED]): the list groups by it, so it must not change with the locale.
@@ -447,5 +498,6 @@ private fun sectionLabel(section: String): String = when (section) {
     com.abrah.nightmare.canvas.EDIT -> stringResource(R.string.flows_section_edit)
     com.abrah.nightmare.canvas.VIDEO -> stringResource(R.string.flows_section_video)
     com.abrah.nightmare.canvas.MUSIC_SECTION -> stringResource(R.string.flow_music_name)
+    com.abrah.nightmare.canvas.OBJECTS_SECTION -> stringResource(R.string.mb_kind_objects)
     else -> section
 }

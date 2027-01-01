@@ -349,9 +349,11 @@ class ModelCatalogTest {
         assertEquals(false, BackendProcess.streamsLikeKrea(klein9, twelve))
         // ⭐ Ideogram 4 streams the same way (the app was reaped loading it whole on the S25, 2026-10-18).
         val ideo = ModelCatalog.byId("ideogram_4_turbo")!!
-        assertEquals("4", BackendProcess.kreaBudget(ideo, twelve, 6_000_000_000L))
-        // ⚠ Budget step 2 (audit §4 item 6): 4 on a 16 GB phone with 6 GB free too (was: null, whole and unbudgeted).
-        assertEquals("4", BackendProcess.kreaBudget(ideo, sixteen, 6_000_000_000L))
+        // ⚠ 2.75 at 6 GB free since 1.6.500 (was: 4): at 4 GiB the 4,073 MB encoder goes in whole (Ideogram 4.6, S25, 2026-12-31).
+        assertEquals("2.75", BackendProcess.kreaBudget(ideo, twelve, 6_000_000_000L))
+        assertEquals("4", BackendProcess.kreaBudget(ideo, twelve, 6_300_000_000L))
+        // ⚠ Budget step 2 (audit §4 item 6): a budget on a 16 GB phone with 6 GB free too (was: null, whole and unbudgeted).
+        assertEquals("2.75", BackendProcess.kreaBudget(ideo, sixteen, 6_000_000_000L))
         // ⭐ Fibo 2.0 Edit (reaped loading its 6.3 GB whole on the S25, 2026-10-27), on EVERY RAM class since 1.6.258:
         // 4 GiB unless 8.1 GB is free (Saved #7440: whole on a 16 GB phone left 0.9 GB).
         val fibo = ModelCatalog.byId("fibo2_edit_turbo")!!
@@ -498,6 +500,49 @@ class ModelCatalogTest {
         assertEquals(listOf("dit.gguf", "llm.gguf", "vae.safetensors", "tokenizer.json", "turbotime.safetensors"), ideo.requiredFiles)
         assertEquals(ModelCatalog.DIT_MIN_ARCH, ideo.builds.single().minArch)
         assertEquals(8, ideo.steps)
+    }
+
+    /** ⭐ Ideogram 4.6: every part but its DiT and LoRA is Ideogram 4's own file, so it is borrowed; from the 8 Gen 2 up; an editor, which Ideogram 4 is not. */
+    @Test
+    fun ideogram46BorrowsIdeogram4sPartsAndEdits() {
+        val old = ModelCatalog.byId("ideogram_4_turbo")!!
+        val new = ModelCatalog.byId("ideogram_46_dev")!!
+        assertEquals("ideogram_4_turbo", new.partsFrom)
+        for (part in listOf("llm.gguf", "vae.safetensors", "tokenizer.json")) {
+            assertEquals(old.files.single { it.name == part }, new.files.single { it.name == part })
+        }
+        // ⚠ Its own names for its own files: the donor's LoRA must never be taken for this one's.
+        assertEquals(ModelCatalog.IDEOGRAM46_LORA, new.ownLora)
+        assertEquals(false, new.ownLora in old.requiredFiles)
+        assertEquals(ModelCatalog.KREA2, new.backendType)
+        assertEquals(ModelCatalog.DIT_V73_MIN_ARCH, new.builds.single().minArch)
+        assertEquals(3, new.steps)
+        assertEquals(true, new.family.edit)
+        assertEquals(false, old.family.edit)
+        assertEquals(true, SdSampler.isEdit(SdSampler.IDEOGRAM46.name))
+    }
+
+    /** ⭐ The Krea edits: Krea 2 Turbo's four files as they are, a vision file and a LoRA of their own, one picture to a render. */
+    @Test
+    fun theKreaEditsRunOnKrea2Turbo() {
+        val krea = ModelCatalog.byId("krea2_turbo")!!
+        val edits = listOf("krea2_edit", "krea2_identity_edit").map { ModelCatalog.byId(it)!! }
+        for (m in edits) {
+            assertEquals("krea2_turbo", m.partsFrom)
+            assertEquals(krea.files, m.files.take(4))
+            assertEquals(listOf("llm_vision.gguf", m.ownLora), m.files.drop(4).map { it.name })
+            assertEquals(false, m.ownLora in krea.requiredFiles)
+            assertEquals(krea.backendType, m.backendType)
+            assertEquals(krea.builds.single().minArch, m.builds.single().minArch)
+            assertEquals(krea.builds.single().minRamBytes, m.builds.single().minRamBytes)
+            assertEquals(Res(768, 768), m.startRes)
+            assertEquals(true, SdSampler.isEdit(SdSampler.KREA2_EDIT.name))
+        }
+        // ⚠ The two LoRAs are the same size: the same local name would take one for the other.
+        assertEquals(2, edits.map { it.ownLora }.toSet().size)
+        assertEquals(false, krea.family.edit)
+        assertEquals(listOf("prompt", "image"), SdSampler.KREA2_EDIT.inputs.map { it.name }.filter { it in listOf("prompt", "image", "reference", "reference_3", "reference_4") })
+        assertEquals("control: an editor that takes more", true, SdSampler.IDEOGRAM46.inputs.any { it.name == "reference" })
     }
 
     /**

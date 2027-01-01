@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -286,8 +287,8 @@ fun CropEditor(
     // ⇒ Fit inside `min(available width, cap x aspect)`, where the cap is a
     // fraction of the window height. Then the whole frame is visible with the
     // knobs under it, in either orientation, without scrolling to find its edge.
-    val screenH = LocalConfiguration.current.screenHeightDp.dp
-    val cap = (screenH * HEIGHT_SHARE).coerceAtLeast(MIN_FRAME)
+    // Sideways it stands beside its knobs and has the window's height ([SideBySide]).
+    val cap = editorCap()
     BoxWithConstraints(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         // ⚠ Whichever axis binds first. `aspect` is width/height, so a frame
         // capped by height is `cap * aspect` wide.
@@ -296,6 +297,7 @@ fun CropEditor(
         Box(
             Modifier
                 .size(frameW, frameH)
+                .testTag("crop-picture")
                 .clip(RoundedCornerShape(10.dp))
         ) {
         // ⚠⚠ The view is measured in LAYOUT and the stored rect followed in an effect, never in the draw
@@ -617,6 +619,57 @@ fun refitToSize(r: CropRect, srcW: Int, srcH: Int, aspect: Float, rule: com.abra
 }
 
 /**
+ * ⭐⭐ A video node's params [p] with the crop its [w] x [h] clip is really cut with, from a [srcW] x [srcH] picture: the stored one, or,
+ * where that has another SHAPE than the clip, refitted as a size change refits it ([refitToSize]): the same centre, cropped, never stretched.
+ *
+ * ⚠⚠ [com.abrah.nightmare.CropNode.render] scales x and y apart. A new photo sets the crop to the whole picture and nothing fitted it to
+ * the clip, nor after a model change: a portrait photo came out wide and short at 832x480 while the page said it would be cropped.
+ * ⚠ The run, the node's preview and the Crop tile all ask THIS, so a flow saved with such a crop is right too.
+ * ⭐ [p] itself where the shape fits: a person's own crop, one with borders, "Match picture". ⚠ And for a clip that takes its picture's
+ * shape ([com.abrah.nightmare.npu.WanVideoNode.FOLLOW_PICTURE]), which is cut by its own rule.
+ */
+internal fun clipParams(type: String, p: Map<String, String>, srcW: Int, srcH: Int, w: Int, h: Int): Map<String, String> {
+    if (type !in com.abrah.nightmare.WAN_TYPES && type != com.abrah.nightmare.npu.VideoSampleNode.name) return p
+    // ⚠ Not Neodragon: it follows nothing, and keeps the mark for a change back ([com.abrah.nightmare.HarnessViewModel.setVideoModel]).
+    val follows = type in com.abrah.nightmare.WAN_TYPES && p[com.abrah.nightmare.npu.WanVideoNode.FOLLOW_PICTURE] == "true"
+    if (follows || srcW <= 0 || srcH <= 0 || w <= 0 || h <= 0) return p
+    // ⚠ As stored, not [cropRectOf]: its clamp gives a very small crop another shape, and the run cuts the stored one.
+    fun f(k: String, d: Float) = p[k]?.toFloatOrNull() ?: d
+    val r = CropRect(f("x", 0f), f("y", 0f), f("w", 1f), f("h", 1f))
+    if (r.w <= 0f || r.h <= 0f) return p
+    val aspect = w.toFloat() / h
+    // ⚠ Both sides are stored to three decimals ([asParams]): what that rounding makes of the shape is not another shape.
+    val want = r.h * srcH * aspect / srcW
+    if (abs(want - r.w) <= 0.001f * (1f + want / r.h)) return p
+    val fit = refitToSize(r, srcW, srcH, aspect, com.abrah.nightmare.padRuleFor(type))
+    return p + mapOf("x" to "${fit.x}", "y" to "${fit.y}", "w" to "${fit.w}", "h" to "${fit.h}")
+}
+
+/**
+ * ⭐ [clipParams] of [p] with the size [node]'s picture is drawn at: its own ([framingOutSize]), or, for a clip that takes its picture's
+ * shape, that size and its cut ([com.abrah.nightmare.npu.WanVideoNode.followedSize]). The node showed that picture pressed into the sliders' shape.
+ */
+internal fun clipCut(
+    node: com.abrah.nightmare.Node, type: com.abrah.nightmare.NodeType?, p: Map<String, String>, srcW: Int, srcH: Int,
+): Pair<Map<String, String>, Pair<Int, Int>> {
+    val wan = com.abrah.nightmare.npu.WanVideoNode
+    if (node.type in com.abrah.nightmare.WAN_TYPES && p[wan.FOLLOW_PICTURE] == "true" && node.inputs["image"] != null && srcW > 0 && srcH > 0) {
+        val (w, h) = wan.followedSize(p, srcW, srcH, wan.profileOf(node.type, wan.deviceArch()))
+        val (x, y, cw, ch) = wan.centredFrame(srcW, srcH, w, h)
+        return p + mapOf("x" to "$x", "y" to "$y", "w" to "$cw", "h" to "$ch") to (w to h)
+    }
+    val size = framingOutSize(node, type)
+    return clipParams(node.type, p, srcW, srcH, size.first, size.second) to size
+}
+
+/** ⭐ The picture a [w] x [h] clip starts from: [src] in the crop [clipParams] gives. Both video runs send this. */
+internal fun clipFrame(type: String, p: Map<String, String>, src: android.graphics.Bitmap, w: Int, h: Int): android.graphics.Bitmap {
+    val c = clipParams(type, p, src.width, src.height, w, h)
+    fun f(k: String, d: Float) = c[k]?.toFloatOrNull() ?: d
+    return com.abrah.nightmare.CropNode.render(src, f("x", 0f), f("y", 0f), f("w", 1f), f("h", 1f), w, h, com.abrah.nightmare.CropNode.PAD_BLACK).first
+}
+
+/**
  * ⭐⭐ The framing a node gets when its MODEL is picked — the whole photo in
  * view (the user's call, 2026-09-17).
  *
@@ -747,6 +800,19 @@ fun framingOutSize(
     val w = node.params["width"]?.toIntOrNull() ?: 0
     val h = node.params["height"]?.toIntOrNull() ?: 0
     return if (w > 0 && h > 0) w to h else 0 to 0
+}
+
+/**
+ * ⭐ The part of the photo a node's result shows: its frame, or where the bars are cut away ([com.abrah.nightmare.SdSampler.keptOf])
+ * the part of the frame that is photo, rounded at the render's size as the cut itself is.
+ */
+internal fun keptRectOf(node: com.abrah.nightmare.Node, type: com.abrah.nightmare.NodeType?): CropRect {
+    val r = cropRectOf(node)
+    val f = com.abrah.nightmare.SdSampler.keptOf(node.type, node.params) ?: return r
+    val (w, h) = framingOutSize(node, type)
+    if (w <= 0 || h <= 0) return CropRect(r.x + f.left * r.w, r.y + f.top * r.h, f.width() * r.w, f.height() * r.h)
+    val k = com.abrah.nightmare.CropGeometry.photoPixels(f, w, h) ?: return r
+    return CropRect(r.x + r.w * k[0] / w, r.y + r.h * k[1] / h, r.w * k[2] / w, r.h * k[3] / h)
 }
 
 fun cropAspect(

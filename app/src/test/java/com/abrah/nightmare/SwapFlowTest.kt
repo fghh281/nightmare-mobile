@@ -5,6 +5,8 @@ import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import com.abrah.nightmare.canvas.RECIPES
 import com.abrah.nightmare.canvas.ResultsStore
+import com.abrah.nightmare.canvas.opensWith
+import com.abrah.nightmare.canvas.swapWired
 import com.abrah.nightmare.canvas.toJson
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -33,7 +35,8 @@ class SwapFlowTest {
 
     /** ⚠ The view model's background work (model and disk scans) must not run on into the next test class: a scan
      *  that ends calls `CrashReport.clear`, a process-wide state, and `CrashReportTest` failed under it. */
-    @org.junit.After fun stop() { vm.viewModelScope.cancel() }
+    @org.junit.After fun stop() { vm.viewModelScope.cancel(); SelectedModel.set(app, model) }
+    private val model = SelectedModel.id
 
     private fun opened(id: String) { vm.openRecipe(RECIPES.first { it.id == id }) }
     private fun g() = vm.canvas.workflow.graph
@@ -217,5 +220,253 @@ class SwapFlowTest {
         assertTrue("the new flow has them", com.abrah.nightmare.detail.Detailer.FIX_FACES in declared && SdSampler.SUBSEED in declared)
         for ((k, v) in set) if (k in declared) assertEquals(k, v, sampler().params[k])
         assertTrue("nothing the new sampler does not have", set.keys.none { it !in declared && it in sampler().params })
+    }
+
+    /** ⚠ A picture picked in Describe or Enhance is the flow's it was picked in ([com.abrah.nightmare.canvas.PerPromptBox]). */
+    @Test
+    fun openingAFlowDropsWhatWasPickedInEnhance() {
+        opened("txt2img")
+        val before = com.abrah.nightmare.canvas.PromptFlow.opened
+        vm.swapFlow(RECIPES.first { it.id == "img2img" })
+        assertTrue(com.abrah.nightmare.canvas.PromptFlow.opened > before)
+    }
+
+    /** What each flow of the list says it leaves behind, without the open one's. */
+    private fun drops() = vm.swapFlows()!!.filter { !it.current }.map { f -> f.recipe.id to f.drops.map { it.name(app) } }
+    private fun said(to: String) = vm.swapFlows()!!.single { it.recipe.id == to }.drops.map { it.name(app) }
+    private fun word(id: Int) = app.getString(id)
+    /** ⚠ Not [opened], which brings back the last case's edits (the flow's draft). */
+    private fun fresh(id: String) = vm.openWorkflow(RECIPES.first { it.id == id }.build())
+    private fun change(f: (Graph) -> Graph) = vm.openWorkflow(vm.canvas.workflow.let { it.copy(graph = f(it.graph)) })
+
+    /** ⭐ A starter flow as it opens has nothing of the person's: no question, on any of them, with or without its pictures. */
+    @Test
+    fun noStarterFlowAsksBeforeASwap() {
+        for (r in RECIPES.filter { r -> r.usesCheckpoint || r.id in setOf(com.abrah.nightmare.canvas.T2V, com.abrah.nightmare.canvas.I2V) }) {
+            opened(r.id)
+            assertEquals(r.id, emptyList<Any>(), vm.swapFlows().orEmpty().filter { it.drops.isNotEmpty() }.map { f -> f.recipe.id to f.drops.map { it.name(app) } })
+        }
+        opened("img2img")
+        vm.editCanvas { s -> s.setParam(g().nodes.single { it.type == "core.image" }.id, "uri", "/sdcard/cat.png") }
+        vm.editCanvas { s -> s.setParams(prompt().id, mapOf("prompt" to "a lighthouse")) }
+        assertEquals("the prompt and the picture come along", emptyList<String>(), said("inpaint"))
+        assertEquals("…but no picture into a flow that takes none", listOf(word(R.string.palette_node_image)), said("txt2img"))
+    }
+
+    /** ⭐ An armed batch was gone after a swap, ten typed prompts with it, and nothing said so. */
+    @Test
+    fun anArmedBatchComesAlongOrIsNamed() {
+        val batch = word(R.string.batch)
+        fun arm(id: String, param: String, spec: String) = vm.editCanvas { it.setParam(id, BatchParams.keyFor(param), spec) }
+        fun armed() = BatchParams.axesOf(g()).associate { it.param to it.values }
+        val lines = "a lighthouse\na harbour, fog\na gull"
+        opened("txt2img")
+        arm(prompt().id, BatchParams.PROMPT, lines); arm(sampler().id, "seed", "1..4")
+        val had = armed()
+        assertEquals("the control: both are armed", setOf("prompt", "seed"), had.keys)
+        assertEquals(emptyList<String>(), said("img2img"))
+        vm.swapFlow(RECIPES.first { it.id == "img2img" })
+        assertEquals(had, armed())
+
+        // ⚠ Text to image reads no Denoise: every picture of that batch would be the same one.
+        // ⚠ [fresh]: opened again it has the batch just swapped to it.
+        fresh("img2img")
+        arm(sampler().id, "denoise", "0.4,0.6,0.8"); arm(sampler().id, "cfg", "2,4")
+        assertEquals("another flow with a picture holds it", emptyList<String>(), said("inpaint"))
+        assertEquals(listOf(batch), said("txt2img"))
+        vm.swapFlow(RECIPES.first { it.id == "txt2img" })
+        assertEquals("the other one came along", mapOf("cfg" to listOf("2", "4")), armed())
+
+        // The video pair, whose settings travel by another road.
+        opened(com.abrah.nightmare.canvas.T2V)
+        vm.setVideoModel(g().nodes.single { it.type in VIDEO_MODEL_TYPES }.id, com.abrah.nightmare.npu.WanVideoNode.name)
+        arm(g().nodes.single { it.type in VIDEO_MODEL_TYPES }.id, "seed", "1..3"); arm(prompt().id, BatchParams.PROMPT, lines)
+        val clip = armed()
+        assertEquals(setOf("prompt", "seed"), clip.keys)
+        assertEquals(emptyList<String>(), said(com.abrah.nightmare.canvas.I2V))
+        vm.swapFlow(RECIPES.first { it.id == com.abrah.nightmare.canvas.I2V })
+        assertEquals(clip, armed())
+    }
+
+    /** ⭐ Nothing of the person's in them: an Image node with no picture, and a prompt whose wire was taken out (its text comes along). */
+    @Test
+    fun anEmptyImageNodeAndAPromptWithoutItsWireAreNoLoss() {
+        opened("txt2img")
+        change { it.copy(nodes = it.nodes + Node("spare", "core.image")) }
+        assertTrue("${drops()}", drops().all { it.second.isEmpty() })
+        opened("txt2img")
+        vm.editCanvas { s -> s.setParams(prompt().id, mapOf("prompt" to "a lighthouse")) }
+        change { it.disconnected(sampler().id, "prompt") }
+        assertNull(sampler().inputs["prompt"])
+        assertTrue("${drops()}", drops().all { it.second.isEmpty() })
+        vm.swapFlow(RECIPES.first { it.id == "img2img" })
+        assertEquals("a lighthouse", prompt().params["prompt"])
+    }
+
+    /** ⭐ The video pair: Remove input there is the same act. */
+    @Test
+    fun imageToVideoSaysThePictureStays() {
+        opened(com.abrah.nightmare.canvas.I2V)
+        assertEquals(emptyList<String>(), said(com.abrah.nightmare.canvas.T2V))
+        vm.editCanvas { s -> s.setParam(g().nodes.single { it.type == "core.image" }.id, "uri", "/sdcard/cat.png") }
+        assertEquals(listOf(word(R.string.palette_node_image)), said(com.abrah.nightmare.canvas.T2V))
+        assertEquals(emptyList<String>(), said(com.abrah.nightmare.canvas.I2V))
+    }
+
+    /** Everything a person can put into the open flow, each with a mark of its own to look for afterwards: mark to what it is called. */
+    private fun fill(control: String?): Map<String, String> {
+        val marks = linkedMapOf<String, String>()
+        var s = vm.canvas
+        val id = s.workflow.graph.nodes.single { it.type in SAMPLER_TYPES }.id
+        val type = s.workflow.graph.byId.getValue(id).type
+        val swap = SdSampler.isSwapType(type)
+        val family = (NODE_TYPES[type] as? SdSampler)?.family
+        fun set(name: String, value: String) { val was = s; s = s.setParam(id, name, value).swapWired(id, name, value, was) }
+        prompt().let { s = s.setParams(it.id, mapOf("prompt" to "MARKprompt", "negative" to "MARKnegative")) }
+        marks["MARKprompt"] = "the prompt"; marks["MARKnegative"] = "the negative"
+        s.workflow.graph.byId.getValue(id).inputs["image"]?.let {
+            s = s.setParams(it.node, mapOf("uri" to "/p/MARKphoto.png", LoadImageNode.DRAWING to "MARKdrawing"))
+            marks["MARKphoto"] = word(R.string.palette_node_image); marks["MARKdrawing"] = word(R.string.palette_node_image)
+        }
+        if (SdSampler.hasControlNet(type) && control != null) {
+            set(SdSampler.CONTROLNET, SwapInputs.DEPTH)
+            if (control.isNotEmpty()) { set(SdSampler.CONTROL_IMAGE, control); marks[control] = word(R.string.cn_label) }
+        }
+        if (swap) {
+            set(SdSampler.IP_ADAPTER, IpAdapter.PLUS); set(SdSampler.IP_IMAGE, "/p/MARKface.png")
+            marks["MARKface"] = word(R.string.ip_label)
+        }
+        for (port in NODE_TYPES.getValue(type).inputs.filter { it.type == "IMAGE" && it.name !in setOf("image", SdSampler.CONTROL) }.map { it.name }) {
+            if (swap && port == "reference") continue
+            if (port in s.workflow.graph.byId.getValue(id).inputs) { s = s.setParam(s.workflow.graph.byId.getValue(id).inputs.getValue(port).node, "uri", "/p/MARKin_$port.png") }
+            else {
+                val g = s.workflow.graph
+                s = s.copy(workflow = s.workflow.copy(
+                    graph = g.copy(nodes = g.nodes + Node("in_$port", "core.image", mapOf("uri" to "/p/MARKin_$port.png"))).connected(id, port, "in_$port"),
+                    positions = s.workflow.positions + ("in_$port" to com.abrah.nightmare.canvas.Pt(0f, 2000f)),
+                ))
+            }
+            marks["MARKin_$port"] = when {
+                port == SdSampler.MASK_PORT -> word(R.string.inspector_mask)
+                family == Family.ANIMA_DIT || family == Family.MOSS -> word(R.string.snapref_takes_character)
+                else -> word(R.string.inspector_reference)
+            }
+        }
+        if (type in INPAINT_TYPES) {
+            s = s.setParams(id, mapOf(SdSampler.MASK_IMAGE to "/p/MARKmask.png", AddObjects.PARAM to AddObjects.encode(listOf(AddObjects.Placed("/p/MARKobject.png", "", 0f, 0f, 1f, 1f, 0f, 0f, 1f)))))
+            marks["MARKmask"] = word(R.string.inspector_mask); marks["MARKobject"] = word(R.string.knob_add_objects)
+        }
+        if (family == Family.MOSS) {
+            s = s.setParam(id, MossLayout.PARAM, MossLayout.write(MossLayout.Layout(listOf(MossLayout.Box(caption = "MARKbox", x1 = 0.1, y1 = 0.1, x2 = 0.5, y2 = 0.5)))))
+            marks["MARKbox"] = word(R.string.layout_tab)
+        }
+        vm.openWorkflow(s.workflow)
+        return marks
+    }
+
+    /**
+     * ⭐⭐ Every pair of flows, of every kind of model, everything filled in: the swap is DONE, and what is really gone from the new
+     * flow is what the list said. ⚠ The marks are looked for in the whole new graph, not by [com.abrah.nightmare.canvas.swapDrops]' rules.
+     */
+    @Test
+    fun whatIsGoneIsWhatItSaid() {
+        val wrong = mutableListOf<String>()
+        val pairs = mutableSetOf<String>()
+        val lostEver = mutableSetOf<String>()
+        val pose = java.io.File(app.filesDir, "drawings/pose_waving_r2_512x768.png").path
+        val specs = ModelCatalog.all.filter { it !in ModelCatalog.video }.groupBy { Triple(it.family, it.fill, it.matte) }.values.map { it.first() }
+        fun check(what: String, from: com.abrah.nightmare.canvas.Workflow, marks: Map<String, String>, photoControls: Boolean) {
+            vm.openWorkflow(from)
+            for (f in vm.swapFlows().orEmpty()) {
+                vm.openWorkflow(from)
+                val said = f.drops.map { it.name(app) }.toSet()
+                vm.swapFlow(f.recipe)
+                val all = g().nodes.flatMap { it.params.values }
+                val gone = marks.filterKeys { m -> all.none { m in it } }.values.toMutableSet()
+                if (photoControls && g().nodes.none { it.params[SdSampler.CONTROLNET] == SwapInputs.DEPTH }) gone += word(R.string.cn_label)
+                pairs += "$what > ${f.recipe.id}"; lostEver += gone
+                if (gone != said) wrong += "$what > ${f.recipe.id}: gone $gone, said $said"
+            }
+        }
+        for (spec in specs) for (r in RECIPES.filter { it.usesCheckpoint && it.opensWith(spec, DeviceProbe.caps()) }) {
+            for (control in listOf("/p/MARKcontrol.png", pose, "")) {
+                SelectedModel.set(app, spec.id)
+                fresh(r.id)
+                val type = g().nodes.singleOrNull { it.type in SAMPLER_TYPES }?.type ?: break
+                val photo = control.isEmpty()
+                if (control != "/p/MARKcontrol.png" && !SdSampler.hasControlNet(type)) break
+                if (photo && sampler().inputs["image"] == null) break
+                val marks = fill(control)
+                check("${spec.family} ${r.id} ${control.substringAfterLast('/')}", vm.canvas.workflow, marks, photo)
+            }
+        }
+        for (id in listOf(com.abrah.nightmare.canvas.T2V, com.abrah.nightmare.canvas.I2V)) for (type in listOf(h3, com.abrah.nightmare.npu.WanVideoNode.name)) {
+            fresh(id); vm.setVideoModel(video().id, type)
+            val marks = fill(null)
+            check("$type $id", vm.canvas.workflow, marks, false)
+        }
+        println("SWAP PAIRS ${pairs.size}, lost somewhere: $lostEver")
+        assertEquals(emptyList<String>(), wrong)
+        assertTrue("${pairs.size} pairs", pairs.size > 40)
+        assertTrue("$lostEver", lostEver.containsAll(listOf(R.string.palette_node_image, R.string.cn_label, R.string.snapref_takes_character, R.string.inspector_mask).map(::word)))
+    }
+
+    /** ⭐ (Abraham, 2026-12-29) …and one with a node or a wire of the person's own does: the swap opens the new flow without it. */
+    /** ⚠ The list is made again on every letter typed into a prompt; the swap is tried when somebody asks what it loses. */
+    @Test
+    fun theLossesAreFoundWhenTheyAreRead() {
+        var tried = 0
+        val f = com.abrah.nightmare.canvas.SwapFlow(com.abrah.nightmare.canvas.RECIPES.first(), takesPicture = false, current = false) { tried++; emptyList() }
+        assertEquals(0, tried)
+        assertEquals(emptyList<Any>(), f.drops + f.drops)
+        assertEquals("once", 1, tried)
+    }
+
+    @Test
+    fun aNodeOrAWireOfOnesOwnIsAsked() {
+        fun with(id: String, change: (Graph) -> Graph): List<List<String>> {
+            fresh(id)
+            vm.editCanvas { s -> s.copy(workflow = s.workflow.copy(graph = change(s.workflow.graph), positions = s.workflow.positions + ("mine" to com.abrah.nightmare.canvas.Pt(0f, 900f)))) }
+            return drops().map { it.second }.distinct()
+        }
+        assertEquals("a second prompt", listOf(listOf("mine")), with("txt2img") { it.copy(nodes = it.nodes + Node("mine", "core.prompt")) })
+        assertEquals("a second output", listOf(listOf("mine")), with("txt2img") { g ->
+            val s = g.nodes.single { it.type in IMAGE_SAMPLER_TYPES }
+            g.copy(nodes = g.nodes + Node("mine", "core.output", inputs = mapOf("media" to Source(s.id))))
+        })
+        assertEquals("a picture nothing reads", listOf(listOf("mine")), with("txt2img") { it.copy(nodes = it.nodes + Node("mine", "core.image", mapOf("uri" to "/sdcard/cat.png"))) })
+        assertEquals("a wire into the prompt: its text comes along", listOf(listOf("the wire into prompt")), with("img2img") { g ->
+            val i = g.nodes.single { it.type == "core.image" }
+            g.copy(nodes = g.nodes.map { if (it.type == "core.prompt") it.copy(inputs = mapOf("text" to Source(i.id))) else it })
+        })
+    }
+
+    /** ⭐ A look at another video model and back lost the parts, their prompts and Smooth motion without a word. */
+    @Test
+    fun aLookAtAnotherVideoModelKeepsWhatBothHave() {
+        val wan = com.abrah.nightmare.npu.WanVideoNode
+        val parts = com.abrah.nightmare.npu.WanParts
+        opened(com.abrah.nightmare.canvas.T2V)
+        val set = mapOf(
+            "seed" to "77", parts.PARTS to "3", parts.PART_PROMPTS to "one\ntwo\nthree", wan.SMOOTH to "true",
+        )
+        val own = mapOf("width" to "1280", "height" to "704", "seconds" to "4", SdSampler.LORAS to "wan.safetensors:1.0")
+        vm.editCanvas { s -> s.setParams(video().id, set + own) }
+        vm.setVideoModel(video().id, h3)
+        assertEquals("size, length and LoRAs are the model's own", set, video().params.filterKeys { it in set || it in own })
+        vm.setVideoModel(video().id, wan.name)
+        assertEquals(set, video().params.filterKeys { it in set || it in own })
+    }
+
+    /** ⭐ Text to video (14B): back on it, the clip still takes its picture's shape. */
+    @Test
+    fun theFollowedPictureIsFollowedAfterALookAtAnotherModel() {
+        val wan = com.abrah.nightmare.npu.WanVideoNode
+        opened(com.abrah.nightmare.canvas.T2V14)
+        val id = g().nodes.single { it.type == com.abrah.nightmare.npu.WanA14Node.name }.id
+        for (type in listOf(wan.name, "nd.sample", com.abrah.nightmare.npu.WanA14Node.name)) {
+            vm.setVideoModel(id, type)
+            assertEquals(type, "true", g().byId[id]!!.params[wan.FOLLOW_PICTURE])
+        }
     }
 }

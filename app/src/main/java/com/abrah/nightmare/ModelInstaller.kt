@@ -94,7 +94,7 @@ object ModelInstaller {
     }
 
     /** ⭐ Where a [RemoteFile.convert] file's download waits for its conversion. */
-    private fun sourceOf(out: File) = File(out.parentFile, out.name + ".source")
+    internal fun sourceOf(out: File) = File(out.parentFile, out.name + ".source")
 
     /** ⚠ Model ids with an install running — see [install]. */
     private val inFlight: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
@@ -107,6 +107,7 @@ object ModelInstaller {
         isCancelled: () -> Boolean,
         update: Boolean,
     ) {
+        if (spec.isDit && !DitEngine.startsHere) throw IOException(DitEngine.whyNotHere(context, spec.label))  // before gigabytes nothing here can run
         // ⚠ OUR folder, always — never Local Dream's, even when its copy is the one in use.
         val modelDir = spec.ownDir(context).apply { mkdirs() }
         val cache = ModelCatalog.downloads(context).apply { mkdirs() }
@@ -136,7 +137,9 @@ object ModelInstaller {
         // another folder (Local Dream's): fetch as before, nothing of the user's is in ours.
         val missingNow = if (spec.dir(context) == modelDir) (if (update) spec.missingPreferred(context) else spec.missing(context)).toSet() else null
         val wanted = { f: RemoteFile -> missingNow == null || f.name in missingNow }
-        val packageTotal = runtimeBytes + engineBytes + fetchList.sumOf { maxOf(it.bytes, it.sourceBytes) }
+        // ⭐ …and an archive's own size, with its extras: the runtime ran a whole bar of its own to the end before the model's began.
+        val archives = if (spec.active.isEmpty()) build.bytes + build.extras.sumOf { it.second } else 0L
+        val packageTotal = runtimeBytes + engineBytes + archives + fetchList.sumOf { maxOf(it.bytes, it.sourceBytes) }
         if (runtimeBytes > 0) {
             BackendProcess.prepareRuntime(context, isCancelled) { p ->
                 onProgress(Progress(p.phase, p.done.coerceAtMost(runtimeBytes), packageTotal.coerceAtLeast(runtimeBytes)))
@@ -243,7 +246,10 @@ object ModelInstaller {
         val zip = File(cache, build.archive)
         requireFreeSpace(cache, (build.bytes + build.extras.sumOf { it.second }) * 2 - partialBytes(zip).coerceAtMost(build.bytes))
 
-        download(spec, build, zip, onProgress, isCancelled)
+        var before = runtimeBytes + engineBytes
+        val onBar = { p: Progress -> onProgress(if (p.total > 0) Progress(p.phase, before + p.done, packageTotal) else p) }
+        download(spec, build, zip, onBar, isCancelled)
+        before += build.bytes
         extract(spec, zip, modelDir, onProgress, isCancelled)
         // ⚠ Deleted on success only. A failed extract keeps the archive so a
         // retry resumes from the file rather than re-fetching a gigabyte.
@@ -255,7 +261,8 @@ object ModelInstaller {
         // fetch as the model itself, and the same delete-on-success.
         for ((name, bytes) in build.extras) {
             val extra = File(cache, name)
-            fetch(spec.baseUrl + name, extra, bytes, "downloading", onProgress, isCancelled)
+            fetch(spec.baseUrl + name, extra, bytes, "downloading", onBar, isCancelled)
+            before += bytes
             extract(spec, extra, modelDir, onProgress, isCancelled)
             extra.delete()
         }
@@ -280,7 +287,9 @@ object ModelInstaller {
         // model stayed undeletable after Wan runs, because it was still the selected one; the reporter asked for a
         // "release models" button). Selected-but-not-loaded was refused for nothing: the callers move the selection.
         // ⚠ Blocking (the process exits first): call it off the main thread. The UI refuses it mid-render.
-        if (BackendProcess.launchedKey?.model == spec.id) BackendProcess.stop()
+        // ⚠ …and so is one that runs from this model's files: they move below, and the engine reads them by their old name (Krea 2 Edit from Krea 2 Turbo's).
+        val held = BackendProcess.launchedKey?.model?.let { ModelCatalog.byId(it) }
+        if (held != null && (held.id == spec.id || held.readsFrom(held.dir(context), spec.dir(context)))) BackendProcess.stop()
         // ⚠⚠ Never in Local Dream's folder (the user, 2026-10-09: used in place, never deleted).
         if (spec.fromLocalDream(context)) {
             throw IllegalStateException(context.getString(R.string.ld_delete_refused, spec.label))
@@ -371,7 +380,7 @@ object ModelInstaller {
      * by the file it began with ([ModelCatalog.videoShift]).
      */
     internal fun whenIdle(spec: ModelSpec, waiting: () -> Unit, isCancelled: () -> Boolean, move: () -> Unit) {
-        while (!RunLock.tryAcquire(UPDATE)) {
+        while (!RunLock.tryAcquire(UPDATE, picture = false)) {
             if (isCancelled()) throw Cancelled()
             waiting()
             Thread.sleep(TICK_MS)
@@ -879,7 +888,7 @@ object ModelInstaller {
      * ⚠ Whether Android has a network connected, not whether it found the internet there (NET_CAPABILITY_VALIDATED): that
      * check asks Google, which is out of reach in the places the mirror is for. Unknown counts as connected.
      */
-    private fun connected(context: Context): Boolean = runCatching {
+    internal fun connected(context: Context): Boolean = runCatching {
         context.getSystemService(ConnectivityManager::class.java).activeNetwork != null
     }.getOrDefault(true)
 

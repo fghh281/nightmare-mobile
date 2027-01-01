@@ -33,6 +33,42 @@ class MaskTest {
         return px and 0xFF
     }
 
+    // ---- a tap, in the Mask window and in Add objects ---------------------
+
+    /** ⚠ Add objects stored piece 0, the smallest, and a second tap changed nothing: one rule for both windows now. */
+    @Test
+    fun aTapStartsAtTheModelsChoiceAndStepsOn() {
+        fun piece(side: Int) = android.graphics.Bitmap.createBitmap(10, 10, android.graphics.Bitmap.Config.ALPHA_8).also { b ->
+            android.graphics.Canvas(b).drawRect(5f - side, 5f - side, 5f + side, 5f + side, android.graphics.Paint().apply { isAntiAlias = false })
+        }
+        val found = com.abrah.nightmare.segment.SegmentModel.Segmentation(listOf(piece(1), piece(2), piece(4)), default = 1)
+        val segment = { x: Float, _: Float -> if (x > 0.05f) found else null }
+        fun tap(ops: List<MaskOp>, x: Float) = MaskTaps.tapped(ops, x, 0.5f, segment)!!.on(ops)
+        val first = tap(emptyList(), 0.5f)
+        assertEquals(listOf(MaskOp.Tap(0.5f, 0.5f, 1)), first)
+        val more = tap(first, 0.45f)
+        assertEquals("the same region, more of it", listOf(MaskOp.Tap(0.5f, 0.5f, 2)), more)
+        val least = tap(more, 0.45f)
+        assertEquals(listOf(MaskOp.Tap(0.5f, 0.5f, 0)), least)
+        assertEquals("round again: off", emptyList<MaskOp>(), tap(least, 0.5f))
+        assertEquals("beside it: another", 2, tap(least, 0.8f).size)
+        assertEquals("nothing there", null, MaskTaps.tapped(emptyList(), 0.01f, 0.5f, segment))
+        val away = android.graphics.Bitmap.createBitmap(10, 10, android.graphics.Bitmap.Config.ALPHA_8).also { b ->
+            android.graphics.Canvas(b).drawRect(0f, 0f, 2f, 2f, android.graphics.Paint())
+        }
+        val odd = com.abrah.nightmare.segment.SegmentModel.Segmentation(listOf(away, piece(2), away, piece(4)), default = 1)
+        fun oddTap(ops: List<MaskOp>) = MaskTaps.tapped(ops, 0.5f, 0.5f) { _, _ -> odd }!!.on(ops)
+        assertEquals("a piece away from the finger is stepped over", listOf(MaskOp.Tap(0.5f, 0.5f, 3)), oddTap(first))
+        assertEquals("and so is the last one", emptyList<MaskOp>(), oddTap(oddTap(first)))
+        val meanwhile = first + dab()
+        assertEquals("a stroke painted meanwhile stays", meanwhile.last(), MaskTaps.tapped(first, 0.5f, 0.5f, segment)!!.on(meanwhile).last())
+        for (f in listOf("HarnessViewModel.kt", "canvas/ObjectUi.kt")) {
+            assertTrue(f, "MaskTaps.tapped(" in java.io.File("src/main/java/com/abrah/nightmare/$f").readText())
+        }
+        val window = java.io.File("src/main/java/com/abrah/nightmare/canvas/ObjectUi.kt").readText()
+        assertTrue("a miss is said", "R.string.mask_tap_nothing" in window && "R.string.mask_target_not_found" in window)
+    }
+
     // ---- what a workflow stores ------------------------------------------
 
     /**
@@ -149,6 +185,16 @@ class MaskTest {
             MaskState(listOf(MaskOp.Pick("hair"))), pick = { alpha },
         ) { _, _ -> null }
         assertTrue(MaskState.decode(resolved.encode()).ops.isEmpty())
+    }
+
+    /** ⚠ An exact shape inverted with the feather on: everything BUT it, not the whole picture. */
+    @Test
+    fun anExactShapeInvertedAndFeathered() {
+        val left = android.graphics.Bitmap.createBitmap(100, 100, android.graphics.Bitmap.Config.ARGB_8888)
+        for (y in 0 until 100) for (x in 0 until 50) left.setPixel(x, y, android.graphics.Color.WHITE)
+        val m = MaskRaster.rasterise(MaskState(listOf(MaskOp.Placed(left, exact = true), MaskOp.Invert), featherFrac = .02f), 100, 100)
+        assertTrue(m.getPixel(90, 50) and 0xFF > 127)
+        assertFalse(m.getPixel(10, 50) and 0xFF > 127)
     }
 
     /** ⭐ Resolved, the region paints white where it covers, and moves with the frame. */

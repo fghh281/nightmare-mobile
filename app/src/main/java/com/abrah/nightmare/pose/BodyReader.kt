@@ -16,22 +16,36 @@ import kotlin.math.abs
 object BodyReader {
     private const val TAG = "BodyReader"
 
-    /** ⚠ Blocking, a few seconds. [step]: 1 to 3 as each tool starts; it may throw to stop. Null when a tool is not installed or failed. */
-    fun read(context: Context, picture: Bitmap, step: (Int) -> Unit = {}): BodyMeasure.Reading? {
+    /** The three tools' passes, so that a test can stand in for them. */
+    internal class Tools(
+        val points: (Context, Bitmap, () -> Unit) -> FloatArray? = WholeBodyPose::largest,
+        val labels: (Context, Bitmap) -> ParseModel.Labels? = Parser::map,
+        val masks: (Context, Bitmap, List<Pair<Float, Float>>, () -> Unit, (Int, SegmentModel.Logits) -> Unit) -> Boolean = Segmenter::logits,
+    )
+
+    /**
+     * ⚠ Blocking, a few seconds. [step]: 1 to 3 as each tool starts and between its passes; it may throw to stop, so a Cancel waits for one pass at most (SAM's
+     * encoder, about a second). Null when a tool is not installed or failed.
+     */
+    fun read(context: Context, picture: Bitmap, step: (Int) -> Unit = {}): BodyMeasure.Reading? = read(context, picture, Tools(), step)
+
+    internal fun read(context: Context, picture: Bitmap, tools: Tools, step: (Int) -> Unit): BodyMeasure.Reading? {
         val t0 = System.currentTimeMillis()
         val w = picture.width; val h = picture.height
         step(1)
-        val p = try { WholeBodyPose.largest(context, picture) } finally { WholeBodyPose.trim() } ?: return null
+        val p = try { tools.points(context, picture) { step(1) } } finally { WholeBodyPose.trim() } ?: return null
         step(2)
-        val labels = try { Parser.map(context, picture) } finally { Parser.trim() } ?: return null
+        val labels = try { tools.labels(context, picture) } finally { Parser.trim() } ?: return null
         val t2 = System.currentTimeMillis()
         step(3)
         val some = BodyOutline.dressed(labels, w, h)
         val taps = BodyOutline.taps(p, w, h)
         val sam = BodyOutline.Collector(some, w, h, p)
-        val used = try { Segmenter.logits(context, picture, taps.map { (x, y) -> x / w to y / h }) { i, m -> step(3); sam.add(taps[i], m) } } finally { Segmenter.trim() }
+        val used = try { tools.masks(context, picture, taps.map { (x, y) -> x / w to y / h }, { step(3) }) { i, m -> step(3); sam.add(taps[i], m) } } finally { Segmenter.trim() }
         if (!used) return null
-        val r = BodyMeasure.read(p, sam.outline(taps), w, h, BodyMeasure.Labels(labels.probs, labels.w, labels.h, w, h))
+        val outline = sam.outline(taps)
+        step(3)
+        val r = BodyMeasure.read(p, outline, w, h, BodyMeasure.Labels(labels.probs, labels.w, labels.h, w, h))
         Log.i(TAG, "read in ${System.currentTimeMillis() - t0} ms (outline ${System.currentTimeMillis() - t2}), ${sam.kept} of ${taps.size} taps kept, ${if (r.ok) "ok" else r.why.joinToString()}")
         return r
     }
@@ -116,24 +130,7 @@ internal object BodyOutline {
 
     /** The connected piece most of [taps] lie on; on none, the largest. */
     fun piece(m: BooleanArray, w: Int, h: Int, taps: List<Pair<Float, Float>>): BooleanArray {
-        val id = IntArray(m.size)
-        val sizes = arrayListOf(0)
-        val stack = IntArray(m.size)
-        for (s in m.indices) {
-            if (!m[s] || id[s] != 0) continue
-            val n = sizes.size
-            var top = 0; var count = 0
-            stack[top++] = s; id[s] = n
-            while (top > 0) {
-                val i = stack[--top]; count++
-                val x = i % w; val y = i / w
-                for (yy in maxOf(0, y - 1)..minOf(h - 1, y + 1)) for (xx in maxOf(0, x - 1)..minOf(w - 1, x + 1)) {
-                    val j = yy * w + xx
-                    if (m[j] && id[j] == 0) { id[j] = n; stack[top++] = j }
-                }
-            }
-            sizes += count
-        }
+        val (id, sizes) = Masks.pieces(m, w, h, corners = true)
         if (sizes.size == 1) return m
         val hit = taps.map { (x, y) -> id[y.toInt() * w + x.toInt()] }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: 0
         val keep = if (hit != 0) hit else (1 until sizes.size).maxBy { sizes[it] }

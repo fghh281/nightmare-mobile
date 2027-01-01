@@ -362,18 +362,47 @@ class CustomModelsTest {
         assertFalse(File(root(), "junk").exists())
     }
 
-    /** ⚠ GitHub #58: a CPU (MNN) model is refused as one, not imported as an "incomplete" SD 1.5. */
+    /** ⭐ SD 1.5's MNN package imports as a model for the CPU and GPU, on every phone. Until 2026-12-31 it was refused (GitHub #58). */
     @Test
-    fun aCpuModelIsRefusedAndCleansUp() {
-        val zip = zipOf(listOf("clip_v2.mnn", "unet.mnn", "vae_decoder.mnn", "vae_encoder.mnn", "tokenizer.json"))
-        val e = assertThrows(java.io.IOException::class.java) {
-            CustomModels.import(ctx, "cpu", { zip.inputStream() })
-        }
-        assertTrue(e.message!!, "CPU model" in e.message!!)
-        assertFalse(File(root(), "cpu").exists())
-        // ⚠ The control: an NPU model with a stray unet.mnn beside its unet.bin still imports.
+    fun anSd15MnnPackageImportsForTheCpuAndGpu() {
+        val spec = CustomModels.import(ctx, "cpu", { zipOf(ModelCatalog.SD15_CPU_REQUIRED).inputStream() })
+        assertEquals(Family.SD15, spec.family)
+        assertEquals(ModelCatalog.SD15_CPU, spec.backendType)
+        assertEquals(Runtime.CPU, spec.runtime)
+        assertEquals(ModelCatalog.SD15_CPU_SIZES, spec.availableResolutions(ctx))
+        assertTrue(spec.missing(ctx).toString(), spec.installed(ctx))
+        // ⚠ The graph alone draws nothing: its weights are named as missing.
+        File(root(), "cpu/unet.mnn.weight").delete()
+        assertEquals(listOf("unet.mnn.weight"), CustomModels.scan(ctx).single { it.id == "cpu" }.missing(ctx))
+        // ⭐ …but a package that holds them inside the .mnn is whole.
+        java.io.RandomAccessFile(File(root(), "cpu/unet.mnn"), "rw").use { it.setLength(9L shl 20) }
+        assertTrue(CustomModels.scan(ctx).single { it.id == "cpu" }.installed(ctx))
+        // ⚠ The control: an NPU model with a stray unet.mnn beside its unet.bin is the NPU's.
         CustomModels.import(ctx, "npu", { zipOf(ModelCatalog.SD15_REQUIRED + "unet.mnn").inputStream() })
-        assertTrue(File(root(), "npu/unet.bin").isFile)
+        assertEquals(ModelCatalog.SD15_NPU, CustomModels.scan(ctx).single { it.id == "npu" }.backendType)
+    }
+
+    /** ⭐ …broken off after any of its files, by a killed app or a full phone: never installed, and the same name imports again. */
+    @Test
+    fun anSd15MnnImportBrokenOffAnywhereIsNoModel() {
+        val all = ModelCatalog.SD15_CPU_REQUIRED
+        for (n in all.indices) {
+            // The app was killed: the files so far, the next one half written, and the mark.
+            File(root(), "cut$n").mkdirs()
+            all.take(n).forEach { File(root(), "cut$n/$it").writeText("x") }
+            File(root(), "cut$n/${all[n]}.part").writeText("x")
+            File(root(), "cut$n/.importing").writeText("")
+            CustomModels.recoverReplaced(ctx)
+            assertFalse("killed at ${all[n]}", CustomModels.scan(ctx).any { it.id == "cut$n" && it.installed(ctx) })
+            assertTrue("again after ${all[n]}", CustomModels.import(ctx, "cut$n", { zipOf(all).inputStream() }).installed(ctx))
+            // The storage was full: nothing of it stays.
+            val full = java.io.IOException("write failed: ENOSPC (No space left on device)")
+            var stop = false
+            assertThrows(java.io.IOException::class.java) {
+                CustomModels.import(ctx, "full$n", { zipOf(all).inputStream() }, { stop = it.phase == "extracting ${all[n]}" }, { if (stop) throw full else false })
+            }
+            assertFalse("full at ${all[n]}", File(root(), "full$n").exists())
+        }
     }
 
     /** ⭐ GitHub #56: the SELECTED model deletes (it was refused, and stayed "in use" after Wan runs). */
@@ -719,6 +748,110 @@ class CustomModelsTest {
         assertEquals("Bare", CustomModels.scan(ctx).single { it.id == "bare" }.label)
     }
 
+    /** A model imported as [name], its archive bringing [config] when it has one. */
+    private fun importAs(name: String, config: String? = null, files: List<String> = ModelCatalog.SD15_REQUIRED) {
+        val f = File.createTempFile("model", ".zip")
+        ZipOutputStream(f.outputStream()).use { z ->
+            for (n in files + listOfNotNull(config?.let { "config.json" })) {
+                z.putNextEntry(ZipEntry(n)); z.write((if (n == "config.json") config!! else "x").toByteArray()); z.closeEntry()
+            }
+        }
+        CustomModels.import(ctx, name, { f.inputStream() })
+    }
+    private fun held(name: String) = CustomModels.scan(ctx).single { it.id == name }
+    private fun said(name: String) = held(name).let { listOf(it.label, it.steps, it.cfg, it.scheduler, it.prompt, it.negative) }
+
+    /** ⭐ Imported again under its name, a model keeps the name and the defaults its owner gave it: the new folder had neither. */
+    @Test
+    fun importedAgainItKeepsItsNameAndItsDefaults() {
+        importAs("mine")
+        val dir = File(root(), "mine")
+        CustomModels.Config.writeLabel(dir, "Night portraits")
+        CustomModels.Config.writeDefaults(dir, 9, 1.5, "euler_a", "a lamp", "blurry")
+        val kept = listOf("Night portraits", 9, 1.5, "euler_a", "a lamp", "blurry")
+        assertEquals(kept, said("mine"))
+        repeat(2) { importAs("mine"); assertEquals("import ${it + 2}", kept, said("mine")) }
+        // A new archive with a name and defaults of its own does not undo what was set here, and fills what was not.
+        importAs("mine", """{"label":"Theirs","default_steps":30,"default_cfg":7,"default_scheduler":"dpm","default_prompt":"theirs"}""")
+        assertEquals(kept, said("mine"))
+        // An import that fails brings the old one back as it was.
+        assertThrows(java.io.IOException::class.java) { importAs("mine", files = listOf("readme.txt")) }
+        assertEquals(kept, said("mine"))
+        // The app killed after the last file: the next scan finishes the import.
+        val aside = File(root(), ".replaced-mine")
+        assertTrue(dir.renameTo(aside))
+        onDisk("mine", ModelCatalog.SD15_REQUIRED)
+        assertEquals("finished by the scan", kept, said("mine"))
+        assertFalse(aside.exists())
+    }
+
+    /** ⭐ What an archive said itself gives way to what the new one says; a prompt the person emptied stays empty. */
+    @Test
+    fun onlyWhatThePersonSetWinsOverANewArchive() {
+        importAs("mine", """{"label":"First","default_steps":30,"default_prompt":"theirs"}""")
+        CustomModels.Config.writeDefaults(File(root(), "mine"), null, 3.0, null, "", null)
+        importAs("mine", """{"label":"Second","default_cfg":7,"default_prompt":"theirs again"}""")
+        val m = held("mine")
+        assertEquals(listOf("Second", 30, 3.0, ""), listOf(m.label, m.steps, m.cfg, m.prompt))
+    }
+
+    /** ⚠ A folder zipped out of the app and shared says what ITS owner set: at the next import that is an archive's word, no more. */
+    @Test
+    fun whatAnotherPersonSetIsNotOnesOwn() {
+        val shared = """{"label":"Theirs","default_steps":30,"set_in_app":["label","default_steps"]}"""
+        importAs("mine", shared)
+        assertEquals("Theirs", held("mine").label)
+        CustomModels.Config.writeLabel(File(root(), "mine"), "My own")
+        importAs("mine", """{"label":"Newer","default_steps":12}""")
+        assertEquals(listOf("My own", 12), held("mine").let { listOf(it.label, it.steps) })
+        // Finished by the scan, it is an archive's word too.
+        val dir = File(root(), "other")
+        onDisk("other", ModelCatalog.SD15_REQUIRED + ".importing")
+        File(dir, "config.json").writeText(shared)
+        CustomModels.scan(ctx)
+        importAs("other", """{"label":"Newer","default_steps":12}""")
+        assertEquals(listOf("Newer", 12), held("other").let { listOf(it.label, it.steps) })
+    }
+
+    /** ⚠ Another kind of model under the name takes neither: the steps were the old one's. */
+    @Test
+    fun anotherKindOfModelUnderTheNameStartsFresh() {
+        importAs("mine")
+        val dir = File(root(), "mine")
+        CustomModels.Config.writeLabel(dir, "Night portraits")
+        CustomModels.Config.writeDefaults(dir, 9, 1.5, "euler_a", null, null)
+        importAs("mine", files = ModelCatalog.SDXL_REQUIRED)
+        val m = held("mine")
+        assertEquals(Family.SDXL, m.family)
+        assertEquals("mine", m.label)
+        assertTrue("steps ${m.steps}", m.steps != 9)
+    }
+
+    /** ⚠ An old folder that cannot be dropped stays for the next scan: its name must not undo a later one. */
+    @Test
+    fun anOldFolderThatStaysDoesNotUndoALaterRename() {
+        importAs("mine")
+        val dir = File(root(), "mine")
+        File(dir, "vae.safetensors").writeText("read by another")
+        CustomModels.Config.writeLabel(dir, "First name")
+        val swap = CustomModels.beginReplace(ctx, "mine")
+        onDisk("mine", ModelCatalog.SD15_REQUIRED)
+        val reader = File(root(), "reader").apply { mkdirs() }
+        SharedFiles.writeRef(reader, "vae.safetensors", File(swap.aside!!, "vae.safetensors"))
+        File(reader, "vae.safetensors/inside").apply { parentFile!!.mkdirs() }.writeText("x")
+        swap.done()
+        assertEquals("First name", held("mine").label)
+        CustomModels.Config.writeLabel(dir, "Second name")
+        repeat(2) { assertEquals("Second name", held("mine").label) }
+        assertTrue("the old one is still there", swap.aside!!.isDirectory)
+        // ⭐ The new one loses a file: the old one comes back with its name, and hands it on again the next time.
+        File(dir, ModelCatalog.SD15_REQUIRED.last()).delete()
+        assertEquals("First name", held("mine").label)
+        assertFalse(swap.aside!!.exists())
+        importAs("mine")
+        assertEquals("First name", held("mine").label)
+    }
+
     /**
      * ⭐⭐ The field that makes `config.json` load-bearing: a distilled
      * checkpoint declares the sampler it was tuned for, and a new sampler node
@@ -764,7 +897,7 @@ class CustomModelsTest {
     /**
      * ⚠ Out-of-range values are CLAMPED, not dropped. An author who writes 60
      * steps meant "a lot", and silently giving them 20 would be worse than
-     * giving them the 50 the slider can express.
+     * giving them the most the slider can express.
      */
     @Test
     fun outOfRangeStepsAndCfgAreClamped() {

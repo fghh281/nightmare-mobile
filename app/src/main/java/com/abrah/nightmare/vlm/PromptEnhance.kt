@@ -19,8 +19,18 @@ object PromptEnhance {
         H3_TEXT(Instructions.H3), H3_FIRST_FRAME(Instructions.H3), H3_REFERENCE(Instructions.H3),
     }
 
-    /** ⭐ Whose instructions the window edits, one text each ([EnhanceSettings]): H3's three runs share theirs. */
-    enum class Instructions { PROSE, TAGS, MOSS, H3 }
+    /** ⭐ Whose instructions the window edits, with prompts of its own each ([PromptStore]): H3's three runs share theirs. */
+    enum class Instructions {
+        PROSE, TAGS, MOSS, H3;
+
+        val kind: PromptKind
+            get() = when (this) {
+                PROSE -> PromptKind.ENHANCE_PROSE
+                TAGS -> PromptKind.ENHANCE_TAGS
+                MOSS -> PromptKind.ENHANCE_MOSS
+                H3 -> PromptKind.ENHANCE_H3
+            }
+    }
 
     /** ⭐ The target for [promptNode]: an H3 node it feeds by what that node has wired, else [DescribeMode.visionFor]'s rule. */
     fun targetFor(graph: Graph, promptNode: String): Target {
@@ -39,6 +49,50 @@ object PromptEnhance {
             else -> Target.PROSE
         }
     }
+
+    /** ⭐ The flow's picture for Enhance: what the prompt is for there, and the picture node ([sceneFor]). */
+    data class Seen(val scene: PromptScene, val node: String)
+
+    /**
+     * ⭐ The picture the sampler [promptNode] feeds starts from or edits, or null: no picture node there, or several samplers. ⚠ Not a
+     * character reference or a ControlNet picture, which are no scene, and not a video's first frame ([pictured] keeps the words off it).
+     */
+    fun sceneFor(graph: Graph, promptNode: String): Seen? {
+        val s = graph.nodes.singleOrNull { n -> n.type in com.abrah.nightmare.IMAGE_SAMPLER_TYPES && n.inputs.values.any { it.node == promptNode } } ?: return null
+        val picture = s.inputs["image"]?.node?.let { graph.byId[it] }?.takeIf { it.type == "core.image" } ?: return null
+        val scene = when {
+            s.type in com.abrah.nightmare.INPAINT_TYPES -> PromptScene.INPAINT
+            com.abrah.nightmare.SdSampler.isEdit(s.type) && !com.abrah.nightmare.H3ImageEdit.startsFrom(s) -> PromptScene.EDIT
+            else -> PromptScene.IMAGE
+        }
+        return Seen(scene, picture.id)
+    }
+
+    /** What a character swap still needs before it can be written, the photo first. */
+    enum class SwapLacks { PHOTO, MASK }
+
+    /**
+     * ⭐ The Inpaint node whose Enhance lists the character swap, with a photo and a mask or without (Abraham, 2026-12-31: "Always show it").
+     * ⚠ Anima only: the study's prompts were made for it and drawn with nothing else. ⚠ Not over a picture another node draws, as [sceneFor].
+     */
+    fun swapFlow(graph: Graph, promptNode: String): com.abrah.nightmare.Node? {
+        val s = graph.nodes.singleOrNull { n -> n.type in com.abrah.nightmare.IMAGE_SAMPLER_TYPES && n.inputs.values.any { it.node == promptNode } } ?: return null
+        if (s.type !in com.abrah.nightmare.INPAINT_TYPES || com.abrah.nightmare.SdSampler.ALL.first { it.name == s.type }.family !in ANIMA) return null
+        val from = s.inputs["image"]?.node?.let { graph.byId[it] }
+        return s.takeIf { from == null || from.type == "core.image" }
+    }
+
+    /** ⭐ The Inpaint node a character swap would write [promptNode] for ([SwapPrompt]): [swapFlow]'s, with a photo's node and something in the mask; else null. */
+    fun swapNode(graph: Graph, promptNode: String): com.abrah.nightmare.Node? {
+        val s = swapFlow(graph, promptNode) ?: return null
+        if (sceneFor(graph, promptNode) == null) return null
+        // ⚠ [MaskState.isEmpty], not a blank text: a mask with nothing in it is written down too.
+        val masked = !com.abrah.nightmare.MaskState.decode(com.abrah.nightmare.MaskNode.opsOf(s.type, s.params)).isEmpty ||
+            s.inputs[com.abrah.nightmare.SdSampler.MASK_PORT] != null || !s.params[com.abrah.nightmare.SdSampler.MASK_IMAGE].isNullOrBlank()
+        return s.takeIf { masked }
+    }
+
+    private val ANIMA = setOf(com.abrah.nightmare.Family.ANIMA, com.abrah.nightmare.Family.ANIMA_DIT)
 
     private const val SYSTEM =
         "You expand ideas into prompts for an image and video generator. You write any subject the user asks for, " +
@@ -113,7 +167,7 @@ This is an example of the form, for a different idea, "a bakery sign that says F
 A close-up photograph of a wooden sign hanging outside a small village bakery in the early morning. The sign is a dark oak board on two short black chains, slightly weathered at the edges. Across its middle stand the words "Fresh Bread" in large cream hand-painted letters with rounded ends, and a small painted ear of wheat lies under them. Behind the sign, on the right and out of focus, warm yellow light falls from the shop window onto a shelf of round loaves. The street on the left is still blue and empty. Soft natural light, muted browns and creams, a calm and homely mood.
 """.trim()
 
-    /** ⭐ The instructions the window shows for [family] until the person writes their own ([EnhanceSettings]). */
+    /** ⭐ The instructions the window shows for [family] until the person writes their own ([PromptStore]). */
     fun builtIn(family: Instructions): String = when (family) {
         Instructions.MOSS -> MOSS_RULES
         Instructions.H3 -> H3_RULES + "\n\n" + VideoPrompts.H3
@@ -124,11 +178,13 @@ A close-up photograph of a wooden sign hanging outside a small village bakery in
     /**
      * ⭐ The ask for [idea]. [seed]: a new one per tap, so Try again writes another version. [own]: the person's instructions
      * in place of [builtIn], null for none. ⚠ [SYSTEM] stands in front of either, and [MinorSafety][com.abrah.nightmare.MinorSafety]
-     * reads the idea and the answer whatever they say ([write]).
+     * reads the idea and the answer whatever they say ([write]). [scene]: the flow's picture goes with it, as warm as without one, or Try again
+     * writes the first answer again.
      */
-    fun ask(target: Target, idea: String, seed: Int, own: String? = null): VisionPrompts.Ask {
+    fun ask(target: Target, idea: String, seed: Int, own: String? = null, scene: PromptScene? = null): VisionPrompts.Ask {
         val text = idea.trim()
-        val rules = own ?: builtIn(target.instructions)
+        // ⭐ To the letter what the window shows (the user, 2026-12-30): nothing about the picture is added to a person's own text.
+        val rules = own ?: PromptSlot(target.instructions.kind, scene).builtIn
         fun most(tokens: Int) = if (own == null) tokens else maxOf(tokens, OWN_TOKENS)
         return when (target) {
             Target.PROSE -> VisionPrompts.Ask(SYSTEM, "$rules\n\nThe idea: $text", most(320), temp = 0.7f, seed = seed)
@@ -147,15 +203,17 @@ A close-up photograph of a wooden sign hanging outside a small village bakery in
     }
 
     /** The longest answer to a person's own instructions, which may ask for more than the built-in ones do: H3's own. */
-    private const val OWN_TOKENS = 900
+    internal const val OWN_TOKENS = 900
 
     /**
      * ⭐⭐ The whole enhance: [idea] screened before the model sees it, [run] (the model), [finish], and the answer screened
-     * before anyone can use it ([com.abrah.nightmare.MinorSafety.Refused] either way). Null = an unusable answer.
+     * before anyone can use it ([com.abrah.nightmare.MinorSafety.Refused] either way). [own] is the person's text too. Null = an
+     * unusable answer.
      */
-    fun write(target: Target, idea: String, seed: Int, own: String? = null, run: (VisionPrompts.Ask) -> String): String? {
+    fun write(target: Target, idea: String, seed: Int, own: String? = null, scene: PromptScene? = null, run: (VisionPrompts.Ask) -> String): String? {
         com.abrah.nightmare.MinorSafety.require(idea)
-        return finish(target, run(ask(target, idea, seed, own)), idea, own != null)?.let(com.abrah.nightmare.MinorSafety::require)
+        own?.let(com.abrah.nightmare.MinorSafety::require)
+        return finish(target, run(ask(target, idea, seed, own, scene)), idea, own != null)?.let(com.abrah.nightmare.MinorSafety::require)
     }
 
     private val H3_SECTIONS = listOf(

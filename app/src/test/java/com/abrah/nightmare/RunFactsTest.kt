@@ -43,9 +43,11 @@ class RunFactsTest {
     @Test
     fun theMemoryLineFollowsThePlan() {
         val whole = DitMemoryPlan.Plan(null, null, allDisk = false, vaeTile = null, refCapPixels = null, keepDit = true)
-        assertEquals(listOf("loaded whole", "stays loaded between pictures"), RunFacts.ditMemory(whole))
+        val moss = "stays loaded for the same prompt, a new prompt reads it again"
+        assertEquals(listOf("loaded whole", moss), RunFacts.ditMemory(whole))
+        assertEquals("Anima keeps its encoder too", listOf("loaded whole", "stays loaded between pictures"), RunFacts.ditMemory(whole.copy(keepDit = false), keepsRunners = true))
         assertEquals(
-            listOf("loaded whole", "10.7 GB free at launch, 9.4 needed to load it whole", "stays loaded between pictures"),
+            listOf("loaded whole", "10.7 GB free at launch, 9.4 needed to load it whole", moss),
             RunFacts.ditMemory(whole.copy(wholeNeeds = 9_400_000_000L), availBytes = 10_700_000_000L),
         )
         val streamed = DitMemoryPlan.Plan("2.75", "2.75", allDisk = true, vaeTile = 64, refCapPixels = 524_288)
@@ -154,5 +156,17 @@ class RunFactsTest {
             "      [t] rss after clip        812.0 MB", "      t5 ids[0..7] = 3,9", "      unit 2 done  rms 0.9981", "      encoder c2.qti.avc.encoder",
             "      context 12288 floats", "      encoder_hidden_states [1,77,2048]  pooled [1,1280]", "",
         )) assertNull(raw, RunFacts.videoLine(raw))
+    }
+
+    /** ⭐ The lowest free memory is said at the end of a run the backend drew, and kept for its report. */
+    @Test
+    fun theLowestFreeMemoryIsSaidAndKept() {
+        assertEquals("nothing drawn", null, RunFacts.ended(900))
+        RunFacts.add(RunFacts.Part("FLUX.2 Klein 4B", backend = true))
+        assertEquals("not sampled", null, RunFacts.ended(null))
+        assertEquals("lowest free memory: 0.9 GB", RunFacts.ended(900))
+        assertEquals(900L, RunFacts.snapshot().lowestFreeMb)
+        RunFacts.begin(Graph(emptyList()))
+        assertEquals(null, RunFacts.snapshot().lowestFreeMb)
     }
 }

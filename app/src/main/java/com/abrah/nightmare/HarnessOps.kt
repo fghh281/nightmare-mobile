@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.abrah.nightmare.canvas.asParams
+import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
@@ -33,6 +34,10 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         fun image(bitmap: Bitmap) {}
         fun progress(stepOfTotal: Pair<Int, Int>?) {}
         fun backend(state: BackendState) {}
+        /** ⭐ [model] is on its way into memory; [copied]: how much of its first-time copy is made, while one is. */
+        fun loading(model: String?, copied: Float?) {}
+        /** ⭐ …and is there, or will not come. */
+        fun loaded(served: Boolean) {}
     }
 
     private fun say(text: String, bad: Boolean = false) = sink.say(text, bad)
@@ -109,6 +114,8 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
     /** ⚠ A test stands in for the engine with these two, set before the first run. */
     internal var host: OpHost = BackendHost
     internal var relaunch: suspend (ContextKey) -> Boolean = { ensureBackend(it) }
+    /** ⚠ …and for its start before a run ([ensureBackendFor]). Null: the real one. */
+    internal var start: (suspend (Graph) -> Boolean)? = null
 
     private val executor by lazy {
         // ⚠ The Context is for OutputNode, which writes to MediaStore. Nothing
@@ -157,12 +164,22 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
      * a cache drop.
      */
     fun dropNodeCache() {
+        nodeCacheDrops++
+        clearNodes()
+    }
+
+    private fun clearNodes() {
         executor.cache.clear()
         SdSampler.forgetBases()
     }
 
     /** ⭐ The [RenderSettings.version] this node cache was filled under. */
     private var cachedUnder = RenderSettings.version
+
+    /** ⭐ How often [dropNodeCache] ran: a file was replaced under its name, so the same flow may give something else ([SameRun]). */
+    internal var nodeCacheDrops = 0
+        private set
+
 
     /**
      * Dispatch for an op named by intent, so the whole harness is drivable over
@@ -175,6 +192,10 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
      */
     suspend fun run(op: String, arg: String? = null) {
         say("intent op: $op" + (arg?.let { " $it" } ?: ""))
+        // ⚠ Outside the `when`, or R8 would keep the op's name in every build.
+        if (BuildConfig.ENGINE_TRY && op == com.abrah.nightmare.vlm.EngineTry.OP) {
+            return com.abrah.nightmare.vlm.EngineTry.op(ctx, arg) { text, bad -> say(text, bad) }
+        }
         when (op) {
             "start" -> launchBackend()
             "stop" -> stopBackend()
@@ -346,6 +367,10 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             "inpaint" -> inpaint(arg)
             "t2i" -> t2i(arg)
             "bench" -> bench()
+            // ⚠ Never beside a render of the person's own, nor theirs beside it. ⚠ [picture] false: "a picture is rendering" would refuse
+            // the prompt model the memory of the checkpoint still loaded from the case before.
+            "bench_swap" -> if (!RunLock.tryAcquire("bench_swap", picture = false)) say("bench_swap: ${RunLock.heldBy} is rendering", bad = true)
+                else try { benchSwap() } finally { RunLock.release("bench_swap") }
             // ⭐ GitHub #149: one timed picture edit through the flow a person opens: `bench/edit_job.txt`, a line each: the
             // tag, the seed, the size, the strength, the photo's path, a reference's path or `-`, then the prompt.
             "edit_bench" -> editBench()
@@ -431,15 +456,22 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             // ⭐ The prompt enhancer, headless and timed (docs/FLORENCE.md §7): `--es arg "h3_text|a cat says hello"`;
             // the idea may be a file path (`@/data/local/tmp/idea.txt`) for text the shell would mangle.
             "enhance" -> enhanceProbe(arg)
-            // ⭐ The instructions the window of the sparkle keeps, headless: `moss|<text>` or `moss|@<file>`; nothing after the | = built-in.
+            // ⭐ The Chat on the phone's model, timed as it really runs: `chat_probe <requests.json>|<MB that must be free>` ([agent.ChatProbe]).
+            // ⚠ OpService only: HarnessEntry's run holds [RunLock], and `run_cancel`, which stops it, is not there. The model is unloaded at the end.
+            "chat_probe" -> {
+                val job = com.abrah.nightmare.agent.ChatProbe.job(arg)
+                val asked = job?.let { runCatching { java.io.File(it.file).readText() }.getOrNull() }?.let(com.abrah.nightmare.agent.ChatProbe::requests)
+                if (job == null || asked == null) say("chat_probe: give <requests.json>|<MB>, a list of chats that end with the person or a tool", bad = true)
+                else com.abrah.nightmare.agent.ChatProbe.run(ctx, job, asked, { block -> lowestFreeDuring(block) }) { text, bad -> say(text, bad) }
+            }
+            // ⭐ The default prompt of the Enhance window, headless: `moss|<text>` or `moss|@<file>`; nothing after the | = the app's own.
             "enhance_rules" -> {
-                val pe = com.abrah.nightmare.vlm.PromptEnhance
                 val family = com.abrah.nightmare.vlm.PromptEnhance.Instructions.entries.firstOrNull { it.name.equals(arg.orEmpty().substringBefore('|').trim(), ignoreCase = true) }
                 var text = arg.orEmpty().substringAfter('|', "").trim()
                 if (text.startsWith("@")) text = runCatching { java.io.File(text.drop(1)).readText() }.getOrDefault("")
                 if (family == null) say("enhance_rules: moss, h3, tags or prose, then |", bad = true)
                 else {
-                    com.abrah.nightmare.vlm.EnhanceSettings.setOwn(ctx, family, text.ifEmpty { pe.builtIn(family) })
+                    if (text.isEmpty()) com.abrah.nightmare.vlm.PromptStore.setDefault(ctx, com.abrah.nightmare.vlm.PromptSlot(family.kind), null) else com.abrah.nightmare.vlm.PromptStore.type(ctx, com.abrah.nightmare.vlm.PromptSlot(family.kind), text)
                     say("enhance_rules ${family.name.lowercase()}: ${if (text.isEmpty()) "built-in" else "${text.length} characters of one's own"}")
                 }
             }
@@ -449,6 +481,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             "music_where" -> musicWhere()
             "music_engine_sideload" -> musicEngineSideload(arg)
             "music_engine_start" -> musicEngineStart()
+            "vlm_engine_before" -> textEngineBefore()
             "music_install" -> musicInstall()
             "music_install_xl" -> musicInstallXl()
             "music_install_yue" -> musicInstallYue()
@@ -2071,6 +2104,109 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         finish(null)
     }
 
+    /**
+     * ⭐ One character swap as a person gets it, headless: Enhance's own [com.abrah.nightmare.vlm.SwapPrompt.write] with this phone's model, then
+     * Anima's Inpaint with that prompt, Pose and Inpaint fix. From `bench/swap.txt`: line 1 the tag, line 2 the seed, then `@photo=<file>`,
+     * `@mask=<strokes>` ([MaskState.encode]), `@size=832x1216`, `@model=<id>`, optional `@second=<file>` and `@only=prompt`, the rest the
+     * sentence. Files lie in `bench/`. Writes `<tag>.prompt.txt`, `<tag>.png`, `<tag>.json` and last `<tag>.done`, as `bench` does, also when it
+     * failed or was cancelled. ⚠ `OpService` only: through `HarnessEntry` the view model's own run holds [RunLock], and this refuses.
+     */
+    private suspend fun benchSwap() {
+        val dir = java.io.File(ctx.getExternalFilesDir(null), "bench").apply { mkdirs() }
+        val job = java.io.File(dir, "swap.txt").takeIf { it.isFile }?.readLines() ?: return say("bench_swap: no ${dir.absolutePath}/swap.txt", bad = true)
+        val tag = job.getOrNull(0)?.trim().orEmpty().ifEmpty { "swap" }
+        for (old in listOf("prompt.txt", "png", "json", "done")) java.io.File(dir, "$tag.$old").delete()
+        val opts = job.drop(2).takeWhile { it.startsWith("@") }.associate { it.drop(1).substringBefore('=').trim() to it.substringAfter('=').trim() }
+        val sentence = job.drop(2).dropWhile { it.startsWith("@") }.joinToString("\n").trim()
+        val json = org.json.JSONObject().put("tag", tag).put("sentence", sentence).put("app", BuildConfig.VERSION_NAME)
+        fun finish(error: String?) {
+            json.put("error", error ?: org.json.JSONObject.NULL)
+            java.io.File(dir, "$tag.json").writeText(json.toString(2))
+            java.io.File(dir, "$tag.done").writeText(if (error == null) "ok" else "error")
+            say("bench_swap $tag: " + (error ?: "${json.optLong("write_ms")} ms writing, ${json.optLong("render_ms")} ms render, ${json.optLong("backend_ms")} ms backend"), bad = error != null)
+        }
+        try {
+            swapCase(dir, tag, job.getOrNull(1)?.trim()?.toLongOrNull() ?: 1L, sentence, opts, json, ::finish)
+        } catch (e: Throwable) {
+            finish(if (e is kotlinx.coroutines.CancellationException) "cancelled" else "${e.javaClass.simpleName}: ${e.message}")
+            throw e
+        }
+    }
+
+    private suspend fun swapCase(
+        dir: java.io.File, tag: String, seed: Long, sentence: String, opts: Map<String, String>, json: org.json.JSONObject, finish: (String?) -> Unit,
+    ) {
+        val size = Res.fromLabel(opts["size"].orEmpty()) ?: return finish("no size")
+        val spec = ModelCatalog.byId(opts["model"].orEmpty()) ?: return finish("no model \"${opts["model"]}\"")
+        if (spec.family != com.abrah.nightmare.Family.ANIMA_DIT) return finish("${spec.id} is not Anima")
+        fun file(name: String) = java.io.File(dir, java.io.File(name).name)
+        fun bitmap(name: String) = android.graphics.BitmapFactory.decodeFile(file(name).absolutePath)
+        val src = bitmap(opts["photo"].orEmpty()) ?: return finish("no photo")
+        // ⚠ The app hands over the FRAMED picture; one of another shape would be squeezed here.
+        if (kotlin.math.abs(src.width.toDouble() * size.height / (src.height.toDouble() * size.width) - 1) > 0.01) {
+            return finish("the photo is ${src.width}x${src.height}, not the shape of ${size.width}x${size.height}")
+        }
+        val second = opts["second"]?.let { bitmap(it) ?: return finish("no second picture") }
+        val state = MaskState.decode(opts["mask"])
+        val vd = com.abrah.nightmare.vlm.VisionDescriber
+        if (!vd.canEnhance(ctx) || !vd.enhanceSees(ctx)) return finish("no model that writes and sees")
+        say("  source ${sourceLine(vd.source(ctx, picture = false))}")
+        val t0 = System.currentTimeMillis()
+        val photo = android.graphics.Bitmap.createScaledBitmap(src, size.width, size.height, true)
+        val box = com.abrah.nightmare.vlm.SwapPrompt.boxOf(com.abrah.nightmare.MaskRaster.rasterise(state, size.width, size.height)) ?: return finish("the mask is empty")
+        val cancelled = vd.chain()
+        val written = kotlinx.coroutines.coroutineScope {
+            // ⚠ A question blocks: `run_cancel` ends the one being answered and asks no other, as the window's Cancel does.
+            val work = async(kotlinx.coroutines.Dispatchers.Default) {
+                runCatching {
+                    com.abrah.nightmare.vlm.SwapPrompt.write({ com.abrah.nightmare.vlm.SwapNames.load(ctx) }, sentence, photo, box, second) { ask, picture ->
+                        if (cancelled()) throw kotlinx.coroutines.CancellationException("cancelled")
+                        vd.rewrite(ctx, ask, picture)
+                    }
+                }
+            }
+            try { work.await() } catch (e: kotlinx.coroutines.CancellationException) { vd.cancel(); throw e }
+        }
+        json.put("write_ms", System.currentTimeMillis() - t0)
+        val swap = written.getOrElse { return finish("${it.javaClass.simpleName}: ${it.message}") } ?: return finish("no such character")
+        java.io.File(dir, "$tag.prompt.txt").writeText(swap.prompt)
+        json.put("prompt", swap.prompt).put("character", swap.character).put("series", swap.series).put("replaces", swap.goes ?: "").put("how", swap.how)
+            .put("look_from_picture", swap.fromPicture ?: org.json.JSONObject.NULL)
+        say("  written in ${json.getLong("write_ms")} ms: ${swap.character}, ${swap.how}, look from picture: ${swap.fromPicture}")
+        if (opts["only"] == "prompt") return finish(null)
+        val types = nodeTypes()
+        val w0 = com.abrah.nightmare.canvas.inpaintWorkflow()
+        val g = w0.graph.copy(nodes = w0.graph.nodes.map {
+            when {
+                it.type == "core.prompt" -> it.copy(params = it.params + ("prompt" to swap.prompt))
+                it.id == "image" -> it.copy(params = it.params + ("uri" to file(opts.getValue("photo")).absolutePath))
+                it.type in com.abrah.nightmare.IMAGE_SAMPLER_TYPES -> AnimaPose.entered(null, it.copy(type = SdSampler.ANIMA_DIT_INPAINT.name, params = mapOf(
+                    "model" to spec.id, "width" to size.width.toString(), "height" to size.height.toString(),
+                    "steps" to spec.steps.toString(), "cfg" to spec.cfg.toString(), "scheduler" to spec.scheduler,
+                    "seed" to seed.toString(),
+                    MaskNode.OPS to state.encode(), SdSampler.CONTROLNET to SwapInputs.OPENPOSE,
+                )))
+                else -> it
+            }
+        })
+        val sampler = g.nodes.first { it.type in com.abrah.nightmare.IMAGE_SAMPLER_TYPES }
+        json.put("params", org.json.JSONObject(applyDefaults(types[sampler.type]?.widgets.orEmpty(), sampler)))
+        // ⚠ Without its net a pose is the depth figure: not what this measures.
+        if (!AnimaPose.on(sampler) || !ControlNetCatalog.isInstalled(ctx, AnimaPose.ID)) return finish("Pose is not ready on this phone")
+        val t1 = System.currentTimeMillis()
+        if (!ensureBackendFor(g, types)) return finish("no backend")
+        json.put("backend_ms", System.currentTimeMillis() - t1).put("inpaint_fix", InpaintFix.on(sampler))
+        val t2 = System.currentTimeMillis()
+        val r = runWorkflow(com.abrah.nightmare.canvas.Workflow(g, emptyMap()), onNode = { n ->
+            say("  ${n.id.padEnd(8)} ${n.outcome.name.lowercase().padEnd(7)} ${n.ms} ms  ${n.detail}", bad = n.outcome == Outcome.FAILED)
+        })
+        json.put("render_ms", System.currentTimeMillis() - t2)
+        if (r.error != null) return finish(r.error)
+        val img = r.outputs[sampler.id] as? Value.Image ?: r.outputs["output"] as? Value.Image ?: return finish("no picture")
+        java.io.File(dir, "$tag.png").writeBytes(images.png(img.id) ?: return finish("the picture is gone"))
+        finish(null)
+    }
+
     private fun videoModels() {
         val vi = com.abrah.nightmare.npu.VideoInstaller
         val have = vi.installedBytes(ctx)
@@ -2986,9 +3122,9 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         onProgress: (String, Int, Int) -> Unit = { _, _, _ -> },
         /** ⭐ Which node is being reached — what the canvas's run log names. */
         onStart: (String, String) -> Unit = { _, _ -> },
-        /** ⭐ A node narrating itself while it runs. [com.abrah.nightmare.NodeCtx.say]. */
+        /** ⭐ A node narrating itself while it runs. [com.abrah.nightmare.NodeCtx.log]. */
         onLog: (String, String) -> Unit = { _, _ -> },
-        /** ⭐ A node telling the person something. [com.abrah.nightmare.NodeCtx.warn]. */
+        /** ⭐ A node telling the person something. [com.abrah.nightmare.NodeCtx.note]. */
         onWarn: (String, String) -> Unit = { _, _ -> },
         /** ⭐ Which phase a node's progress is ([Ops.Progress.phase]). */
         onPhase: (String, String?) -> Unit = { _, _ -> },
@@ -3004,6 +3140,12 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         pinned: Map<String, Map<String, String>> = emptyMap(),
         /** ⚠ A batch over seeds: the next Run rolls new ones, so nothing it leaves can be carried on ([com.abrah.nightmare.npu.RunResume]). */
         freshNextTime: Boolean = false,
+        /** ⭐ What the nodes say of themselves, by class ([Said]). */
+        onSaid: (String, Said) -> Unit = { _, _ -> },
+        /** ⭐ Each sampler's fixed prompt for THIS run, by node ([PromptPrefix.of]); null: as they are when it renders. */
+        fixed: Map<String, String>? = null,
+        /** ⭐ Every node is done. ⚠ Before the model is let go, which takes seconds and is not the run. */
+        onDone: (GraphRun) -> Unit = {},
     ): GraphRun {
         // ⭐ In use for the whole run, so an out-of-sight release waits for it
         // ([BackendIdle]) — and `finally`, so a failed run still ends the use.
@@ -3014,9 +3156,11 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         var finished = false
         try {
             // ⭐ GitHub #222, for the ways in that are not the canvas's Run: the API, the agent, a harness op.
-            return runRolled(workflow.copy(graph = HexMossKnobs.settled(workflow.graph)), onNode, onProgress, onStart, onLog, onWarn, onPhase, pinned, onValue, onPreview, freshNextTime)
-                .also { finished = it.error == null && it.failed == 0 }
+            return runRolled(workflow.copy(graph = HexMossKnobs.settled(workflow.graph)), onNode, onProgress, onStart, onLog, onWarn, onPhase, pinned, onValue, onPreview, freshNextTime, onSaid, fixed)
+                .also { finished = it.error == null && it.failed == 0; onDone(it) }
         } finally {
+            // ⚠ Changed since: what the node cache holds was made with the old one, and no key says so.
+            if (fixed != null && fixed != PromptPrefix.of(ctx, workflow.graph)) RenderSettings.changed()
             try { releaseBackendIfTooBig(finished) } finally { BackendIdle.end(); RunWakeLock.end() }
         }
     }
@@ -3120,6 +3264,13 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
      * ⚠ The user's graph is NOT modified -- a rolled copy is run, so the node
      * still reads 0 and still rolls next time.
      */
+    /** ⭐ A Run of [g] gives some node a new seed, so the next Run cannot carry on from what this one finished. */
+    internal fun rollsSeeds(g: Graph): Boolean = g.nodes.any { n ->
+        val type = nodeTypes()[n.type]
+        rollsFixSeed(n) || rollsVariationSeed(type, n) ||
+            seedRoll(n.type, n.params["seed"], type?.widgets?.firstOrNull { it.name == "seed" }?.default, null, java.util.Random()) != null
+    }
+
     /** ⭐ A Run gives [n] a new Fix seed: a fix is on and its seed is 0. */
     private fun rollsFixSeed(n: Node): Boolean =
         isSampler(n.type) && listOf(com.abrah.nightmare.detail.Detailer.FIX_FACES, com.abrah.nightmare.detail.Detailer.FIX_HANDS)
@@ -3131,14 +3282,20 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
      * its own Fix seed, so every leg of a picture made with Fix faces "differed from shipped".
      */
     internal fun withSeedsRolled(g: Graph, types: Map<String, NodeType>): Graph {
+        val seeds = seedsFor(g, types)
+        return Graph(g.nodes.map { it.copy(params = it.params + seeds[it.id].orEmpty()) })
+    }
+
+    /** ⭐ A new seed for every one a Run of [g] would roll, by node, as [runWorkflow]'s `pinned` takes them. */
+    internal fun seedsFor(g: Graph, types: Map<String, NodeType>): Map<String, Map<String, String>> {
         val rng = java.util.Random()
-        return Graph(g.nodes.map { n ->
+        return g.nodes.associate { n ->
             val fix = if (rollsFixSeed(n)) mapOf(com.abrah.nightmare.detail.Detailer.FIX_SEED to (rng.nextInt(Int.MAX_VALUE - 1) + 1).toString()) else emptyMap()
             val default = types[n.type]?.widgets?.firstOrNull { it.name == "seed" }?.default
             val seed = seedRoll(n.type, n.params["seed"], default, null, rng)?.let { mapOf("seed" to it.toString()) }.orEmpty()
             val variation = if (rollsVariationSeed(types[n.type], n)) mapOf(SdSampler.SUBSEED to (rng.nextInt(Int.MAX_VALUE - 1) + 1).toString()) else emptyMap()
-            n.copy(params = n.params + fix + seed + variation)
-        })
+            n.id to fix + seed + variation
+        }.filterValues { it.isNotEmpty() }
     }
 
     private suspend fun runRolled(
@@ -3153,9 +3310,11 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         onValue: (String, Value) -> Unit = { _, _ -> },
         onPreview: (String, ByteArray) -> Unit = { _, _ -> },
         freshNextTime: Boolean = false,
+        onSaid: (String, Said) -> Unit = { _, _ -> },
+        fixed: Map<String, String>? = null,
     ): GraphRun {
         // ⭐ Audit A03-2: a setting outside the cache key changed since this cache was filled ([RenderSettings]).
-        RenderSettings.version.let { v -> if (v != cachedUnder) { cachedUnder = v; dropNodeCache() } }
+        RenderSettings.version.let { v -> if (v != cachedUnder) { cachedUnder = v; clearNodes() } }
         // ⭐ What this run uses, for both logs: Run, a sweep's each run and the headless op all pass here.
         RunFacts.begin(workflow.graph)
         // ⭐⭐ An empty ControlNet / IP-Adapter / image-to-image picture is a
@@ -3175,6 +3334,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             say("⚠ $line")
             onLog(s.consumer, line)
             onWarn(s.consumer, line)
+            onSaid(s.consumer, Said.Note(line))
         }
         val rolled = mutableMapOf<String, Int>()
         val rolledFix = mutableMapOf<String, Int>()
@@ -3185,6 +3345,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         // ⚠ Any clip whose encode failed carries on as well, its frames being finished (audit A12-5).
         val hasClip = com.abrah.nightmare.npu.RunResume.hasClip(runnable.nodes)
         val resumeKey = if (hasClip) com.abrah.nightmare.npu.RunResume.keyOf(runnable.nodes) else ""
+        val given = pinned.filterValues { "seed" in it }.keys
         @Suppress("NAME_SHADOWING")
         val pinned = if (!hasClip || pinned.isNotEmpty()) pinned
             else com.abrah.nightmare.npu.RunResume.pinsFor(ctx, resumeKey)
@@ -3218,10 +3379,11 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         if (rolled.isNotEmpty()) {
             say("rolled seed: " + rolled.entries.joinToString { "${it.key}=${it.value}" })
         }
-        com.abrah.nightmare.npu.RunResume.begun(ctx, resumeKey, rolled, rolledFix, rolledVariation, carriesOn = !freshNextTime, resumable = resumable)
+        com.abrah.nightmare.npu.RunResume.begun(ctx, resumeKey, rolled, rolledFix, rolledVariation, carriesOn = !freshNextTime, resumable = resumable, given = given)
         try {
         return executor.run(
             Graph(nodes),
+            fixed = fixed,
             onStart = { id, type ->
                 RunWakeLock.moved("$id starts")
                 onStart(id, type)
@@ -3229,6 +3391,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             onPhase = onPhase,
             onValue = onValue,
             onPreview = onPreview,
+            onSaid = onSaid,
             onProgress = { id, step, total ->
                 // ⭐ A long run keeps the CPU awake for as long as it moves, not for its first hour alone.
                 RunWakeLock.moved("$id $step/$total")
@@ -3256,7 +3419,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
                 if (n.outcome == Outcome.RAN && isSampler(n.type)) RunFacts.snapshot().parts.lastOrNull()?.person?.let { person ->
                     val flow = workflow.graph
                     val asRan = Graph(flow.nodes.map { f -> nodes.firstOrNull { it.id == f.id }?.let { f.copy(params = it.params) } ?: f })
-                    flow.byId[n.id]?.let { OwnBody.drawn(flow, asRan, n.id, person, OwnBody.prefixOf(ctx, it)) }
+                    flow.byId[n.id]?.let { OwnBody.drawn(flow, asRan, n.id, person, if (fixed != null) fixed[n.id].orEmpty() else OwnBody.prefixOf(ctx, it)) }
                 }
                 val recipe = if (n.type in com.abrah.nightmare.IMAGE_SAMPLER_TYPES) {
                     workflow.graph.byId[n.id]
@@ -3357,6 +3520,15 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
     ): Boolean {
         // ⚠ Only THIS attempt's refusal is shown on the run bar ([BackendProcess.lastRefusal]).
         BackendProcess.lastRefusal = null
+        var served = false
+        try {
+            return ensureServing(want, noModel).also { served = it }
+        } finally {
+            sink.loaded(served)
+        }
+    }
+
+    private suspend fun ensureServing(want: ContextKey?, noModel: Boolean): Boolean {
         if (noModel) return ensureUpscaleServer()
         val target = want ?: ContextKey(
             ModelCatalog.backendTypeOf(SelectedModel.id),
@@ -3375,21 +3547,23 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
                 if (have == null) "the running backend was not started by this app. Relaunching"
                 else "the backend is serving $have but this graph needs $target. Relaunching"
             if (unfit == null) return true
+            sink.loading(ModelCatalog.byId(target.model)?.label, null)
             say(unfit)
             stopBackend()
         } else when (whenSilent(BackendProcess.isRunning, BackendProcess.launchedKey, target)) {
             Silent.LAUNCH -> Unit
             Silent.REPLACE -> stopBackend()
-            // ⭐ Audit A04-5: the last launch passed its 45 s and is still loading. Every Run after it said "already
+            // ⭐ Audit A04-5: the last launch passed its 90 s and is still loading. Every Run after it said "already
             // running" and failed. ⚠ Waited on, not stopped: a load of 50 s is a slow phone's ordinary one.
             Silent.WAIT -> {
+                sink.loading(ModelCatalog.byId(target.model)?.label, null)
                 say("the backend is still starting. Waiting for it…")
                 if (awaitServing()) {
                     // ⚠ Asked as a launch asks: this one's own launch gave up before its self-test's answer was read.
                     val unfit = unfitToServe(target) ?: return true
                     say(unfit)
                 }
-                // ⚠ Twice the wait and no answer: it hangs. Stopped, so the launch below starts a clean one.
+                // ⚠ Waited once more and no answer: it hangs. Stopped, so the launch below starts a clean one.
                 else if (BackendProcess.isRunning) say("it has not answered. Starting it again", bad = true)
                 stopBackend()
             }
@@ -3405,6 +3579,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         if (HexAnima.packFirst(spec, spec.dir(ctx), spec.family.dit && !target.ownEngine && DitRoute.hexAnima(spec))) {
             say(ctx.getString(R.string.run_moss_pack_first))
         }
+        sink.loading(spec.label, null)
         say(
             if (spec.family.dit) "starting the backend for ${target.model}…"
             else "starting the backend for ${target.model} at ${target.width}x${target.height}…"
@@ -3425,7 +3600,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         graph: Graph,
         /** ⚠ The caller's registry — the VM avoids building the plugin host for a plugin-free graph. */
         types: Map<String, NodeType> = nodeTypes(),
-    ): Boolean = com.abrah.nightmare.vlm.VisionDescriber.whileLaunching { makeRoomAndLaunch(graph, types) }
+    ): Boolean = start?.invoke(graph) ?: com.abrah.nightmare.vlm.VisionDescriber.whileLaunching { makeRoomAndLaunch(graph, types) }
 
     private suspend fun makeRoomAndLaunch(graph: Graph, types: Map<String, NodeType>): Boolean {
         // ⚠⚠ The prompt's describe models hold up to ~2 GB at their peak and their
@@ -3433,6 +3608,9 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         // for — a checkpoint load must not meet them (`PictureModels`' lmkd note).
         com.abrah.nightmare.vlm.VisionDescriber.release(ctx)
         DescribeMode.models.forEach { it.trim() }
+        // ⭐ Before the launch key is made: the key says which of Anima's small nets are ready ([AnimaNets.here]).
+        if (graph.nodes.any(AnimaNets::usedBy)) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { AnimaNets.prepare(ctx) }
+            ?.let { say("Inpaint fix or Pose could not be made ready: $it", bad = true) }
         val namesNoKey = runCatching { contextKeyModels(graph, types).isEmpty() }.getOrDefault(false)
         // ⚠⚠ Review error-paths-2: the Music flow started an upscale-only server it never calls, which fetched the
         // QNN runtime first, so a song was refused offline and the server stayed resident beside the engine.
@@ -3453,7 +3631,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
      */
     internal fun needsNoServer(graph: Graph): Boolean = when {
         graph.nodes.any { it.type == com.abrah.nightmare.music.MusicNode.name } -> graph.nodes.all { it.type in SERVER_FREE }
-        graph.nodes.any { it.type == com.abrah.nightmare.segment.CutoutNode.name } -> graph.nodes.all { runsWithoutEngine(it) }
+        graph.nodes.any { it.type == com.abrah.nightmare.segment.CutoutNode.name || it.type == com.abrah.nightmare.three.ObjectNode.name } -> graph.nodes.all { runsWithoutEngine(it) }
         else -> false
     }
 
@@ -4043,9 +4221,12 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             return
         }
         // ⭐ `<upscaler>@<picture path>` upscales that file as it is (no square): a fixed input for an A/B (#189).
-        val which = arg?.substringBefore('@')?.takeIf { it.isNotBlank() } ?: "upscaler_realistic"
+        // ⭐ `<upscaler>:<0 to 8>` sets Kandinsky's Creativity (#235).
+        val asked = arg?.substringBefore('@').orEmpty()
+        val which = asked.substringBefore(':').ifBlank { "upscaler_realistic" }
+        val creativity = UpscalerChoice.creativityOf(mapOf(MediaOutputNode.CREATIVITY to asked.substringAfter(':', "")))
         val given = arg?.substringAfter('@', "")?.takeIf { it.isNotBlank() }
-        say("save_upscaled: $which (runs ${UpscalerChoice.resolve(ctx, which)?.id}) on ${given ?: uri}")
+        say("save_upscaled: $which (runs ${UpscalerChoice.resolve(ctx, which)?.id}, creativity $creativity) on ${given ?: uri}")
         // ⚠ An upscale-only backend: no checkpoint, because this graph names
         // no context key. Same launch the upscale recipe takes.
         if (!ensureBackend(noModel = true)) {
@@ -4054,7 +4235,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         }
         // ⚠ Squared to 1024 BEFORE the graph, as an SDXL render is — the
         // `image.crop` node that did it in-graph was deleted 2026-09-17.
-        val g = MediaOutputNode.upscaleGraph(given ?: square1024(uri), which)
+        val g = MediaOutputNode.upscaleGraph(given ?: square1024(uri), which, creativity = creativity)
         val r = runWorkflow(
             com.abrah.nightmare.canvas.Workflow(g, emptyMap()),
             onNode = { n ->
@@ -4353,7 +4534,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
     private fun musicWhere() {
         val m = com.abrah.nightmare.music.MusicModel
         val e = com.abrah.nightmare.music.MusicEngine
-        say("music_where: build ${e.BUILD}, YuE2 ${e.YUE_BUILD}, Flash ${e.FLASH_BUILD}")
+        say("music_where: build ${e.build(ctx)}, YuE2 ${e.yueBuild(ctx)}, Flash ${e.FLASH_BUILD}")
         for (p in listOf(e.music, e.FLASH_PACK.takeIf { CpuFeatures.hasI8mm }).filterNotNull()) {
             say("  ${p.label}: installed ${e.isInstalled(ctx, p)}, ${if (e.bundled(ctx, p)) "in this build" else "downloaded"}, ${p.dir(ctx).absolutePath}")
             for ((name, _, _) in p.files.filter { p.isProgram(it.first) }) say("    ${e.command(ctx, name).joinToString(" ")} (${e.exe(ctx, name).length()} B)")
@@ -4381,6 +4562,24 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             } catch (x: Exception) {
                 say("music_engine_sideload FAILED for ${f.name}. ${x.message}", bad = true)
             }
+        }
+    }
+
+    /**
+     * `vlm_engine_before`: text engine 4 from `vlm-engine-4.zip` in the app's external files folder, as a phone that just updated the app has it.
+     * The next answer with a network brings the new one ([com.abrah.nightmare.vlm.VlmEngine.update]).
+     */
+    private suspend fun textEngineBefore() {
+        val e = com.abrah.nightmare.vlm.VlmEngine
+        val f = java.io.File(ctx.getExternalFilesDir(null), e.BEFORE.url.substringAfterLast('/'))
+        if (!f.isFile) return say("vlm_engine_before: no ${f.name}", bad = true)
+        try {
+            // ⚠ The process keeps the library it has open.
+            com.abrah.nightmare.vlm.VisionDescriber.release(ctx)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { e.installBefore(ctx, f) }
+            say("vlm_engine_before: ${e.named(ctx)}, installed ${e.isInstalled(ctx)}")
+        } catch (x: java.io.IOException) {
+            say("vlm_engine_before FAILED for ${f.name}. ${x.message}", bad = true)
         }
     }
 
@@ -4640,7 +4839,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
     /**
      * ⭐ The describe button's own call, timed: twice on one picture (cold, warm),
      * with the peak RSS. `short` / `detailed` / `tags` / `vlm_prose` / `vlm_tags` / `vlm_layout`, then `|<path>`,
-     * then for the vision model `|<devices>` ("none" = the CPU alone, "HTP0", "HTP0:0,HTP0:1", "reset"), `|cpu` to run its
+     * then for the vision model `|<devices>` ("none" = the CPU alone, "HTP0", "HTP0:0,HTP0:1", "one+nounit" = as an 8s Gen 4, "reset"), `|cpu` to run its
      * vision encoder on the CPU (`|failnpu`: make its NPU read fail, to walk the CPU retry), and `|<model.gguf>` (a path) in place of the installed weights (a quant A/B),
      * then `|<source>` (TG-009: `shipped`, `vl4b`, `vl8b`: that installed model in place of the order, [vlm.PromptSources.Kind]).
      * Prints the source used and the phone's lowest free memory during each call.
@@ -4653,7 +4852,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         // ⭐ "reset": forget the NPU sessions this phone learned (GitHub #151's ladder), then choose as a fresh install does.
         val devicesArg = parts.getOrNull(2)?.trim()
         if (devicesArg == "reset") com.abrah.nightmare.vlm.VisionDescriber.forgetDevices(ctx)
-        com.abrah.nightmare.vlm.VisionDescriber.devicesOverride = devicesArg?.takeIf { it.isNotEmpty() && it != "reset" }
+        com.abrah.nightmare.vlm.VisionDescriber.pinRoute(devicesArg)
         com.abrah.nightmare.vlm.VisionDescriber.visionOnCpu = parts.getOrNull(3)?.trim() == "cpu"
         // ⭐ "failnpu": the picture read fails on the NPU as on the S23/S24 Ultra (GitHub #196, #190), to walk the CPU retry.
         com.abrah.nightmare.vlm.VisionDescriber.failNpuPicture = parts.getOrNull(3)?.trim() == "failnpu"
@@ -4708,7 +4907,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
     /**
      * `enhance <target>[:<source>[:<sessions>]]|<idea>` (or `|@<file>`): the sparkle's own call, twice. [source] pins one
      * installed model (TG-009: `shipped`, `vl4b`, `vl8b`, `qwen3_8b`, `qwen35_9b`), else the app's order picks; `one` runs it
-     * on one NPU session as the 8 Gen 2 does, `reset` goes back to the chip's own; the source used and the phone's lowest
+     * on one NPU session as the 8 Gen 2 does, `one+nounit` as an 8s Gen 4 (GitHub #238), `cpu` on the CPU, `reset` goes back to the chip's own; the source used and the phone's lowest
      * free memory are printed.
      */
     private suspend fun enhanceProbe(arg: String?) {
@@ -4716,8 +4915,9 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         val head = arg.orEmpty().substringBefore('|').trim()
         com.abrah.nightmare.vlm.VisionDescriber.sourcePin = com.abrah.nightmare.vlm.PromptSources.kindNamed(head.split(':').getOrNull(1)?.ifEmpty { null })
         when (head.split(':').getOrNull(2)) {
-            "one" -> com.abrah.nightmare.vlm.VisionDescriber.devicesOverride = "HTP0"
-            "reset" -> { com.abrah.nightmare.vlm.VisionDescriber.devicesOverride = null; com.abrah.nightmare.vlm.VisionDescriber.forgetDevices(ctx) }
+            null -> Unit
+            "reset" -> { com.abrah.nightmare.vlm.VisionDescriber.pinRoute(null); com.abrah.nightmare.vlm.VisionDescriber.forgetDevices(ctx) }
+            else -> com.abrah.nightmare.vlm.VisionDescriber.pinRoute(head.split(':', limit = 3)[2])
         }
         val target = com.abrah.nightmare.vlm.PromptEnhance.Target.entries.firstOrNull { it.name.equals(head.substringBefore(':'), ignoreCase = true) }
             ?: return say("enhance: target is one of ${com.abrah.nightmare.vlm.PromptEnhance.Target.entries.joinToString { it.name.lowercase() }}", bad = true)
@@ -4732,7 +4932,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
                 val t = System.nanoTime()
                 // ⭐ The button's own path, its screening included ([com.abrah.nightmare.vlm.PromptEnhance.write]); the raw answer kept for an unusable one.
                 var answer = ""
-                val (out, minFree) = lowestFreeDuring { runCatching { pe.write(target, idea, seed = 1000 + k, own = com.abrah.nightmare.vlm.EnhanceSettings.own(ctx, target.instructions)) { ask -> vd.rewrite(ctx, ask).also { answer = it } } } }
+                val (out, minFree) = lowestFreeDuring { runCatching { pe.write(target, idea, seed = 1000 + k, own = com.abrah.nightmare.vlm.PromptStore.own(ctx, com.abrah.nightmare.vlm.PromptSlot(target.instructions.kind))) { ask -> vd.rewrite(ctx, ask).also { answer = it } } } }
                 val raw = out.map { answer }
                 val ms = (System.nanoTime() - t) / 1_000_000
                 raw.onFailure { e -> say("  enhance ${target.name.lowercase()} FAILED in $ms ms: ${e.message}", bad = true) }
@@ -6617,23 +6817,22 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         i8Stale = BackendProcess.i8HmxStale(ctx, ModelCatalog.byId(target.model)),
     )
         // ⭐ Qwen's decode moved to the CPU after a bad one ([QwenDecode]): that is bound at launch too.
-        ?: if (QwenDecode.staleLaunch(BackendProcess.launchedNpuDecode)) "Qwen's decode failed on the NPU. Relaunching with it on the CPU" else null
+        ?: if (QwenDecode.staleLaunch(BackendProcess.launchedNpuDecode)) "Qwen's decode failed on the NPU. Relaunching with it on the CPU"
+        // ⭐ An imported embedding did nothing until the engine happened to start again, and a deleted one went on working.
+        else if (BackendProcess.embeddingsStale(ctx, target.model)) "the embeddings changed since the engine started. Relaunching with them"
+        else if (DitMemoryPlan.kreaLargeStale(target.memoryBudget, BackendProcess.launchedDitBudget, ErrorReport.availableRamBytes())) "there is memory for this size now. Relaunching with it"
+        else null
 
     /** Up to 45 s for the launched backend to answer; false when it did not, or exited. */
     private suspend fun awaitServing(): Boolean {
-        for (s in 1..45) {
-            if (Backend.probe("/health").code == 200) {
-                sink.backend(BackendState.UP)
-                say("serving after ~${s}s")
-                return true
-            }
-            // ⚠ A backend that already EXITED will never answer: waiting
-            // out the 45 s only delays its reason (a QNN init failure
-            // exits in ~3 s).
-            if (!BackendProcess.isRunning) return false
-            kotlinx.coroutines.delay(1000)
-        }
-        return false
+        val t0 = System.nanoTime()
+        fun ms() = (System.nanoTime() - t0) / 1_000_000
+        // ⚠ A backend that already EXITED will never answer: waiting out the 45 s only delays its reason (a QNN init
+        // failure exits in ~3 s).
+        if (!awaitAnswer(::ms, { kotlinx.coroutines.delay(it) }, { BackendProcess.isRunning }) { Backend.probe("/health").code == 200 }) return false
+        sink.backend(BackendState.UP)
+        say("serving after ${ms()} ms")
+        return true
     }
 
     private suspend fun launchOnce(
@@ -6651,8 +6850,11 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             flowShift = want?.flowShift, plainStart = want?.plainStart == true, snapRef = want?.snapRef ?: 0,
             snapRefStrength = want?.snapRefStrength, snapRefStyle = want?.snapRefStyle == true,
             onPrepare = { say(it) },
+            onCopied = { share -> if (!upscalerOnly) sink.loading(ModelCatalog.byId(modelId)?.label, share) },
             ownEngine = want?.ownEngine == true,
             control = want?.control == true,
+            nets = want?.nets ?: 0,
+            smallParts = want?.smallParts == true,
             clip = want?.clip,
         )) {
             is BackendProcess.Start.Failed -> {
@@ -6662,7 +6864,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             }
             BackendProcess.Start.Ok -> {
                 say("launched, waiting for /health…")
-                val up = awaitServing()
+                val up = awaitLoad({ BackendProcess.isRunning }, { say("still loading after 45 s. Waiting as long again") }) { awaitServing() }
                 val died = !up && !BackendProcess.isRunning
                 if (!up) {
                     // ⚠ Its last lines may still be in the pipe; the reason and
@@ -6673,7 +6875,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
                     sink.backend(BackendState.DOWN)
                     say(
                         if (died) "the backend exited before serving. Its output follows"
-                        else "no /health after 45s. Backend output follows",
+                        else "no /health after 90s. Backend output follows",
                         bad = true,
                     )
                     drainBackendLog()
@@ -6701,6 +6903,36 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         }
     }
 }
+
+/**
+ * ⭐ [wait] for a launched engine, once more while its process is [alive]: a load of 50 s is a slow phone's ordinary one, and it ended
+ * the Run, a batch or a clip in parts with nobody there to press Run again. ⚠ An engine that exited is not waited for.
+ */
+internal suspend fun awaitLoad(alive: () -> Boolean, slow: () -> Unit, wait: suspend () -> Boolean): Boolean {
+    if (wait()) return true
+    if (!alive()) return false
+    slow()
+    return wait()
+}
+
+/**
+ * ⭐ Asks a starting engine until it [answers]: every 50 ms, and every 250 ms once [ANSWER_SOON_MS] have gone. It was once a second, so
+ * an engine that was ready stood there for up to a second more before its first picture (0.9 s on the S25, Anima, 2026-12-31). ⚠ Only
+ * while an engine starts; between two questions the coroutine sleeps. A refused question costs the phone next to nothing.
+ */
+internal suspend fun awaitAnswer(
+    now: () -> Long, pause: suspend (Long) -> Unit, alive: () -> Boolean, limitMs: Long = 45_000, answers: suspend () -> Boolean,
+): Boolean {
+    val t0 = now()
+    while (true) {
+        if (answers()) return true
+        val gone = now() - t0
+        if (!alive() || gone >= limitMs) return false
+        pause(if (gone < ANSWER_SOON_MS) 50 else 250)
+    }
+}
+
+private const val ANSWER_SOON_MS = 10_000L
 
 /** ⭐ What a Run does about a backend that does not answer /health ([HarnessOps.ensureBackend], audit A04-5). */
 internal enum class Silent { LAUNCH, WAIT, REPLACE }

@@ -87,6 +87,28 @@ private fun CodeBlock(code: String) {
     }
 }
 
+/**
+ * ⭐ [md] without its Markdown pictures, and without the lines that held nothing else: the Chat shows a Run's picture itself, and the address a
+ * model makes up for one opens nothing. ⚠ Code stays as it is. Nothing but pictures: their words.
+ */
+internal fun withoutPictures(md: String): String {
+    if ("![" !in md) return md
+    var code = false
+    val left = md.lines().mapNotNull { line ->
+        if (line.trimStart().startsWith("```")) code = !code
+        if (code || !PICTURE.containsMatchIn(line)) line
+        // ⚠ "- " alone, or the brackets of a picture that was a link, are nothing either.
+        else PICTURE.replace(line, "").trimEnd().takeIf { rest -> rest.any { it.isLetterOrDigit() } }
+    }.joinToString("\n").trim()
+    return left.ifEmpty { PICTURE.findAll(md).map { it.groupValues[1] }.filter { it.isNotBlank() }.joinToString("\n") }
+}
+
+/** `(address)`, brackets in it too: "(/a/cow (1).png)". */
+private const val ADDRESS = """\((?:[^()]++|\([^()]*\))*\)"""
+
+/** `![words](address)` and `![words][name]`, also as a link: `[![words](address)](address)`. */
+private val PICTURE = Regex("""\[?!\[([^\]]*)](?:$ADDRESS|\[[^\]]*])(?:]$ADDRESS)?""")
+
 internal sealed interface MdBlock {
     data class Para(val text: String) : MdBlock
     data class Heading(val level: Int, val text: String) : MdBlock
@@ -183,11 +205,18 @@ internal fun inlineOf(text: String, codeBg: Color, link: Color): AnnotatedString
     append(text.substring(at))
 }
 
-/** ⭐ A message's copy action — the person's and the agent's alike. */
+/** ⭐ The copy action of a message, the person's and the agent's alike, and of a prompt a model wrote. ⚠ Android 13 and newer say it themselves. */
 @Composable
 fun CopyAction(text: String, modifier: Modifier = Modifier) {
     val clipboard = LocalClipboardManager.current
-    HintIconButton(onClick = { clipboard.setText(AnnotatedString(text)) }, hint = stringResource(R.string.copy), modifier = modifier.size(32.dp)) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    HintIconButton(
+        onClick = {
+            clipboard.setText(AnnotatedString(text))
+            if (android.os.Build.VERSION.SDK_INT < 33) android.widget.Toast.makeText(context, R.string.copied, android.widget.Toast.LENGTH_SHORT).show()
+        },
+        hint = stringResource(R.string.copy), modifier = modifier.size(32.dp),
+    ) {
         Icon(CopyIcon, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

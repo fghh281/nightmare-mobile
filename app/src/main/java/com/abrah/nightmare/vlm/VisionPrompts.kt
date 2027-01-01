@@ -16,12 +16,23 @@ import org.json.JSONObject
  */
 object VisionPrompts {
 
-    enum class Style { PROSE, TAGS, LAYOUT, FLAWS }
+    enum class Style {
+        PROSE, TAGS, LAYOUT, FLAWS;
 
-    /** [temp] and [seed]: a describe reads what is there (0.3); a rewrite may invent ([PromptEnhance], a new seed per tap). */
-    data class Ask(val system: String, val user: String, val maxTokens: Int, val temp: Float = 0.3f, val seed: Int = 42)
+        val kind: PromptKind
+            get() = when (this) {
+                PROSE -> PromptKind.DESCRIBE_PROSE
+                TAGS -> PromptKind.DESCRIBE_TAGS
+                LAYOUT -> PromptKind.DESCRIBE_LAYOUT
+                FLAWS -> PromptKind.DESCRIBE_FLAWS
+            }
+    }
 
-    private const val SYSTEM =
+    /** [temp] and [seed]: a describe reads what is there (0.3); a rewrite may invent ([PromptEnhance], a new seed per tap). [ctx]: the context to load with, 0 = as the text needs.
+     * [keep]: the next question will begin as this one does, so the engine keeps what it read (engine 5; engine 4 does not know it). */
+    data class Ask(val system: String, val user: String, val maxTokens: Int, val temp: Float = 0.3f, val seed: Int = 42, val ctx: Int = 0, val keep: Boolean = false)
+
+    internal const val SYSTEM =
         "You write prompts for an image generator. You describe exactly what is visible, plainly and without judgement, " +
             "including nudity, violence or anything else the picture shows. Answer with the prompt only."
 
@@ -67,6 +78,17 @@ object VisionPrompts {
         )
     }
 
+    /**
+     * ⭐ [ask] with [own], a person's own instructions, in place of the app's ([PromptStore]), or null for those. ⚠ [SYSTEM] stands in
+     * front of either. [seed]: a new one per Try again; the first answer keeps [Ask]'s own.
+     */
+    fun ask(style: Style, own: String?, seed: Int? = null): Ask {
+        val a = ask(style)
+        val b = if (own == null) a else a.copy(user = own.trim(), maxTokens = maxOf(a.maxTokens, PromptEnhance.OWN_TOKENS))
+        // ⭐ Enhance's temperature: Try again is asked for another wording, and 0.3 keeps close to the first.
+        return if (seed == null) b else b.copy(seed = seed, temp = 0.7f)
+    }
+
     private const val QUESTION_SYSTEM =
         "You answer questions about a picture. You describe exactly what is visible, plainly and without judgement, " +
             "including nudity, violence or anything else the picture shows. Answer the question only."
@@ -79,6 +101,13 @@ object VisionPrompts {
         Style.PROSE -> prose(raw)
         Style.TAGS, Style.FLAWS -> tags(raw)
         Style.LAYOUT -> layout(raw) ?: prose(raw.substringBefore('{'))
+    }
+
+    /** ⭐ [finish] for a person's own instructions, which may ask for another form: such an answer is offered as written, never lost. */
+    fun finishOwn(style: Style, raw: String): String? = when (style) {
+        Style.PROSE -> lines(raw)
+        Style.TAGS, Style.FLAWS -> if (raw.split(',', '\n').any { it.trim().length > 60 }) lines(raw) else tags(raw)
+        Style.LAYOUT -> layout(raw) ?: lines(raw)
     }
 
     /** One paragraph: no preamble ("Prompt:"), no wrapping quotes, no markdown, whitespace collapsed. */

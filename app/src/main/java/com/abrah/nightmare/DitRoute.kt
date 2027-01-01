@@ -48,7 +48,8 @@ object DitRoute {
     internal fun setForTest(map: Map<String, RunOn>) { choices = map }
 
     /** ⭐ Some model is set to the GPU: this phone needs the GPU engine ([DitGpu.wanted], [DitEngine]). */
-    fun anyGpu(): Boolean = choices.values.any { it == RunOn.GPU }
+    // ⚠ Not an MNN model's ([MnnRoute]): its GPU is the image engine's own, and the pick must not download another engine.
+    fun anyGpu(): Boolean = choices.any { (id, on) -> on == RunOn.GPU && !MnnRoute.takes(ModelCatalog.byId(id)) }
 
     /**
      * ⭐⭐ The families measured on the GPU route (`docs/GPU-ROUTES.md` §8): Auto's default where HMX is off.
@@ -97,7 +98,7 @@ object DitRoute {
      * blocks are fused with it (engine `dit/285`, `dit/286`; [BackendProcess.fusedEnv]). FLUX.3 and Fibo 2.0 Edit Turbo ran on
      * the S25, 2026-12-26: text to image passed by eye. Fibo 2.0 Dev has not run in INT8. v75 and up, as the families of [INT8_FAMILIES].
      */
-    val INT8_PICKS: Set<String> = setOf("flux3_klein", "fibo2_edit_turbo", "fibo2_dev", "minimax_h3_image")
+    val INT8_PICKS: Set<String> = setOf("flux3_klein", "fibo2_edit_turbo", "fibo2_dev", "minimax_h3_image", "ideogram_46_dev", "ideogram_4_turbo", ModelCatalog.KREA2_EDIT, ModelCatalog.KREA2_IDENTITY)
 
     /**
      * ⭐ The NPU generations where Auto runs an [INT8_PICKS] model in INT8, each with measured pairs whose pictures passed by eye. The S25,
@@ -108,9 +109,17 @@ object DitRoute {
      * MiniMax H3 Image (6 steps), 2026-12-29, 24 to 28 °C: 1024² in 54 to 61 s against 59 to 65 in fp16, both with the fused blocks (`dit/293`), and 75 to 77 as
      * it ran before; three prompts, letters and skin at full size. INT8 with the fused blocks against how it ran before: 2048x3072 198 s / 407, an edit at 1536² 208 / 367, one
      * pair each with the order swapped between them, 23 to 29 °C; the edit wrote the new words right in both. ⚠ On v75 and v81 a pick only, on separate ops ([BackendProcess.h3FusedEnv]): never run.
+     * Ideogram 4.6 (3 steps), 2026-12-31, 768², 36 to 40 °C, on separate ops: text to image 24.0 and 26.1 s against 29.5 in fp16, an edit 31.9 against 41.9 (started warmer); the
+     * words on the sign right in all. On v75 at 2.75 GiB and v73 at 2.0 it is the S25 held to them, one text picture each and an edit on v73, clean; no real one yet, and v73 in fp16 never run. v81 a pick.
+     * Ideogram 4 (8 steps), 2026-12-31, 768², 8 to 14 °C, one pair on next16, INT8 with the fused blocks: sampling 57.0 s against 67.1 in fp16, the whole request 62.0 against 72.5; a menu of
+     * four lines and prices right in both. v79 alone: nothing else was run.
+     * ⚠ The two Krea edits are a pick alone until a phone has made their pair, although Krea 2 itself runs in INT8 ([INT8_FAMILIES]).
      * ⚠ With the fused blocks: an engine without `dit/285` and `dit/286` runs them on separate ops, unmeasured. ⚠ Not Fibo 2.0 Dev: never run.
      */
-    private val INT8_PICK_AUTO: Map<String, Set<Int>> = mapOf("flux3_klein" to setOf(79), "fibo2_edit_turbo" to setOf(79), "minimax_h3_image" to setOf(79))
+    private val INT8_PICK_AUTO: Map<String, Set<Int>> = mapOf("flux3_klein" to setOf(79), "fibo2_edit_turbo" to setOf(79), "minimax_h3_image" to setOf(79), "ideogram_46_dev" to setOf(73, 75, 79), "ideogram_4_turbo" to setOf(79))
+
+    /** ⭐ The models that run INT8 on v73 beside a right fp16 unit (8 Gen 2; Qwen on the 7+ Gen 3 too). */
+    private fun int8OnV73(spec: ModelSpec): Boolean = spec.id in INT8_MODELS || 73 in INT8_PICK_AUTO[spec.id].orEmpty()
 
     /** ⚠ A test's families in place of [INT8_FAMILIES]. */
     @androidx.annotation.VisibleForTesting
@@ -120,7 +129,8 @@ object DitRoute {
     fun rows(spec: ModelSpec): List<RunOn> =
         // ⭐ Video: the GPU and CPU were never an option. Fun Control's Auto is the 16-bit NPU, so two rows that differ; Wan 2.2
         // Turbo's is INT8 ([INT8_VIDEO_AUTO]), so it has the 16-bit NPU as a row of its own.
-        if (spec.id == INT8_VIDEO_AUTO) listOf(RunOn.AUTO, RunOn.NPU, RunOn.NPU_INT8)
+        if (MnnRoute.takes(spec)) listOf(RunOn.AUTO, RunOn.GPU, RunOn.CPU)
+        else if (spec.id == INT8_VIDEO_AUTO) listOf(RunOn.AUTO, RunOn.NPU, RunOn.NPU_INT8)
         else if (spec.family == Family.WAN) listOf(RunOn.AUTO, RunOn.NPU_INT8)
         else RunOn.entries.filter { it != RunOn.NPU_INT8 || int8Approved(spec) }
 
@@ -155,7 +165,11 @@ object DitRoute {
     /** ⭐ Why this phone cannot do [on] for [spec], or null when it can. */
     enum class No { NO_OPENCL, GPU_FAILED, UNTESTED, NOT_GGUF, NO_NPU, NPU_HANGS, CHIP_BLOCKED, INT8_CHIP, INT8_WEIGHTS, INT8_ALWAYS, INT8_FAILED }
 
-    fun whyNot(spec: ModelSpec, on: RunOn, caps: DeviceProbe.Caps = DeviceProbe.caps()): No? = when (on) {
+    fun whyNot(spec: ModelSpec, on: RunOn, caps: DeviceProbe.Caps = DeviceProbe.caps()): No? = if (MnnRoute.takes(spec)) when (on) {
+        RunOn.AUTO, RunOn.CPU -> null
+        RunOn.GPU -> if (MnnRoute.hasOpenCl) null else No.NO_OPENCL
+        RunOn.NPU, RunOn.NPU_INT8 -> No.NO_NPU
+    } else when (on) {
         RunOn.AUTO -> null
         // ⚠ A CPU pick took a [ModelSpec.hexOnly] model's build away, and with it the menu that undoes the pick.
         RunOn.CPU -> if (spec.hexOnly) No.UNTESTED else null
@@ -172,8 +186,8 @@ object DitRoute {
         RunOn.NPU_INT8 -> whyNot(spec, RunOn.NPU, caps) ?: when {
             RunOn.NPU_INT8 !in rows(spec) -> No.UNTESTED  // (no row shows this one)
             spec.i8HmxOn(caps) -> No.INT8_ALWAYS
-            // ⭐ v73 with a right fp16 unit (8 Gen 2, 7+ Gen 3) for [INT8_MODELS] alone, as Wan runs there ([ModelSpec.v73VideoInt8]).
-            (caps.arch !in 75..81 && !(caps.arch == 73 && spec.id in INT8_MODELS)) || spec.noHmxOn(caps) -> No.INT8_CHIP
+            // ⭐ v73 with a right fp16 unit (8 Gen 2, 7+ Gen 3) for [INT8_MODELS] and Ideogram 4.6 alone ([int8OnV73]), as Wan runs there ([ModelSpec.v73VideoInt8]).
+            (caps.arch !in 75..81 && !(caps.arch == 73 && int8OnV73(spec))) || spec.noHmxOn(caps) -> No.INT8_CHIP
             // ⭐ The engine tests its INT8 products at every INT8 launch. Until 2026-12-24 a failure was remembered and Auto chose INT8 again.
             DeviceProbe.hmxI8Bad -> No.INT8_FAILED
             !spec.int8Helps -> No.INT8_WEIGHTS
@@ -188,9 +202,9 @@ object DitRoute {
         }
     }
 
-    /** ⭐ The Run on menu offers it: DiT picture models, and the video models with an INT8 mode to pick ([videoInt8]). */
+    /** ⭐ The Run on menu offers it: DiT picture models, the video models with an INT8 mode to pick ([videoInt8]), and MNN models ([MnnRoute]). */
     fun offered(spec: ModelSpec, caps: DeviceProbe.Caps = DeviceProbe.caps()): Boolean =
-        spec.isDit && !spec.matte && (spec.family != Family.WAN || videoInt8(spec, caps))
+        MnnRoute.takes(spec) || spec.isDit && !spec.matte && (spec.family != Family.WAN || videoInt8(spec, caps))
 
     /**
      * ⭐ Wan 2.2 Turbo and Fun Control on the 8 Elite: 21 % faster measured on Turbo at
@@ -211,7 +225,7 @@ object DitRoute {
      * ⭐⭐ Whether [spec] renders on the GPU ([DitGpu.runs] reads this): a GPU pick, or Auto's rule ([ModelSpec.gpuOn]
      * where [DitGpu.autoWanted]). ⚠ An NPU or CPU pick is never the GPU.
      */
-    fun gpu(spec: ModelSpec, caps: DeviceProbe.Caps = DeviceProbe.caps(), pick: RunOn = choice(spec.id)): Boolean = when (effective(spec, caps, pick)) {
+    fun gpu(spec: ModelSpec, caps: DeviceProbe.Caps = DeviceProbe.caps(), pick: RunOn = choice(spec.id)): Boolean = if (MnnRoute.takes(spec)) MnnRoute.gpu(spec, caps, effective(spec, caps, pick)) else when (effective(spec, caps, pick)) {
         RunOn.GPU -> true
         RunOn.NPU, RunOn.NPU_INT8, RunOn.CPU -> false
         RunOn.AUTO -> spec.gpuOn(caps) && DitGpu.autoWanted(caps) && !npuFirst(spec, caps)

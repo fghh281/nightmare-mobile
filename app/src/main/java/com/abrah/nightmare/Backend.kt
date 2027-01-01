@@ -108,7 +108,7 @@ object Backend {
      * sampling (the S25, 2026-10-19). ⚠ Read per call: the backend the call goes to decides.
      */
     private fun stageTimeoutMs(): Int =
-        if (BackendProcess.launchedKey?.type == ModelCatalog.SDXL_MNN) DIT_SSE_READ_TIMEOUT_MS else STAGE_TIMEOUT_MS
+        if (MnnRoute.isType(BackendProcess.launchedKey?.type)) DIT_SSE_READ_TIMEOUT_MS else STAGE_TIMEOUT_MS
 
     /**
      * ⭐ The same gap for a DiT `/generate` — [Ops.generate] is DiT-only.
@@ -240,6 +240,7 @@ object Backend {
             headers.forEach { (k, v) -> setRequestProperty(k, v) }
             setFixedLengthStreamingMode(body.size)
         }
+        bytesUpscaler = headers["X-Upscaler-Path"]
         bytesInFlight = conn
         try {
             conn.outputStream.use { it.write(body) }
@@ -351,6 +352,16 @@ object Backend {
 
     /** ⭐ An upscale's request is waiting on the backend now ([bytesInFlight]). */
     fun sendingBytes(): Boolean = bytesInFlight != null
+
+    /** The upscaler [bytesInFlight] runs; null for another request. */
+    @Volatile
+    private var bytesUpscaler: String? = null
+
+    /**
+     * ⭐ …and it is one that works on for long after a hang-up, which no upscaler but Kandinsky notices: 15 s to 2 minutes for a `.pth`. The NPU's own (`.bin`)
+     * end by themselves in about 2 s.
+     */
+    fun sendingSlowUpscale(): Boolean = bytesInFlight != null && bytesUpscaler?.endsWith(".bin") == false
 
     /**
      * Stop the streaming request, if any. Safe to call when there is none.
@@ -730,9 +741,9 @@ object Ops {
             .put("cfg", cfg)
             .put("seed", seed)
             .apply { variation?.let { put("subseed", it.subseed.toLong() and 0xFFFFFFFFL); put("subseed_strength", it.strength) } }
-            // ⭐ An SDXL CPU model's UNet on the GPU (MNN OpenCL, upstream's switch): 17.4 s a step at 1024² against
+            // ⭐ An MNN model's networks on the GPU ([MnnRoute], OpenCL, upstream's switch). SDXL: 17.4 s a step at 1024² against
             // 65 s on 4 CPU cores (the S25, 2026-10-19). The first GPU run writes `unet.mnnc` beside the model.
-            .apply { if (BackendProcess.launchedKey?.type == ModelCatalog.SDXL_MNN) put("use_opencl", true) }
+            .apply { if (MnnRoute.forRequest()) put("use_opencl", true) }
             .put("width", width)
             .put("height", height)
             .put("scheduler", scheduler)
@@ -952,8 +963,8 @@ object Ops {
                         if (n > 0) android.util.Log.i("Backend", "${java.io.File(path).name}: $n kohya names renamed for ${dit.parentFile?.name}")
                     }
                 }
-                // ⭐ The running model's own LoRA first, on every render ([BackendProcess.launchedOwnLora]).
-                val sent = listOfNotNull(BackendProcess.launchedOwnLora()?.let { it to BackendProcess.ownLoraWeight() }) + loras
+                // ⭐ The running model's own LoRA first, where it goes along ([BackendProcess.lorasSent]).
+                val sent = BackendProcess.lorasSent(cfg, loras)
                 // ⭐ GitHub #104: on the HexAnima route `megarun` folds the DiT part of these ([HexAnima.writeLoras]).
                 if (BackendProcess.launchedHexAnima) HexAnima.writeLoras(sent.map { java.io.File(it.first) to it.second.toFloat() })
                 if (sent.isNotEmpty()) {
@@ -967,9 +978,12 @@ object Ops {
                     )
                 }
                 if (control != null) {
-                    put("control_image", android.util.Base64.encodeToString(control.png, android.util.Base64.NO_WRAP))
-                    put("control_strength", control.strength)
-                    put("control_end", control.end)
+                    if (control.png != null) {
+                        put("control_image", android.util.Base64.encodeToString(control.png, android.util.Base64.NO_WRAP))
+                        put("control_strength", control.strength)
+                        put("control_end", control.end)
+                    }
+                    if (control.scene > 0) put("scene_strength", control.scene)
                 }
                 if (referencePngs.isNotEmpty()) {
                     put(
@@ -1416,6 +1430,9 @@ object Ops {
             .toString()
         val r = Backend.postForBytes("/vae_decode?binary=1", body)
         if (r.code != 200) return Result.Err(r.code, r.text)
+        // ⭐ A phone's GPU that computes wrong draws one flat colour and says nothing ([MnnRoute.learnFailed]).
+        if (MnnRoute.lastOnGpu) blankPicture(r.bytes)?.let { return Result.Err(200, it) }
+        MnnRoute.lastOnGpu = false
         return Result.Ok(
             Decoded(
                 png = r.bytes,
@@ -1431,8 +1448,10 @@ object Ops {
      * context init off a 8-24 MB weight file before any pixels are touched, and
      * a 4x of a 1024² frame is 16x the pixels of the input. Sized to fail on a
      * genuine hang rather than on a cold load.
+     * ⭐ 30 minutes, as [RESTORE_TIMEOUT_MS], not 5: past it the engine is stopped as one that hangs, and how long a phone without a Snapdragon
+     * takes on its processor was never measured. The notice has a Cancel for whoever will not wait.
      */
-    private const val UPSCALE_TIMEOUT_MS = 300_000
+    internal const val UPSCALE_TIMEOUT_MS = 1_800_000
 
     data class Upscaled(
         val jpeg: ByteArray,
@@ -1453,15 +1472,24 @@ object Ops {
     /**
      * ⚠ Tiles of 1024 px, 768 apart: 4096x4096 is 25 of them, 196 s on the S25 Ultra (2026-12-29). The most the app asks for is 49: 3x of a
      * 1365 px picture is its 4x made smaller, about 6.5 minutes there by the same rate. The rest is room for the slower chips.
+     * ⚠ An hour on v73: 28 minutes is the estimate for 25 tiles
+     * on the slowest of them, and none has been timed.
      */
     private const val RESTORE_TIMEOUT_MS = 1_800_000
 
+    internal fun restoreTimeoutMs(caps: DeviceProbe.Caps): Int =
+        if (caps.arch == ModelCatalog.DIT_V73_MIN_ARCH) 2 * RESTORE_TIMEOUT_MS else RESTORE_TIMEOUT_MS
+
+    /** What [restore] asks for beside the picture. */
+    internal fun restoreAsks(factor: Int, creativity: Int) = mapOf("X-Upscaler-Factor" to "$factor", "X-Upscaler-Creativity" to "$creativity")
+
     /**
      * ⭐ [upscale] through the diffusion upscaler (`/upscale` with a `.gguf`, backend 061), enlarging [factor] 2 or 4 times.
+     * [creativity] 0 to 8 (GitHub #235, backend 063; an older one ignores it): how much detail it may invent, in the same time.
      * ⚠ That request answers once, at the end, so its steps are asked for beside it.
      */
     suspend fun restore(
-        rgb: ByteArray, width: Int, height: Int, upscalerPath: String, factor: Int, onProgress: (Progress) -> Unit,
+        rgb: ByteArray, width: Int, height: Int, upscalerPath: String, factor: Int, creativity: Int, onProgress: (Progress) -> Unit,
     ): Result<Upscaled> = kotlinx.coroutines.coroutineScope {
         val t0 = System.nanoTime()
         val watch = launch {
@@ -1473,7 +1501,7 @@ object Ops {
             }
         }
         try {
-            upscale(rgb, width, height, upscalerPath, mapOf("X-Upscaler-Factor" to factor.toString()), RESTORE_TIMEOUT_MS)
+            upscale(rgb, width, height, upscalerPath, restoreAsks(factor, creativity), restoreTimeoutMs(DeviceProbe.caps()))
         } finally {
             watch.cancel()
         }

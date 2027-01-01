@@ -1,5 +1,6 @@
 package com.abrah.nightmare.canvas
 
+import com.abrah.nightmare.ui.touchEdge
 import com.abrah.nightmare.ui.HintIconButton
 import com.abrah.nightmare.ui.IconHintBubble
 import com.abrah.nightmare.ui.StudioTextField
@@ -55,7 +56,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.offset
 import androidx.compose.material3.Surface
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -209,9 +209,10 @@ internal val MORE_OPTIONS = setOf(
  * 2026-10-23): Autosave stays out, it is what the node is for.
  */
 internal val OUTPUT_POST = setOf(
-    com.abrah.nightmare.MediaOutputNode.UPSCALE, com.abrah.nightmare.MediaOutputNode.UPSCALER, com.abrah.nightmare.MediaOutputNode.SCALE,
+    com.abrah.nightmare.MediaOutputNode.UPSCALE, com.abrah.nightmare.MediaOutputNode.UPSCALER, com.abrah.nightmare.MediaOutputNode.SCALE, com.abrah.nightmare.MediaOutputNode.CREATIVITY,
     com.abrah.nightmare.MediaOutputNode.AUTO_COLOR, com.abrah.nightmare.MediaOutputNode.ADJUST,
     com.abrah.nightmare.MediaOutputNode.BRIGHTNESS, com.abrah.nightmare.MediaOutputNode.CONTRAST, com.abrah.nightmare.MediaOutputNode.SATURATION, com.abrah.nightmare.MediaOutputNode.WARMTH,
+    com.abrah.nightmare.three.ObjectNode.REPAINT,
 )
 
 /** ⭐ The Output switches drawn as cards ([OutputPostCard]), in the knob order. */
@@ -222,7 +223,7 @@ internal val OUTPUT_POST_CARDS = setOf(com.abrah.nightmare.MediaOutputNode.UPSCA
  * the upscaler and the four sliders took the whole sheet). Colour correction has none.
  */
 internal val OUTPUT_POST_SETTINGS = mapOf(
-    com.abrah.nightmare.MediaOutputNode.UPSCALE to listOf(com.abrah.nightmare.MediaOutputNode.UPSCALER, com.abrah.nightmare.MediaOutputNode.SCALE),
+    com.abrah.nightmare.MediaOutputNode.UPSCALE to listOf(com.abrah.nightmare.MediaOutputNode.UPSCALER, com.abrah.nightmare.MediaOutputNode.SCALE, com.abrah.nightmare.MediaOutputNode.CREATIVITY),
     com.abrah.nightmare.MediaOutputNode.ADJUST to listOf(
         com.abrah.nightmare.MediaOutputNode.BRIGHTNESS, com.abrah.nightmare.MediaOutputNode.CONTRAST,
         com.abrah.nightmare.MediaOutputNode.SATURATION, com.abrah.nightmare.MediaOutputNode.WARMTH,
@@ -251,7 +252,10 @@ internal fun outputPostSummary(card: String, widgets: List<Widget>, params: Map<
     fun value(name: String) = params[name] ?: widgets.firstOrNull { it.name == name }?.default.orEmpty()
     return when (card) {
         com.abrah.nightmare.MediaOutputNode.UPSCALE ->
-            upscalerName(value(com.abrah.nightmare.MediaOutputNode.UPSCALER)) + " · " + value(com.abrah.nightmare.MediaOutputNode.SCALE)
+            upscalerName(value(com.abrah.nightmare.MediaOutputNode.UPSCALER)) + " · " + value(com.abrah.nightmare.MediaOutputNode.SCALE) +
+                com.abrah.nightmare.UpscalerChoice.creativityOf(params)
+                    .takeIf { it != com.abrah.nightmare.UpscalerChoice.CREATIVITY && com.abrah.nightmare.UpscalerChoice.takesCreativity(LocalContext.current, value(com.abrah.nightmare.MediaOutputNode.UPSCALER)) }
+                    ?.let { " · " + com.abrah.nightmare.MediaOutputNode.CREATIVITY.localizedKnobLabel() + " " + it }.orEmpty()
         com.abrah.nightmare.MediaOutputNode.ADJUST -> OUTPUT_POST_SETTINGS.getValue(card).mapNotNull { name ->
             val v = value(name).toFloatOrNull()?.takeIf { kotlin.math.abs(it) >= 0.005f } ?: return@mapNotNull null
             name.localizedKnobLabel() + " " + "%+.2f".format(java.util.Locale.ROOT, v)
@@ -321,7 +325,7 @@ private fun OutputUpscalerButtons(
                 }
                 Text(
                     stringResource(R.string.upscale_model_using, u.spec.modelName(androidx.compose.ui.platform.LocalContext.current)),
-                    style = NoteTextStyle, color = MaterialTheme.studio.accentText, maxLines = 1,
+                    style = NoteTextStyle, color = MaterialTheme.studio.accentText, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
             }
         }
@@ -337,10 +341,12 @@ private fun OutputUpscalerButtons(
  *
  * ⭐⭐ The switch works on the picture that is there and on each new one ([com.abrah.nightmare.PostLooks]), so there is no
  * button to apply with. What is chosen in the popup lands when it closes, as ONE change: one visit is one look, however
- * many sliders moved. The colours show on a small copy of the picture inside it while they move.
+ * many sliders moved. The colours show on a small copy of the picture inside it while they move. ⭐ Upscale's settings are only
+ * SAVED when it closes, for the next Run; [onEnlarge] is its "Upscale now" (Abraham, 2026-12-30).
  */
 @Composable
 internal fun OutputPostCard(
+    nodeId: String,
     name: String,
     checked: Boolean,
     enabled: Boolean,
@@ -353,24 +359,31 @@ internal fun OutputPostCard(
     upscaleButtons: com.abrah.nightmare.ui.UpscaleButtons? = null,
     /** ⭐ The picture before any post-processing, for the colours' small copy; null when there is none yet. */
     original: androidx.compose.ui.graphics.ImageBitmap? = null,
+    /** ⭐ The Upscale window's second button, on the picture that is there; null when there is none to enlarge. */
+    onEnlarge: (() -> Unit)? = null,
 ) {
     val (title, desc) = when (name) {
         com.abrah.nightmare.MediaOutputNode.UPSCALE -> R.string.post_upscale_title to R.string.post_upscale_desc
         com.abrah.nightmare.MediaOutputNode.AUTO_COLOR -> R.string.post_colour_title to R.string.post_colour_desc
         else -> R.string.post_adjust_title to R.string.post_adjust_desc
     }
-    var open by remember(name) { mutableStateOf(false) }
-    if (open) {
+    var open by rememberOnPage(nodeId, "post open $name") { mutableStateOf(false) }
+    // ⭐ Kept by the page, with what was moved in it ([OnPage]).
+    OnPage(nodeId, "post $name") { now -> if (open) {
+        @Suppress("NAME_SHADOWING") val params = now?.params ?: params
         var draft by remember { mutableStateOf(emptyMap<String, String>()) }
-        val close = {
+        fun closeWith(also: Map<String, String>) {
             open = false
-            val moved = draft.filter { (k, v) -> v != (params[k] ?: settings.firstOrNull { it.name == k }?.default.orEmpty()) }
+            val moved = draft.filter { (k, v) -> v != (params[k] ?: settings.firstOrNull { it.name == k }?.default.orEmpty()) } + also
             // ⭐ Moving a colour is asking for it: its switch goes on with it.
             if (moved.isNotEmpty()) onSettings(
-                if (name == com.abrah.nightmare.MediaOutputNode.ADJUST && enabled) moved + (name to "true") else moved,
+                if (enabled) com.abrah.nightmare.MediaOutputNode.withColourSwitch(moved) else moved,
             )
         }
-        androidx.compose.material3.AlertDialog(
+        val close = { closeWith(emptyMap()) }
+        val done = stringResource(R.string.crop_done)
+        com.abrah.nightmare.ui.StudioDialog(
+            ownScroll = true,
             onDismissRequest = close,
             title = { Text(stringResource(title)) },
             text = {
@@ -381,15 +394,25 @@ internal fun OutputPostCard(
                         Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(com.abrah.nightmare.ui.Space.m),
                     ) {
-                        for (w in settings) OutputPostSetting(
+                        // ⭐ GitHub #235: Creativity only while the upscaler chosen here reads it.
+                        val upscaler = (params + draft).let { p -> p[com.abrah.nightmare.MediaOutputNode.UPSCALER] ?: settings.firstOrNull { it.name == com.abrah.nightmare.MediaOutputNode.UPSCALER }?.default }.orEmpty()
+                        val creative = com.abrah.nightmare.UpscalerChoice.takesCreativity(LocalContext.current, upscaler)
+                        for (w in settings) if (creative || w.name != com.abrah.nightmare.MediaOutputNode.CREATIVITY) OutputPostSetting(
                             w, draft[w.name] ?: params[w.name] ?: w.default.orEmpty(), { draft = draft + (w.name to it) }, upscaleButtons,
                         )
                     }
                 }
             },
-            confirmButton = { com.abrah.nightmare.ui.StudioButton(onClick = close) { Text(stringResource(R.string.crop_done)) } },
+            dismissButton = if (onEnlarge == null) null else ({ com.abrah.nightmare.ui.StudioOutlinedButton(onClick = close) { Text(done) } }),
+            confirmButton = {
+                if (onEnlarge == null) com.abrah.nightmare.ui.StudioButton(onClick = close) { Text(done) }
+                else com.abrah.nightmare.ui.StudioButton(onClick = {
+                    closeWith(mapOf(com.abrah.nightmare.MediaOutputNode.UPSCALE to "true"))
+                    onEnlarge()
+                }) { Text(stringResource(R.string.post_upscale_now)) }
+            },
         )
-    }
+    } }
     com.abrah.nightmare.ui.OptionRow(
         stringResource(title), stringResource(desc), checked, onChange, enabled = enabled,
         // ⚠ A row with settings always has a line to open them by: what they are set to, or the word itself.
@@ -420,7 +443,7 @@ internal fun MoreOptionsHeader(
             .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
             .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onToggle)
             .semantics { stateDescription = state }
-            .heightIn(min = minHeight)
+            .heightIn(min = maxOf(minHeight, com.abrah.nightmare.ui.notUnder(0.dp, 40.dp)))
             .padding(horizontal = 4.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.Center,
     ) {
@@ -497,6 +520,8 @@ internal fun hiddenKnob(node: com.abrah.nightmare.Node, name: String): Boolean {
     ) return true
     // ⭐ No IFRNet build below the 8 Gen 3 (review knob-parity-3): the saved value stays for a phone that has one.
     if (name == com.abrah.nightmare.npu.WanVideoNode.SMOOTH && com.abrah.nightmare.npu.FrameInterp.tierFor() == null) return true
+    // ⭐ Only where Klein 4B and the painter run. ⚠ Above the image samplers' return below, as Wan's size.
+    if (name == com.abrah.nightmare.three.ObjectNode.REPAINT && !com.abrah.nightmare.three.ObjectBrush.offeredOn(com.abrah.nightmare.DeviceProbe.caps())) return true
     if (name == com.abrah.nightmare.SdSampler.LORAS && com.abrah.nightmare.npu.WanVideoNode.lorasUnread(node)) return true
     // ⭐ SD 1.5 Swap's ControlNet knobs live in its ControlNet TILE ([ControlNetPanel]),
     // its IP-Adapter knobs in the IP-Adapter tile ([IpAdapterPanel]).
@@ -573,10 +598,11 @@ internal fun hiddenKnob(node: com.abrah.nightmare.Node, name: String): Boolean {
         // them at all (2026-09-15) — hiding a widget that does not exist is a
         // rule nobody can check.
         "denoise" -> !hasImage
+        com.abrah.nightmare.InpaintFix.PARAM -> !hasImage || !com.abrah.nightmare.InpaintFix.offered(node)
         // The mask half only exists once something is painted or wired.
-        com.abrah.nightmare.MaskCropNode.ONLY_MASKED,
-        com.abrah.nightmare.PasteNode.STITCH,
-        -> !hasMask
+        // ⚠ …and a pose draws the whole picture ([com.abrah.nightmare.AnimaPose]).
+        com.abrah.nightmare.MaskCropNode.ONLY_MASKED -> !hasMask || com.abrah.nightmare.AnimaPose.on(node)
+        com.abrah.nightmare.PasteNode.STITCH -> !hasMask
         // ⚠ …but grow and feather only act on painting: the picture is exact. (On an inpaint node the Mask tab rule above hides them first.)
         "grow", "feather",
         -> !painted
@@ -753,18 +779,17 @@ internal fun NodeActionsFooter(
         // every screenshot test, because the goldens call this function
         // directly — which is `docs/UI.md` §5's blind spot exactly: a test
         // that does not drive the production wiring cannot see it.
-        // ⭐ Violet Studio: Reset a quiet outlined button, Delete a red one — equal width, side by side.
+        // ⭐ Violet Studio: Reset a quiet outlined button, Delete a red one, side by side and as wide as
+        // their words: across the page they weighed as much as Run (the user, 2026-12-29).
         if (onReset != null && !isImage) {
             com.abrah.nightmare.ui.StudioOutlinedButton(
                 onClick = { confirmingReset = true },
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
             ) { Text(stringResource(R.string.inspector_reset_node)) }
         }
         com.abrah.nightmare.ui.StudioOutlinedButton(
             onClick = { confirmingDelete = true },
             border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
             colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
         ) { Text(stringResource(R.string.inspector_delete_node)) }
     }
     // ⭐ The Default view's half of Reset, on every sampler (the user, 2026-10-20): no Delete there,
@@ -772,7 +797,7 @@ internal fun NodeActionsFooter(
     if (!nodeActions && onResetDefaults != null && isSampler) {
         com.abrah.nightmare.ui.StudioOutlinedButton(
             onClick = { confirmingDefaults = true },
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp),
+            modifier = Modifier.padding(top = 8.dp),
         ) { Text(stringResource(R.string.inspector_reset_defaults)) }
     }
 
@@ -863,6 +888,7 @@ private const val FINE_EDGE = 2f
  *
  * ⚠⚠ Lifted out of the knob loop 2026-09-22 so it can be drawn directly
  * under the checkpoint picker. Its own drawing did not change.
+ * ⭐ On a MOSS import the app's own speed-up stands under it ([OwnSpeedRow]).
  */
 @Composable
 internal fun LoraRow(
@@ -904,6 +930,7 @@ internal fun LoraRow(
             }
         }
     }
+    OwnSpeedRow(value)
 }
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
@@ -921,10 +948,9 @@ internal fun CheckpointPicker(
     var open by remember { mutableStateOf(false) }
 
     ExposedDropdownMenuBox(expanded = open, onExpandedChange = { open = it }) {
-        StudioTextField(
+        com.abrah.nightmare.ui.DropdownField(
             value = here?.label ?: currentId,
-            onValueChange = {},
-            readOnly = true,
+            open = open,
             label = {
                 Text(
                     here?.family?.let { stringResource(R.string.inspector_checkpoint_family, it.label) }
@@ -1040,7 +1066,7 @@ private fun ChoiceInfoButton(label: String, onInfo: () -> Unit) {
 /**
  * One value out of a list too long for chips.
  *
- * ⚠ Read-only text field as the anchor rather than a bare button: it matches
+ * ⚠ The look of a text field ([com.abrah.nightmare.ui.DropdownField]) rather than a bare button: it matches
  * every other row in this sheet, and the label stays visible while a value is
  * chosen — a plain button showing only the current value gives no clue what it
  * sets.
@@ -1059,10 +1085,9 @@ internal fun ChoiceDropdown(
     var open by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically) {
     ExposedDropdownMenuBox(expanded = open, onExpandedChange = { open = it }, modifier = Modifier.weight(1f)) {
-        StudioTextField(
+        com.abrah.nightmare.ui.DropdownField(
             value = current,
-            onValueChange = {},
-            readOnly = true,
+            open = open,
             label = { Text(label) },
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = open) },
             supportingText = note?.let {
@@ -1124,6 +1149,11 @@ internal fun SliderRow(
     label: String? = null,
     /** Printed after the value: " °C". */
     unit: String = "",
+    /** ⭐ The value in words of its own ("1 h 30 min"), and what it snaps to. */
+    said: ((Int) -> String)? = null,
+    snap: (Int) -> Int = { it },
+    /** ⭐ From this value on the name, the value and the track are red. */
+    redFrom: Int = Int.MAX_VALUE,
 ) {
     val min = widget.min!!.toFloat()
     val max = widget.max!!.toFloat()
@@ -1171,13 +1201,19 @@ internal fun SliderRow(
     // ⭐ Review accessibility-and-small-screens-2: the name and the readout are built once, for the label and for TalkBack,
     // which otherwise reads only a percent of the track (of a square-root track on a fine knob).
     val name = label ?: widget.name.localizedKnobLabel()
-    val readout = (if (isInt) told.roundToInt().toString() else fixed(told, decimalsAt(told))) + unit
+    val red = told >= redFrom
+    val readout = said?.invoke(told.roundToInt()) ?: (if (isInt) told.roundToInt().toString() else fixed(told, decimalsAt(told))) + unit
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        com.abrah.nightmare.ui.NameWithInfo(
+        if (red) Text("$name   $readout", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+        else com.abrah.nightmare.ui.NameWithInfo(
             "$name   $readout",
             widget.localizedHint(), small = true,
         )
         Slider(
+            colors = if (red) androidx.compose.material3.SliderDefaults.colors(
+                thumbColor = MaterialTheme.colorScheme.error, activeTrackColor = MaterialTheme.colorScheme.error,
+                inactiveTrackColor = MaterialTheme.colorScheme.errorContainer,
+            ) else androidx.compose.material3.SliderDefaults.colors(),
             // ⭐ The thumb sits where the readout says, also for a number the run raises ([Widget.leastAboveZero]).
             value = toTrack(if (isInt && (widget.leastAboveZero != null || widget.skips != null)) widget.raised(shown.roundToInt()).toFloat() else shown),
             onValueChange = { t ->
@@ -1187,7 +1223,7 @@ internal fun SliderRow(
                 onSet(
                     if (isInt && step != null && step > 0) {
                         (min + ((v - min) / step).roundToInt() * step).roundToInt().coerceIn(min.roundToInt(), max.roundToInt()).toString()
-                    } else if (isInt) widget.raised(v.roundToInt()).toString() else fixed(v, decimalsAt(v))
+                    } else if (isInt) snap(widget.raised(v.roundToInt())).toString() else fixed(v, decimalsAt(v))
                 )
             },
             valueRange = min..max,
@@ -1200,7 +1236,7 @@ internal fun SliderRow(
             // none of that.
             steps = 0,
             onValueChangeFinished = onCommit ?: {},
-            modifier = Modifier.fillMaxWidth().semantics { contentDescription = name; stateDescription = readout },
+            modifier = Modifier.fillMaxWidth().touchEdge().semantics { contentDescription = name; stateDescription = readout },
         )
         widget.localizedNote()?.let {
             Text(it, style = NoteTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1280,6 +1316,7 @@ internal fun NodeLoraPicker(
     onDeleteLora: ((String) -> Unit)?,
     onDismiss: () -> Unit,
 ) {
+    @Suppress("NAME_SHADOWING") val loraEpoch = LocalLoraEpoch.current ?: loraEpoch
     val ctx = androidx.compose.ui.platform.LocalContext.current
     // ⚠ Re-read every time it opens: an import on the Settings tab
     // happens while a graph is on the canvas, and a list cached at
@@ -1666,7 +1703,21 @@ internal fun SwapFlowDialog(
     onPick: (com.abrah.nightmare.canvas.Recipe) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    androidx.compose.material3.AlertDialog(
+    // ⭐ The flow picked, while it is asked whether what the person added may go ([SwapFlow.drops]). ⚠ The app has no undo for it.
+    var asking by remember { mutableStateOf<com.abrah.nightmare.canvas.SwapFlow?>(null) }
+    asking?.let { f ->
+        val r = f.recipe
+        com.abrah.nightmare.ui.StudioDialog(
+            onDismissRequest = onDismiss,
+            title = { Text(r.labelRes?.let { stringResource(it) } ?: r.label) },
+            text = { Text(swapLossText(f.drops, LocalContext.current)) },
+            confirmButton = { StudioButton(onClick = { onPick(r) }) { Text(stringResource(R.string.swap_flow)) } },
+            dismissButton = { com.abrah.nightmare.ui.StudioOutlinedButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+        )
+        return
+    }
+    com.abrah.nightmare.ui.StudioDialog(
+        ownScroll = true,
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.swap_flow)) },
         text = {
@@ -1678,7 +1729,7 @@ internal fun SwapFlowDialog(
                         (r.labelRes?.let { stringResource(it) } ?: r.label) + if (f.current) "  ·  " + stringResource(R.string.swap_flow_current) else "",
                         r.aboutOn()?.let { stringResource(it) } ?: r.about,
                         color = if (f.current) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant,
-                    ) { if (!f.current) onPick(r) }
+                    ) { if (!f.current) { if (f.drops.isNotEmpty()) asking = f else onPick(r) } }
                 }
             }
         },
@@ -1808,7 +1859,7 @@ internal fun RemovePictureTile(onClear: () -> Unit) = ActionTile(
     danger = true, onClick = onClear,
 )
 
-/** ⭐ One square tile of [ImageActions]' row: 48dp, the control corner, outlined; [filled] violet, [danger] a red glyph. */
+/** ⭐ One square tile of [ImageActions]' row: as high as the buttons beside it, outlined; [filled] violet, [danger] a red glyph. */
 @Composable
 private fun ActionTile(
     painter: androidx.compose.ui.graphics.painter.Painter,
@@ -1817,23 +1868,25 @@ private fun ActionTile(
     danger: Boolean = false,
     onClick: () -> Unit,
 ) {
-    androidx.compose.material3.Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(com.abrah.nightmare.ui.Radius.control),
-        color = if (filled) MaterialTheme.colorScheme.primary else Color.Transparent,
-        border = if (filled) null else BorderStroke(1.dp, MaterialTheme.studio.controlBorder),
-        modifier = Modifier.size(48.dp).semantics { this.contentDescription = description },
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                painter, contentDescription = null,
-                tint = when {
-                    filled -> MaterialTheme.colorScheme.onPrimary
-                    danger -> MaterialTheme.colorScheme.error
-                    else -> MaterialTheme.colorScheme.onSurface
-                },
-                modifier = Modifier.size(22.dp),
-            )
+    com.abrah.nightmare.ui.OwnTarget {
+        androidx.compose.material3.Surface(
+            onClick = onClick,
+            shape = RoundedCornerShape(com.abrah.nightmare.ui.Radius.button),
+            color = if (filled) MaterialTheme.colorScheme.primary else Color.Transparent,
+            border = if (filled) null else BorderStroke(1.dp, MaterialTheme.studio.controlBorder),
+            modifier = Modifier.size(width = 44.dp, height = 36.dp).semantics { this.contentDescription = description },
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    painter, contentDescription = null,
+                    tint = when {
+                        filled -> MaterialTheme.colorScheme.onPrimary
+                        danger -> MaterialTheme.colorScheme.error
+                        else -> MaterialTheme.colorScheme.onSurface
+                    },
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
     }
 }
@@ -1851,6 +1904,17 @@ internal fun FilesButton(onClick: () -> Unit) {
         onClick = onClick,
     )
 }
+
+/**
+ * ⭐ The pills under a picture or a 3D object on its page, the seed's on a second line where both do not fit, as in full screen ([ViewerPills]).
+ * ⚠ In one row the first took its width and left the seed's number and its buttons almost none (320 dp, or a large font).
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+internal fun PagePills(modifier: Modifier, pills: @Composable () -> Unit) = androidx.compose.foundation.layout.FlowRow(
+    modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
+    itemVerticalAlignment = Alignment.CenterVertically,
+) { pills() }
 
 /**
  * ⭐⭐ **The picture's SIZE, in a container of its own.**
@@ -1927,24 +1991,29 @@ internal fun SeedRow(
      * button is the reason the seed is on screen at all.
      */
     compact: Boolean = false,
+    /** ⭐ For a narrow column (a viewer held sideways): the name, the number and the buttons one under the other. */
+    stacked: Boolean = false,
 ) {
     val clipboard = LocalClipboardManager.current
     val muted = if (tint != null) tint.copy(alpha = 0.7f) else MaterialTheme.colorScheme.onSurfaceVariant
     val iconTint = if (tint != null) tint else MaterialTheme.studio.accentText
-    val parts: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
-        if (!compact) Text(stringResource(R.string.inspector_seed_label), style = MaterialTheme.typography.labelLarge, color = muted)
+    val target = Modifier.size(if (stacked) 48.dp else 36.dp)
+    val name: @Composable () -> Unit = { Text(stringResource(R.string.inspector_seed_label), style = MaterialTheme.typography.labelLarge, color = muted) }
+    val number: @Composable (Modifier) -> Unit = { m ->
         Text(
             seed ?: stringResource(R.string.inspector_seed_random_short),
             style = com.abrah.nightmare.ui.metaValueStyle(),
             color = if (tint != null) tint else MaterialTheme.colorScheme.onSurface,
             // ⚠ A very long seed gives way, never its buttons: copy still takes all of it.
             maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-            modifier = if (compact) Modifier else Modifier.weight(1f, fill = false),
+            modifier = m,
         )
-        // ⚠ 36dp targets with 18dp glyphs — inside a 36dp pill a 48dp IconButton made the
-        // pill taller than the size pill beside it.
+    }
+    // ⚠ 36dp targets with 18dp glyphs — inside a 36dp pill a 48dp IconButton made the
+    // pill taller than the size pill beside it.
+    val buttons: @Composable () -> Unit = {
         seed?.let { value ->
-            HintIconButton(onClick = { clipboard.setText(AnnotatedString(value)) }, hint = stringResource(R.string.inspector_cd_copy_seed), modifier = Modifier.size(36.dp)) {
+            HintIconButton(onClick = { clipboard.setText(AnnotatedString(value)) }, hint = stringResource(R.string.inspector_cd_copy_seed), modifier = target) {
                 Icon(
                     painterResource(R.drawable.ic_copy),
                     contentDescription = null,
@@ -1953,7 +2022,7 @@ internal fun SeedRow(
             }
         }
         onToggleLock?.let {
-            HintIconButton(onClick = it, hint = stringResource(if (locked) R.string.inspector_cd_release_seed else R.string.inspector_cd_keep_seed), modifier = Modifier.size(36.dp)) {
+            HintIconButton(onClick = it, hint = stringResource(if (locked) R.string.inspector_cd_release_seed else R.string.inspector_cd_keep_seed), modifier = target) {
                 Icon(
                     if (locked) Icons.Filled.Lock else com.abrah.nightmare.ui.LockOpenIcon,
                     contentDescription = null,
@@ -1963,9 +2032,16 @@ internal fun SeedRow(
         }
     }
     if (compact) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp), content = parts)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) { number(Modifier); buttons() }
+    } else if (stacked) com.abrah.nightmare.ui.MetaPill(onPicture = tint != null) {
+        Column(Modifier.padding(top = 8.dp, bottom = if (seed == null && onToggleLock == null) 8.dp else 0.dp)) {
+            name()
+            number(Modifier.padding(end = 8.dp))
+            // ⚠ Drawn from the pill's edge: a 48dp button has 15 of nothing before its glyph.
+            Row(Modifier.offset(x = (-14).dp)) { buttons() }
+        }
     } else {
-        com.abrah.nightmare.ui.MetaPill(onPicture = tint != null, content = parts)
+        com.abrah.nightmare.ui.MetaPill(onPicture = tint != null) { name(); number(Modifier.weight(1f, fill = false)); buttons() }
     }
 }
 
@@ -1989,11 +2065,14 @@ internal const val BRUSH_MAX = 0.25f
  * bug `docs/UI.md` §7.4 records three times.
  */
 @Composable
-internal fun ProseLabel(name: String, why: String?, count: com.abrah.nightmare.PromptTokens.Count?) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+internal fun ProseLabel(name: String, why: String?, count: com.abrah.nightmare.PromptTokens.Count?, /** Null: all the room it needs. */ most: androidx.compose.ui.unit.Dp? = null) {
+    Row(if (most == null) Modifier else Modifier.widthIn(max = most), verticalAlignment = Alignment.CenterVertically) {
+        // ⚠ The name gives way, never the count.
         Text(
             if (why != null) stringResource(R.string.knob_locked, name.localizedKnobLabel())
-            else name.localizedKnobLabel()
+            else name.localizedKnobLabel(),
+            maxLines = if (most == null) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis,
+            modifier = if (most == null) Modifier else Modifier.weight(1f, fill = false),
         )
         if (count != null) {
             Text(
@@ -2001,6 +2080,50 @@ internal fun ProseLabel(name: String, why: String?, count: com.abrah.nightmare.P
                 color = if (count.over) MaterialTheme.colorScheme.error else Color.Unspecified,
             )
         }
+    }
+}
+
+/**
+ * ⭐ Where a prompt box's token count stands ([ProseLabel]): beside the name while name, count and the icons on the border fit, which is measured.
+ * With the dice and Translate they do not at 360 dp, and the icons lay over the count. ⇒ Then on the right of the line under the box ([CountLine]).
+ */
+internal class CountSpot {
+    /** The left end of the icons, from the box's own left; null before they are placed. */
+    var icons by mutableStateOf<Int?>(null)
+
+    /** The height of the icons' own lines over the box, in pixels; 0 while they stand on its border. */
+    var over by androidx.compose.runtime.mutableIntStateOf(0)
+
+    /** [place], moved down under the icons' own lines. ⚠ They are drawn 8dp higher than they are placed. */
+    @Composable
+    fun under(place: Modifier): Modifier =
+        if (over == 0) place else Modifier.padding(top = with(androidx.compose.ui.platform.LocalDensity.current) { (over.toDp() - 8.dp).coerceAtLeast(0.dp) }).then(place)
+
+    /** The room from the label's start to the icons, when [name] and [count] need more than that; null when they fit. */
+    @Composable
+    fun tooNarrow(name: String, count: com.abrah.nightmare.PromptTokens.Count?): androidx.compose.ui.unit.Dp? {
+        val left = icons ?: return null
+        if (count == null) return null
+        val words = name.localizedKnobLabel()
+        val style = MaterialTheme.typography.bodySmall
+        val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val need = remember(words, count, style, density) { listOf(words, "  ${count.label}").sumOf { measurer.measure(it, style, maxLines = 1).size.width } }
+        // 16dp: where Material starts an outlined field's label.
+        return with(density) { (left.toDp() - 16.dp).coerceAtLeast(0.dp).takeIf { it < need.toDp() } }
+    }
+}
+
+/** ⭐ [line] under a prompt box, with [count] on its right when it has no room beside the name; null leaves the line as it was. */
+@Composable
+internal fun CountLine(count: com.abrah.nightmare.PromptTokens.Count?, line: @Composable () -> Unit) {
+    if (count == null) return line()
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) { line() }
+        Text(
+            count.label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 8.dp),
+            color = if (count.over) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -2090,4 +2213,27 @@ internal fun FlashCredit() {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(vertical = 4.dp),
     )
+}
+
+/**
+ * ⭐ A sentence and the button that answers it: side by side while the sentence keeps at least a third of the width, else the
+ * button under it. ⚠ In a plain row the button took what it wanted, and in one of two columns the sentence had one letter a line.
+ */
+@Composable
+internal fun NoteWithButton(note: String, button: String, onClick: () -> Unit) {
+    androidx.compose.ui.layout.Layout(content = {
+        Text(note, style = NoteTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        StudioTextButton(onClick = onClick) { Text(button) }
+    }, modifier = Modifier.fillMaxWidth()) { (text, action), c ->
+        val b = action.measure(c.copy(minWidth = 0, minHeight = 0))
+        val left = c.maxWidth - b.width - 8.dp.roundToPx()
+        val beside = left * 3 >= c.maxWidth
+        val t = text.measure(c.copy(minWidth = 0, minHeight = 0, maxWidth = if (beside) left else c.maxWidth))
+        val gap = if (beside) 0 else 4.dp.roundToPx()
+        val height = if (beside) maxOf(t.height, b.height) else t.height + gap + b.height
+        layout(c.maxWidth, height) {
+            t.placeRelative(0, if (beside) (height - t.height) / 2 else 0)
+            b.placeRelative(if (beside) c.maxWidth - b.width else 0, if (beside) (height - b.height) / 2 else t.height + gap)
+        }
+    }
 }

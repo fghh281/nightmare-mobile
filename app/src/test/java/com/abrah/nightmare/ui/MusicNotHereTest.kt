@@ -122,7 +122,7 @@ class MusicNotHereTest {
                 assertFalse("$m on ${phone.soc}: said of a model that runs", MusicNode.runsOn(m, phone))
                 assertTrue("$m on ${phone.soc}: said where the NPU is not the reason", MusicModel.npuWrong(phone.arch, phone.musicNpuWrong))
             }
-            // Flash is also refused below v79 and on a chip nobody knows: its card keeps "this device cannot run it".
+            // Flash is also refused on a v73 that is no 8 Gen 2, below v73 and on a chip nobody knows: its card keeps "this device cannot run it".
             assertEquals(
                 "Flash on ${phone.soc}, installed $installed", installed && MusicModel.npuWrong(phone.arch, phone.musicNpuWrong),
                 MusicNode.saysNotHere(MusicNode.FLASH, phone, installed),
@@ -159,8 +159,7 @@ class MusicNotHereTest {
         val one = ui.substringAfter("private fun MusicModelCard(").substringBefore("\n}\n")
         assertTrue("val note = musicNote(row.onCpu, row.npuWrong, row.cpuOnly)" in one)
         assertTrue("note = note," in one)
-        for (model in listOf("YUE", "XL", "FLASH")) assertTrue("$model's card is that one", "MusicModelCard(" in cardOf(model))
-        assertTrue("ACE-Step's own", "note = musicNote(music.onCpu, music.npuWrong, music.cpuOnly)" in cards)
+        for (model in listOf("TURBO", "YUE", "XL", "FLASH")) assertTrue("$model's card is that one", "MusicModelCard(" in cardOf(model))
         assertTrue("an import's", "note = musicNote(row.onCpu, row.npuWrong, row.cpuOnly)" in cards)
 
         val vm = File("src/main/java/com/abrah/nightmare/HarnessViewModel.kt").readText().replace("\r\n", "\n")

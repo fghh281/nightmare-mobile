@@ -43,8 +43,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -84,6 +87,13 @@ private val EDGE = 24.dp
 /** What a finger can grab around the handle in the fullscreen viewer, and its strip's height. */
 private val HANDLE_TOUCH = 48.dp
 
+/**
+ * ⭐ What belongs to the slider on a page that is swiped sideways, each side of the line and around the circle (the user, 2026-12-30:
+ * "a little area around the slider"). ⚠ At rest beside a picture as wide as the page there are 16dp outside the line: 48 with these 32.
+ */
+private val LINE_GRAB = 32.dp
+private val HANDLE_GRAB = 40.dp
+
 /** ⭐ How far a held finger may roll before it is a drag. */
 private val HOLD_SLOP = 14.dp
 
@@ -96,8 +106,9 @@ private val HOLD_SLOP = 14.dp
  *
  * ⚠ [beforeRect] is the sampler's framing of its input (`x`/`y`/`w`/`h`, normalised), so both sides show the
  * same region; a framing that runs past the photo's edge shows the output there.
- * ⚠ Only a horizontal drag moves the line: a tap still opens the picture full screen ([onClick]), and the sheet
- * still scrolls vertically.
+ * ⚠ Only a sideways drag moves the line: a tap opens the picture ([onClick]), up and down the page scrolls. On a page that is itself
+ * swiped sideways ([com.abrah.nightmare.ui.LocalSwipedSideways]) the slider also has a strip along the line, outside the picture too
+ * ([LINE_GRAB]), and the handle has the finger whatever way it goes.
  */
 @Composable
 internal fun ComparePicture(
@@ -109,6 +120,8 @@ internal fun ComparePicture(
     onClick: () -> Unit,
     /** ⭐ The frame's shape: the original's for every look, or an enlargement rounded by a pixel moves the page by one. */
     frameOf: ImageBitmap = after,
+    /** ⭐ Beside its settings the slider rests at their side, and nothing is kept free at the left ([resultSides]). */
+    place: ResultPlace? = null,
 ) {
     val shape = RoundedCornerShape(12.dp)
     val aspect = frameOf.width.toFloat() / frameOf.height.coerceAtLeast(1)
@@ -123,36 +136,44 @@ internal fun ComparePicture(
     // picture's, and the slider was dead after the first post-processing (the user, 2026-12-22).
     val moveLine = rememberUpdatedState { dx: Float, rest: Float -> lineX = (lineX.coerceIn(0f, rest) + dx).coerceIn(0f, rest) }
     var asking by remember { mutableStateOf(false) }
+    val under = rememberUnder(with)
     val restX = frame.width + roomPx / 2f
     val x = lineX.coerceIn(0f, restX)
     val shownBefore = if (frame.width == 0) 0f else (1f - x / frame.width).coerceIn(0f, 1f)
     val frameNow = rememberUpdatedState(Triple(x, restX, with?.choice == true))
     val haptic = LocalHapticFeedback.current
+    val pages = com.abrah.nightmare.ui.LocalSwipedSideways.current
 
-    Box(box.fillMaxWidth(), contentAlignment = Alignment.Center) {
+    Box(
+        // ⭐ On the full width, not on the picture's: the handle rests beside it. ⚠ One detector, so a hold, a drag and a tap never race
+        // each other. The page's own swipe starts at the usual slop, a held handle's drag only at [HOLD_SLOP]: without taking the moves
+        // before that, the page always won (the user, 2026-12-30).
+        box.fillMaxWidth().pointerInput(with == null, pages) {
+            if (with != null) awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val (at, rest, choice) = frameNow.value
+                val left = (size.width - frame.width - if (place?.beside == true) roomPx else 0f) / 2f
+                val dx = kotlin.math.abs(down.position.x - left - at)
+                val dy = kotlin.math.abs(down.position.y - size.height / 2f)
+                val byHandle = pages && Offset(dx, dy).getDistance() <= HANDLE_GRAB.toPx()
+                val own = byHandle || (pages && dx <= LINE_GRAB.toPx() && dy <= frame.height / 2f)
+                val onPicture = kotlin.math.abs(down.position.x - left - frame.width / 2f) <= frame.width / 2f + roomPx && dy <= frame.height / 2f
+                if (!own && !onPicture) return@awaitEachGesture
+                val onHandle = dx <= touchPx / 2f && dy <= touchPx / 2f
+                // ⚠ Decided just before the page's own slop. Nothing is taken until then, so a tap that rolls is still the picture's.
+                val from = if (own) viewConfiguration.touchSlop * 0.75f else null
+                when (pressOrDrag(down, canHold = onHandle && choice, takeFrom = from, anyWay = byHandle) { moveLine.value(it, rest) }) {
+                    Press.HELD -> { haptic.performHapticFeedback(HapticFeedbackType.LongPress); asking = true; swallow() }
+                    Press.DRAG -> dragToTheEnd(down) { moveLine.value(it, rest) }
+                    Press.OTHER -> {}
+                }
+            }
+        },
+        contentAlignment = Alignment.Center,
+    ) {
         Box(
             Modifier
-                // ⚠ The drag BEFORE the padding: the handle rests in the room, which must be grabbable too.
-                // ⭐ One detector for the whole frame, so a hold, a drag, a tap and the page's scroll never race each other. It
-                // takes nothing until it knows: a tap is still the picture's, an up or down swipe the page's.
-                .pointerInput(with == null) {
-                    if (with != null) awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        val (at, rest, choice) = frameNow.value
-                        val onHandle = kotlin.math.abs(down.position.x - roomPx - at) <= touchPx / 2f &&
-                            kotlin.math.abs(down.position.y - size.height / 2f) <= touchPx / 2f
-                        when (pressOrDrag(down, canHold = onHandle && choice, take = false) { moveLine.value(it, rest) }) {
-                            Press.HELD -> { haptic.performHapticFeedback(HapticFeedbackType.LongPress); asking = true; swallow() }
-                            Press.DRAG -> horizontalDrag(down.id) { change ->
-                                val dx = change.positionChange().x
-                                change.consume()
-                                moveLine.value(dx, rest)
-                            }
-                            Press.OTHER -> {}
-                        }
-                    }
-                }
-                .padding(horizontal = SIDE_ROOM)
+                .resultSides(place)
                 .aspectRatio(aspect, matchHeightConstraintsFirst = true)
                 .onSizeChanged { frame = it },
         ) {
@@ -165,8 +186,7 @@ internal fun ComparePicture(
                     .semantics { this.contentDescription = contentDescription },
             ) {
                 val dst = IntSize(size.width.roundToInt(), size.height.roundToInt())
-                drawImage(after, dstSize = dst)
-                if (with != null && x < size.width) clipRect(left = x) { drawBefore(with.before, with.rect, IntOffset.Zero, dst) }
+                drawCompared(after, with, under, x.takeIf { it < size.width }, IntOffset.Zero, dst)
             }
             if (with == null) return@Box
             // The line, over the picture while it divides it, in the room on the right at rest.
@@ -196,26 +216,43 @@ private enum class Press { HELD, DRAG, OTHER }
 /**
  * ⭐⭐ Hold or drag. A finger held still is never still: it rolls a few px, and at the usual slop that was a drag, so holding
  * the handle did nothing (the user, 2026-12-22). Where a hold is possible the drag waits for [HOLD_SLOP]; the line then
- * goes to the finger ([moved] gets the whole way), so nothing is lost of it. [take]: consume from the first move on.
+ * goes to the finger ([moved] gets the whole way), so nothing is lost of it. [takeFrom] px away it is settled whose finger it is:
+ * gone sideways, or [anyWay], every move from there on is taken and the page around hears of none; up or down is the page's.
+ * Null: nothing is taken until the finger has gone sideways by the usual slop.
  */
-private suspend fun AwaitPointerEventScope.pressOrDrag(down: PointerInputChange, canHold: Boolean, take: Boolean, moved: (Float) -> Unit): Press {
+private suspend fun AwaitPointerEventScope.pressOrDrag(down: PointerInputChange, canHold: Boolean, takeFrom: Float?, anyWay: Boolean = true, moved: (Float) -> Unit): Press {
     val slop = viewConfiguration.touchSlop.let { if (canHold) maxOf(it, HOLD_SLOP.toPx()) else it }
+    var ours = false
     suspend fun AwaitPointerEventScope.settle(): Press {
         while (true) {
             val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return Press.OTHER
-            if (!c.pressed || (c.isConsumed && !take)) return Press.OTHER
+            if (!c.pressed || (c.isConsumed && takeFrom == null)) return Press.OTHER
             val by = c.position - down.position
-            if (take) c.consume()
-            if (kotlin.math.abs(by.x) > slop && (take || kotlin.math.abs(by.x) >= kotlin.math.abs(by.y))) {
+            if (takeFrom != null && !ours && by.getDistance() >= takeFrom) {
+                if (!anyWay && kotlin.math.abs(by.y) > kotlin.math.abs(by.x)) return Press.OTHER
+                ours = true
+            }
+            if (ours) c.consume()
+            if (kotlin.math.abs(by.x) > slop && (takeFrom != null || kotlin.math.abs(by.x) >= kotlin.math.abs(by.y))) {
                 c.consume()
                 moved(by.x)
                 return Press.DRAG
             }
-            // ⚠ The page may start scrolling on this very move: it is no hold any more.
-            if (!take && kotlin.math.abs(by.y) > slop) return Press.OTHER
+            if (takeFrom == null && kotlin.math.abs(by.y) > slop) return Press.OTHER
         }
     }
     return if (canHold) withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) { settle() } ?: Press.HELD else settle()
+}
+
+/** The rest of a drag, whatever way it goes. ⚠ Not `horizontalDrag`: that leaves an up or down move to the page, which then scrolled along. */
+private suspend fun AwaitPointerEventScope.dragToTheEnd(down: PointerInputChange, moved: (Float) -> Unit) {
+    while (true) {
+        val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return
+        val dx = c.positionChange().x
+        c.consume()
+        if (!c.pressed) return
+        if (dx != 0f) moved(dx)
+    }
 }
 
 /**
@@ -244,11 +281,44 @@ internal fun beforePart(r: CropRect, srcW: Int, srcH: Int, dst: IntSize): Pair<I
     return IntRect(sl, st, se, sb) to IntRect(dl, dt, de, db)
 }
 
-/** The part of [before] the sampler framed ([r]), over [dst] at [at]: the inspector and the fullscreen viewer both. */
-private fun DrawScope.drawBefore(before: ImageBitmap, r: CropRect, at: IntOffset, dst: IntSize) {
+/**
+ * The result at [at], [dst] large, and right of [x] the part of the input the sampler framed; [x] null: the result alone. The
+ * inspector and the fullscreen viewer both.
+ *
+ * ⚠⚠ Under a see-through input nothing of the result may show (Abraham, 2026-12-29: "makes the output appear behind the input").
+ * There it lies on what the model was sent there ([CompareWith.fill]), drawn as [com.abrah.nightmare.CropNode.render] draws it.
+ */
+private fun DrawScope.drawCompared(after: ImageBitmap, with: CompareWith?, under: ImageBitmap?, x: Float?, at: IntOffset, dst: IntSize) {
     if (dst.width < 1 || dst.height < 1) return
-    val (from, to) = beforePart(r, before.width, before.height, dst) ?: return
-    drawImage(before, srcOffset = from.topLeft, srcSize = from.size, dstOffset = at + to.topLeft, dstSize = to.size)
+    val part = if (with == null || x == null) null else beforePart(with.rect, with.before.width, with.before.height, dst)
+    if (with == null || x == null || part == null) return drawImage(after, dstOffset = at, dstSize = dst)
+    val (from, inDst) = part
+    val to = inDst.translate(at)
+    val left = maxOf(x, to.left.toFloat())
+    if (!with.seeThrough || left >= to.right) drawImage(after, dstOffset = at, dstSize = dst)
+    else clipRect(left, to.top.toFloat(), to.right.toFloat(), to.bottom.toFloat(), ClipOp.Difference) { drawImage(after, dstOffset = at, dstSize = dst) }
+    clipRect(left = x) {
+        if (with.seeThrough && with.fill != null) {
+            drawRect(if (with.fill == com.abrah.nightmare.CropNode.PAD_GREEN) Color(com.abrah.nightmare.CropNode.GREEN_RGB) else Color.Black, Offset(to.left.toFloat(), to.top.toFloat()), Size(to.width.toFloat(), to.height.toFloat()))
+            // ⭐ The blurred copy lies under the WHOLE photo, of which [to] is the framed part.
+            if (under != null) clipRect(to.left.toFloat(), to.top.toFloat(), to.right.toFloat(), to.bottom.toFloat()) {
+                val r = with.rect
+                drawImage(
+                    under,
+                    dstOffset = IntOffset((at.x - r.x / r.w * dst.width).roundToInt(), (at.y - r.y / r.h * dst.height).roundToInt()),
+                    dstSize = IntSize((dst.width / r.w).roundToInt().coerceAtLeast(1), (dst.height / r.h).roundToInt().coerceAtLeast(1)),
+                )
+            }
+        }
+        drawImage(with.before, srcOffset = from.topLeft, srcSize = from.size, dstOffset = to.topLeft, dstSize = to.size)
+    }
+}
+
+/** ⭐ The small copy behind a see-through input whose bars are its own blurred edges, kept while the input is ([blurSource]). */
+@Composable
+private fun rememberUnder(with: CompareWith?): ImageBitmap? = remember(with?.before, with?.fill) {
+    if (with == null || !with.seeThrough || with.fill != com.abrah.nightmare.CropNode.PAD_BLUR) null
+    else com.abrah.nightmare.blurSource(with.before.asAndroidBitmap()).asImageBitmap()
 }
 
 /** The round handle on the line. [shownBefore]: how much of the picture shows the input, 0 to 1, read aloud. */
@@ -311,7 +381,13 @@ private fun CompareChoice(open: Boolean, onClose: () -> Unit) {
  * What an output's picture is compared with, and the part of it the sampler framed. ⭐ [choice]: a look, which can be held
  * against the one before or the original ([CompareChoice]); the flow's input picture leaves nothing to choose.
  */
-internal class CompareWith(val before: ImageBitmap, val rect: CropRect, val choice: Boolean = false)
+internal class CompareWith(
+    val before: ImageBitmap, val rect: CropRect, val choice: Boolean = false,
+    /** ⭐ What the model was sent where [before] is see-through ([com.abrah.nightmare.SdSampler.padFill]). Null for a look: the page shows. */
+    val fill: String? = null,
+) {
+    val seeThrough: Boolean = before.asAndroidBitmap().hasAlpha()
+}
 
 /**
  * The picture wired into the node that feeds this output, with that node's framing, so both sides show one region.
@@ -326,7 +402,12 @@ internal fun compareWithFor(
     val graph = state.workflow.graph
     val feeder = graph.byId[nodeId]?.takeIf { it.type == "core.output" }?.inputs?.get("media")?.node ?: return null
     val before = state.pictureInto(feeder, types)?.let(imageFor) ?: return null
-    return CompareWith(before, graph.byId[feeder]?.let(::cropRectOf) ?: CropRect(0f, 0f, 1f, 1f))
+    val stored = graph.byId[feeder] ?: return CompareWith(before, CropRect.WHOLE)
+    val type = types[stored.type]
+    // ⭐ A clip's as its run cut it ([clipCut]).
+    val node = stored.copy(params = clipCut(stored, type, stored.params, before.width, before.height).first)
+    // ⚠ [keptRectOf]: Image to image gives back only the photo's part of its frame, and the whole frame squeezed the input beside it.
+    return CompareWith(before, keptRectOf(node, type), fill = effectivePad(node, type))
 }
 
 /**
@@ -344,7 +425,7 @@ internal fun compareFor(
 ): CompareWith? {
     val l = looks?.of(nodeId)
     if (l == null || l.at == 0) return compareWithFor(state, types, nodeId, imageFor)
-    if (com.abrah.nightmare.Prefs.compareOriginal) compareWithFor(state, types, nodeId, imageFor)?.let { return CompareWith(it.before, it.rect, choice = true) }
+    if (com.abrah.nightmare.Prefs.compareOriginal) compareWithFor(state, types, nodeId, imageFor)?.let { return CompareWith(it.before, it.rect, choice = true, fill = it.fill) }
     // ⚠ The look before may have left memory: the original is always there.
     val before = l.previous?.takeIf { !com.abrah.nightmare.Prefs.compareOriginal }?.let { imageFor(it.imageId) } ?: imageFor(l.original.imageId)
     return before?.let { CompareWith(it, CropRect(0f, 0f, 1f, 1f), choice = true) }
@@ -360,21 +441,27 @@ internal fun compareFor(
 internal class CompareLine {
     var x by mutableStateOf<Float?>(null)
 
-    /** The line over a picture drawn at [drawn] in a viewer [width] wide, or null while it is off the picture. */
-    fun over(drawn: Rect, width: Int): Float? =
-        x?.coerceAtLeast(leftOf(drawn))?.takeIf { it < rightOf(drawn, width) }
+    /** The line over a picture drawn at [drawn], within [span] ([compareSpan]), or null while it is off the picture. */
+    fun over(drawn: Rect, span: ClosedFloatingPointRange<Float>): Float? =
+        x?.coerceAtLeast(leftOf(drawn, span))?.takeIf { it < rightOf(drawn, span) }
 }
 
-private fun leftOf(drawn: Rect) = drawn.left.coerceAtLeast(0f)
-private fun rightOf(drawn: Rect, width: Int) = drawn.right.coerceIn(leftOf(drawn), width.toFloat().coerceAtLeast(leftOf(drawn)))
+private fun leftOf(drawn: Rect, span: ClosedFloatingPointRange<Float>) = drawn.left.coerceAtLeast(span.start)
+private fun rightOf(drawn: Rect, span: ClosedFloatingPointRange<Float>) =
+    drawn.right.coerceIn(leftOf(drawn, span), span.endInclusive.coerceAtLeast(leftOf(drawn, span)))
 
-/** ⭐ Where a [w]x[h] picture is in the viewer: fitted between the bands as [viewerPicture] fits it, then zoomed. */
-internal fun viewerFrame(w: Int, h: Int, box: IntSize, side: Float, top: Float, bottom: Float, scale: Float, offset: Offset): Rect {
-    val roomW = (box.width - 2 * side).coerceAtLeast(0f)
-    val roomH = (box.height - top - bottom).coerceAtLeast(0f)
+/** ⭐ How far across the viewer the line can go, px: all of it, or sideways between the two columns, where a zoomed picture ends. */
+internal fun compareSpan(room: ViewerRoom, box: IntSize, density: androidx.compose.ui.unit.Density, sideways: Boolean): ClosedFloatingPointRange<Float> =
+    if (!sideways) 0f..box.width.toFloat()
+    else with(density) { room.start.toPx().let { it..maxOf(it, box.width - room.end.toPx()) } }
+
+/** ⭐ Where a [w]x[h] picture is in the viewer: fitted into its [room] as [viewerPicture] fits it, then zoomed. */
+internal fun viewerFrame(w: Int, h: Int, box: IntSize, room: ViewerRoom, density: androidx.compose.ui.unit.Density, scale: Float, offset: Offset): Rect {
+    val roomW = (box.width - with(density) { room.start.toPx() + room.end.toPx() }).coerceAtLeast(0f)
+    val roomH = (box.height - with(density) { room.top.toPx() + room.bottom.toPx() }).coerceAtLeast(0f)
     val k = minOf(roomW / w.coerceAtLeast(1), roomH / h.coerceAtLeast(1))
     val size = Size(w * k, h * k) * scale
-    val centre = Offset(box.width / 2f, top + roomH / 2f) + offset
+    val centre = room.centreIn(box, density) + offset
     return Rect(Offset(centre.x - size.width / 2f, centre.y - size.height / 2f), size)
 }
 
@@ -391,19 +478,20 @@ internal fun CompareInViewer(
     line: CompareLine,
     contentDescription: String,
     drawn: Rect,
-    top: Dp,
-    bottom: Dp,
+    room: ViewerRoom,
+    span: ClosedFloatingPointRange<Float>,
     modifier: Modifier = Modifier,
 ) {
+    val under = rememberUnder(with)
     Canvas(modifier.fillMaxSize().semantics { this.contentDescription = contentDescription }) {
         val at = IntOffset(drawn.left.roundToInt(), drawn.top.roundToInt())
         val dst = IntSize(drawn.width.roundToInt(), drawn.height.roundToInt())
         if (dst.width <= 0 || dst.height <= 0) return@Canvas
         // ⚠ The zoom may not leak over the buttons, the strip and the seed, as in [viewerPicture].
-        clipRect(top = top.toPx(), bottom = size.height - bottom.toPx()) {
-            drawImage(after, dstOffset = at, dstSize = dst)
-            line.over(drawn, size.width.roundToInt())?.let { x ->
-                clipRect(left = x) { drawBefore(with.before, with.rect, at, dst) }
+        clipRect(left = span.start, top = room.top.toPx(), right = span.endInclusive, bottom = size.height - room.bottom.toPx()) {
+            val x = line.over(drawn, span)
+            drawCompared(after, with, under, x, at, dst)
+            if (x != null) {
                 drawRect(Color.White, Offset(x - 1.dp.toPx(), drawn.top), Size(2.dp.toPx(), drawn.height))
             }
         }
@@ -423,6 +511,7 @@ internal fun CompareStrip(
     viewerLeft: () -> Float,
     /** ⭐ Whether holding the handle asks what to compare with ([CompareWith.choice]). */
     choice: Boolean = false,
+    span: ClosedFloatingPointRange<Float>,
     modifier: Modifier = Modifier,
 ) {
     // ⚠ Another look brings another line ([CompareLine] is remembered per picture): the gesture asks for today's.
@@ -435,9 +524,9 @@ internal fun CompareStrip(
     val touchPx = with(density) { HANDLE_TOUCH.toPx() }
     var inset by remember { mutableFloatStateOf(0f) }
     var width by remember { mutableStateOf(0) }
-    val left = leftOf(drawn)
-    val right = rightOf(drawn, viewer.width)
-    val over = line.over(drawn, viewer.width)
+    val left = leftOf(drawn, span)
+    val right = rightOf(drawn, span)
+    val over = line.over(drawn, span)
     val x = over ?: right
     val shownBefore = if (over == null || drawn.width <= 0f) 0f else ((drawn.right - over) / drawn.width).coerceIn(0f, 1f)
     // ⚠ The drag outlives a composition, so it reads the bounds as they are now.
@@ -476,7 +565,7 @@ internal fun CompareStrip(
                         move(at)
                     } else if (choiceNow.value) {
                         // ⭐ Held on the handle: the choice, and the line stays.
-                        val what = pressOrDrag(down, canHold = true, take = true) { at += it * paceNow.value; move(at) }
+                        val what = pressOrDrag(down, canHold = true, takeFrom = 0f) { at += it * paceNow.value; move(at) }
                         if (what == Press.HELD) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); asking = true; swallow() }
                         if (what != Press.DRAG) return@awaitEachGesture
                     }

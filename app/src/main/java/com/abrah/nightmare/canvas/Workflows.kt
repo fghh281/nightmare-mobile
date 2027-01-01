@@ -222,7 +222,7 @@ fun defaultWorkflow(): Workflow = Workflow(
  *   must be in the renderer's own PORT order — prompt before image — or the
  *   wires cross again.
  */
-private fun flowLayout(vararg ids: String): Map<String, Pt> {
+private fun flowLayout(vararg ids: String, step: Float = FEED_STEP_Y): Map<String, Pt> {
     // ⭐⭐⭐ **TWO nodes is a feeder and an output, with no worker between
     // them** — the Upscale flow since `image.upscale` was deleted (2026-09-22).
     //
@@ -245,9 +245,9 @@ private fun flowLayout(vararg ids: String): Map<String, Pt> {
     val output = ids.last()
     // ⭐ The renderer sits BETWEEN its feeders, which is what keeps both wires
     // short and stops either of them travelling past a node.
-    val middle = TOP + (feeders.size - 1) * FEED_STEP_Y / 2f
+    val middle = TOP + (feeders.size - 1) * step / 2f
     return buildMap {
-        feeders.forEachIndexed { i, id -> put(id, Pt(LEFT, TOP + i * FEED_STEP_Y)) }
+        feeders.forEachIndexed { i, id -> put(id, Pt(LEFT, TOP + i * step)) }
         put(worker, Pt(WORKER_X, middle + WORKER_DROP))
         put(output, Pt(OUTPUT_X, middle + WORKER_DROP + OUTPUT_DROP))
     }
@@ -287,11 +287,20 @@ private const val LEFT = 24f
 
 /**
  * ⚠⚠ Clear of a PROMPT node, not of a photo one. A prompt is born with two
- * prose boxes and their captions, ~300 units tall, and it is always the first
- * feeder — so the second feeder is placed below that, not below the short node
- * it happens to be.
+ * prose boxes and their captions, up to ~350 units tall at the smallest text, and it
+ * is always the first feeder — so the second feeder is placed below that, not below
+ * the short node it happens to be. ⚠ At a larger text the cards slide ([slid]).
  */
 private const val FEED_STEP_Y = 380f
+
+/** ⭐ [FEED_STEP_Y] for a flow whose own [prompt] is longer than any model's. */
+private fun feedStep(prompt: String): Float = maxOf(
+    FEED_STEP_Y,
+    layout(
+        Workflow(Graph(listOf(Node("prompt", "core.prompt", params = mapOf("prompt" to prompt, "negative" to "")))), emptyMap()),
+        com.abrah.nightmare.NODE_TYPES, text = CanvasTextSize.SMALLEST.scale,
+    ).single().height + 30f,
+)
 
 /**
  * ⚠ Past the 380-wide prose column, with a gap a wire can be seen in.
@@ -383,8 +392,8 @@ data class Recipe(
      */
     val offeredPerModel: Boolean = true,
     /**
-     * ⭐ A flow with a route off the NPU, so it opens on a chip with no Snapdragon NPU: an imported SDXL MNN or SD 1.5
-     * CPU model renders it on the GPU or CPU on any chip (`docs/MODELS.md`, a MediaTek tester, Saved #7881-7883).
+     * ⭐ A flow with a route off the NPU, so it opens on a chip with no Snapdragon NPU: the five SD 1.5 models
+     * ([com.abrah.nightmare.ModelCatalog.SD15_CPU_BYTES]) or an imported MNN model renders it on the GPU or CPU on any chip (`docs/MODELS.md`, a MediaTek tester, Saved #7881-7883).
      * Everything else here needs the NPU.
      */
     val anyChip: Boolean = false,
@@ -393,6 +402,8 @@ data class Recipe(
      * [minArch], while Settings' switch is on; null for none.
      */
     val gen1Model: String? = null,
+    /** ⭐ The models that open this flow on a v73 chip, below [minArch], each on the chips it names ([com.abrah.nightmare.ModelSpec.namedOnV73]); the first is the one it starts with. */
+    val v73Models: List<String> = emptyList(),
     /**
      * ⭐ The models this flow renders with, one of which must run here ([modelHere]), where the chip's generation alone does not
      * answer: the 14B also needs the 12 GB class. Null where [minArch] is the whole answer. ⚠ A function: imports come and go.
@@ -402,6 +413,8 @@ data class Recipe(
     @androidx.annotation.StringRes val gen1AboutRes: Int? = null,
     /** ⭐ The one line that stays on its card, what a run costs; [aboutRes] is behind the (i) (the user, 2026-12-28). */
     @androidx.annotation.StringRes val costRes: Int? = null,
+    /** ⭐ A flow whose model is a tool, not in the catalogue: its own answer for this phone ([com.abrah.nightmare.three.Trellis.offeredOn]), with [minArch] as the floor its badge names. */
+    val offeredOn: ((com.abrah.nightmare.DeviceProbe.Caps) -> Boolean)? = null,
 ) {
 
     /** ⭐ What this flow says of itself on this phone. */
@@ -413,6 +426,17 @@ data class Recipe(
         gen1Model != null && !caps.supportsArch(minArch) &&
             com.abrah.nightmare.HexAnima.wants(com.abrah.nightmare.ModelCatalog.byId(gen1Model), caps)
 
+    /** ⭐ Open here through [v73Models] alone, so only those are offered it ([opensWith]). */
+    fun v73RunsOn(caps: com.abrah.nightmare.DeviceProbe.Caps): Boolean = v73Here(caps).isNotEmpty()
+
+    /** ⭐ Those of [v73Models] this phone can run. */
+    fun v73Here(caps: com.abrah.nightmare.DeviceProbe.Caps): List<com.abrah.nightmare.ModelSpec> = v73Specs(caps).filter { it.buildFor(caps) != null }
+
+    /** ⭐ ...and those its chip can: with too little RAM the flow is closed, and the RAM is the reason ([flowRefusal]). */
+    fun v73Specs(caps: com.abrah.nightmare.DeviceProbe.Caps): List<com.abrah.nightmare.ModelSpec> =
+        if (v73Models.isEmpty() || caps.supportsArch(minArch)) emptyList()
+        else v73Models.mapNotNull { com.abrah.nightmare.ModelCatalog.byId(it) }.filter { it.namedOnV73(caps) }
+
     /**
      * ⚠⚠⚠ **An UNKNOWN chip is offered the flow.** Gating on
      * `arch < minArch` alone would hide FLUX and video from every phone no
@@ -420,13 +444,13 @@ data class Recipe(
      * — which is the exact shape of the Snapdragon 8 Gen 5 report
      * ([com.abrah.nightmare.DeviceProbe.Caps.known], `docs/DEVICES.md`).
      */
-    // ⭐ ...but a chip KNOWN not to be a Snapdragon runs only what needs no NPU ([anyChip], [DeviceProbe.Caps.qualcomm]).
+    // ⭐ ...but a chip KNOWN to have no NPU for us runs only what needs none ([anyChip], [DeviceProbe.Caps.noNpu]).
     fun runsOnDevice(caps: com.abrah.nightmare.DeviceProbe.Caps): Boolean =
-        if (!caps.qualcomm) anyChip else !caps.known || (chipOpen(caps) && modelHere(caps))
+        if (caps.noNpu) anyChip else !caps.known || (chipOpen(caps) && modelHere(caps) && offeredOn?.invoke(caps) != false)
 
     /** ⭐ The chip's half of [runsOnDevice]. */
     fun chipOpen(caps: com.abrah.nightmare.DeviceProbe.Caps): Boolean =
-        minArch == 0 || caps.supportsArch(floorOn(caps)) || !caps.known || gen1RunsOn(caps)
+        minArch == 0 || caps.supportsArch(floorOn(caps)) || !caps.known || gen1RunsOn(caps) || v73RunsOn(caps)
 
     /** ⭐ Closed here for its models alone, though its chip floor counts this phone in ([com.abrah.nightmare.ModelSpec.closedOnSChip]). */
     fun closedOnSChip(caps: com.abrah.nightmare.DeviceProbe.Caps): Boolean =
@@ -459,6 +483,12 @@ data class Recipe(
  * (`LABEL_OVERRIDES`).
  */
 
+/** ⭐ Image edit's models on a v73 chip ([Recipe.v73Models]). */
+private const val FIBO_EDIT = "fibo2_edit_turbo"
+private const val IDEOGRAM46_EDIT = "ideogram_46_dev"
+private const val KREA_EDIT = com.abrah.nightmare.ModelCatalog.KREA2_EDIT
+private const val KREA_IDENTITY = com.abrah.nightmare.ModelCatalog.KREA2_IDENTITY
+
 /** ⭐ What the two Advanced flows render with ([Recipe.models]): no SD 1.5 Swap model of ours runs on an 8 Gen 1, 7+ Gen 3 or 8s Gen 3; an import may. */
 private val SWAP_MODELS = { com.abrah.nightmare.ModelCatalog.all.filter { it.family == com.abrah.nightmare.Family.SD15_SWAP } }
 
@@ -484,11 +514,20 @@ private val SWAP_MODELS = { com.abrah.nightmare.ModelCatalog.all.filter { it.fam
  * selected while it builds.
  */
 /**
- * ⭐ One choice in the Default view's Swap flow ([com.abrah.nightmare.HarnessViewModel.swapFlows]):
+ * ⭐ One choice in Swap flow ([com.abrah.nightmare.HarnessViewModel.swapFlows]):
  * a recipe this flow's model runs, whether it takes a picture (a text-to-image one is what
  * Remove input swaps to), and whether it is the flow open now.
  */
-data class SwapFlow(val recipe: Recipe, val takesPicture: Boolean, val current: Boolean)
+data class SwapFlow(
+    val recipe: Recipe, val takesPicture: Boolean, val current: Boolean,
+    private val find: () -> List<SwapLoss> = { emptyList() },
+) {
+    /**
+     * ⭐ What on the canvas would not come along to THIS flow ([swapDrops]); picking it asks first when there is any. ⚠ Found when it is
+     * read: it tries the swap, and the list is made again on every letter typed into a prompt.
+     */
+    val drops: List<SwapLoss> by lazy(LazyThreadSafetyMode.NONE) { find() }
+}
 
 fun Recipe.runsOn(spec: com.abrah.nightmare.ModelSpec): Boolean {
     // ⭐ A background remover runs Remove background and nothing else; no picture model runs that one ([ModelSpec.matte]).
@@ -506,6 +545,10 @@ fun Recipe.runsOn(spec: com.abrah.nightmare.ModelSpec): Boolean {
     if (wantsMask && spec.textOnlyOn(com.abrah.nightmare.DeviceProbe.caps())) return false
     return !wantsMask || com.abrah.nightmare.SdSampler.canInpaint(spec.family)
 }
+
+/** ⭐ [runsOn] and this phone: what Use and Swap flow offer [spec]. ⚠ Image edit on a v73 chip is for the models it names ([Recipe.v73Models]). */
+fun Recipe.opensWith(spec: com.abrah.nightmare.ModelSpec, caps: com.abrah.nightmare.DeviceProbe.Caps): Boolean =
+    runsOn(spec) && runsOnDevice(caps) && v73Here(caps).let { named -> named.isEmpty() || named.any { it.id == spec.id } }
 
 /** ⭐ The flows a NON-checkpoint model opens — an upscaler, the video pair. */
 fun recipesWithId(vararg ids: String): List<Recipe> = RECIPES.filter { it.id in ids }
@@ -539,6 +582,8 @@ val RECIPES: List<Recipe> = listOf(
             "sampler and tap Mask to paint.",
         ::inpaintWorkflow,
         section = PICTURES,
+        // ⭐ SD 1.5's CPU files paint a mask (looked at on the S25's GPU, 2026-12-31), and the mask's own tools run on the CPU.
+        anyChip = true,
         labelRes = R.string.flow_inpaint_name,
         aboutRes = R.string.flow_inpaint_about,
     ),
@@ -619,7 +664,7 @@ val RECIPES: List<Recipe> = listOf(
         // ⚠ The requirement is IN the copy, the way the video flows state
         // theirs. This list is not filtered by device or by checkpoint, so a
         // card that cannot run here has to say so itself.
-        "FLUX.2 Klein, FLUX.3 Klein, Qwen Image 2.1, Fibo 2.0 Edit or MiniMax H3 Image, on an 8 Gen 3 or newer (alpha on 8 Gen 3). " +
+        "FLUX.2 Klein, FLUX.3 Klein, Qwen Image 2.1, Fibo 2.0 Edit, Ideogram 4.6, Krea 2 Edit or MiniMax H3 Image, on an 8 Gen 3 or newer. " +
             "A photo and a prompt: the " +
             "whole picture is re-rendered to follow it, rather than nudged. " +
             "Wire a second picture into the reference port and name them as " +
@@ -627,6 +672,7 @@ val RECIPES: List<Recipe> = listOf(
         ::fluxEditWorkflow,
         families = com.abrah.nightmare.Family.entries.filter { it.edit }.toSet(),
         minArch = com.abrah.nightmare.ModelCatalog.DIT_GGML_MIN_ARCH,
+        v73Models = listOf(FIBO_EDIT, IDEOGRAM46_EDIT, KREA_EDIT, KREA_IDENTITY),
         section = EDIT,
         labelRes = R.string.flow_flux_edit_name,
         aboutRes = R.string.flow_flux_edit_about,
@@ -742,6 +788,19 @@ val RECIPES: List<Recipe> = listOf(
         aboutRes = R.string.flow_music_about,
         offeredPerModel = false,
     ),
+    // ⭐⭐ Image to 3D (TRELLIS.2, `three.ObjectNode`). Its own section; no checkpoint: its weights are a tool's, as Music's.
+    Recipe(
+        IMAGE_TO_3D, "Image to 3D",
+        "A 3D object from one picture, made on the phone by TRELLIS.2. Best with things; people come out soft.",
+        ::imageTo3dWorkflow,
+        usesCheckpoint = false,
+        minArch = 73,
+        offeredOn = com.abrah.nightmare.three.Trellis::offeredOn,
+        section = OBJECTS_SECTION,
+        labelRes = R.string.flow_image_to_3d_name,
+        aboutRes = R.string.flow_image_to_3d_about,
+        offeredPerModel = false,
+    ),
 ).filter { it.id != SNAPREF || com.abrah.nightmare.SnapRef.inBuild }
 
 /** ⭐ The video recipes' ids ([com.abrah.nightmare.HarnessViewModel.askUseWan]). ⚠ `t2v`/`i2v` are the
@@ -755,6 +814,10 @@ const val H3REF = "h3_ref"
 const val SNAPREF = "snapref"
 const val MOTION = "motion"
 const val REMOVE_BG = "remove_bg"
+const val IMAGE_TO_3D = "image_to_3d"
+
+/** ⭐ [Recipe.section] of [IMAGE_TO_3D]. */
+const val OBJECTS_SECTION = "objects"
 
 /**
  * ⭐⭐⭐ Inpainting — the SAME four nodes as image to image, with a mask painted
@@ -857,13 +920,15 @@ fun musicWorkflow(): Workflow = Workflow(
 )
 
 /**
- * ⭐⭐ The Advanced flows: an SD 1.5 Swap sampler built whatever is selected
+ * ⭐⭐ The Advanced flows: a Swap sampler built whatever is selected, SD 1.5's unless an SDXL Swap model is
  * (the FLUX edit's rule — [ctxKeyParams] `want`), with ControlNet and IP-Adapter
  * explicitly OFF and no LoRA, so the three tiles start empty and switching one on
  * is the first thing that changes the render.
  */
 fun swapWorkflow(i2i: Boolean): Workflow {
-    val swap = com.abrah.nightmare.Family.SD15_SWAP
+    // ⭐ The selected model's when that is a Swap model: chosen on this very flow's sampler, an SDXL one opened as SD 1.5 the next
+    // time, so its edits were not this flow's and became a saved flow at every visit.
+    val swap = SelectedModel.spec.family.takeIf { it == com.abrah.nightmare.Family.SDXL_SWAP } ?: com.abrah.nightmare.Family.SD15_SWAP
     val id = "generate"
     val off = mapOf(
         com.abrah.nightmare.SdSampler.CONTROLNET to com.abrah.nightmare.SwapInputs.NONE,
@@ -957,9 +1022,12 @@ fun img2imgWorkflow(): Workflow {
  */
 fun fluxEditWorkflow(): Workflow {
     val id = "edit"
+    // ⭐ On a v73 chip the flow opens for the models it names ([Recipe.v73Models]): the selected one, else an installed one, else the first this phone runs.
+    val named = RECIPES.first { it.id == "flux_edit" }.v73Here(com.abrah.nightmare.DeviceProbe.caps())
+    val v73 = named.firstOrNull { it.id == SelectedModel.id } ?: named.firstOrNull { it.id in ModelCatalog.installedIds } ?: named.firstOrNull()
     // ⭐ The SELECTED model's family when it is an edit model (Qwen Image
     // opens a Qwen edit); FLUX.2 otherwise, the smaller and faster of the two.
-    val flux = SelectedModel.spec.family.takeIf { it.edit } ?: com.abrah.nightmare.Family.FLUX2
+    val flux = v73?.family ?: SelectedModel.spec.family.takeIf { it.edit } ?: com.abrah.nightmare.Family.FLUX2
     return Workflow(
         Graph(
             listOf(
@@ -967,7 +1035,7 @@ fun fluxEditWorkflow(): Workflow {
                 Node("image", "core.image", params = mapOf("uri" to "")),
                 Node(
                     id, samplerType(family = flux),
-                    params = h3EditSize(ctxKeyParams(want = flux)) + mapOf("seed" to "0"),
+                    params = h3EditSize(ctxKeyParams(want = flux)) + mapOf("seed" to "0") + (if (v73 != null) mapOf("model" to v73.id) else emptyMap()),
                     inputs = sources("prompt" to "prompt", "image" to "image"),
                 ),
                 Node("output", "core.output", inputs = sources("media" to id)),
@@ -1022,6 +1090,18 @@ fun snapRefWorkflow(): Workflow {
         flowLayout("prompt", "image", "character", "output"),
     )
 }
+
+/** ⭐ [IMAGE_TO_3D]: a picture, [com.abrah.nightmare.three.ObjectNode], its Output. */
+fun imageTo3dWorkflow(): Workflow = Workflow(
+    Graph(
+        listOf(
+            Node("image", "core.image", params = mapOf("uri" to "")),
+            Node("object", com.abrah.nightmare.three.ObjectNode.name, params = mapOf("model" to com.abrah.nightmare.three.Trellis.ID, "seed" to "0"), inputs = sources("image" to "image")),
+            Node("output", "core.output", inputs = sources("media" to "object")),
+        )
+    ),
+    flowLayout("image", "object", "output"),
+)
 
 /**
  * ⭐ [REMOVE_BG]: a picture through BiRefNet ([com.abrah.nightmare.segment.CutoutNode]), or with [rmbg] through the edit sampler on
@@ -1239,7 +1319,7 @@ fun h3ReferenceWorkflow(): Workflow = Workflow(
             Node("output", "core.output", inputs = sources("media" to "video:video")),
         )
     ),
-    flowLayout("prompt", "image", "video", "output"),
+    flowLayout("prompt", "image", "video", "output", step = feedStep(com.abrah.nightmare.npu.VideoPrompts.H3_REF)),
 )
 
 /**

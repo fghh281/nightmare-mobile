@@ -2,12 +2,20 @@ package com.abrah.nightmare.api
 
 import com.abrah.nightmare.Graph
 import com.abrah.nightmare.IMAGE_SAMPLER_TYPES
+import com.abrah.nightmare.INPAINT_TYPES
 import com.abrah.nightmare.LoadImageNode
+import com.abrah.nightmare.MediaOutputNode
+import com.abrah.nightmare.ModelCatalog
 import com.abrah.nightmare.ModelSpec
+import com.abrah.nightmare.Node
 import com.abrah.nightmare.NodeType
 import com.abrah.nightmare.PromptNode
+import com.abrah.nightmare.Res
+import com.abrah.nightmare.SAMPLER_TYPES
+import com.abrah.nightmare.WAN_TYPES
 import com.abrah.nightmare.Widget
 import com.abrah.nightmare.modelRecipeRetarget
+import com.abrah.nightmare.npu.WanVideoNode
 import com.abrah.nightmare.retargetedGraph
 import com.abrah.nightmare.canvas.CropRect
 import org.json.JSONObject
@@ -25,7 +33,8 @@ class ApiError(val code: Int, message: String) : Exception(message)
  *    scheduler written (what picking it in Models does);
  * 2. [prompt] / [negative] — every prompt node;
  * 3. [knobs] — `seed`, `steps`, `cfg`, `denoise`, `scheduler`, `width`, `height`, `aspect`,
- *    `loras`: every SAMPLER that has the widget;
+ *    `loras`: every picture sampler that has the widget, or in a flow without one the
+ *    video node; on a DiT model `aspect` sets the size ([shapedSizes]);
  * 4. [params] — per node id, any widget of that node's type;
  * 5. [images] — per `core.image` node id, a base64 picture;
  * 6. [videos] — per `core.video` node id, a base64 clip (Motion transfer's driving video).
@@ -70,7 +79,7 @@ data class RunRequest(
             }
             val params = o.optJSONObject("params")?.let { p ->
                 p.keys().asSequence().associateWith { id ->
-                    val inner = p.optJSONObject(id) ?: throw ApiError(400, "params.$id must be an object")
+                    val inner = p.optJSONObject(id) ?: throw ApiError(400, "params.$id must be an object: {node id: {setting: value}}")
                     inner.keys().asSequence().associateWith { inner.get(it).toString() }
                 }
             }.orEmpty()
@@ -111,21 +120,38 @@ fun applyOverrides(
     if ((req.prompt != null || req.negative != null) && prompts.isEmpty()) {
         throw ApiError(400, "this flow has no prompt node")
     }
+    // ⚠ One of the app's own flows comes with the negative of the model selected in the app: with another model it is that model's own.
+    // A saved flow keeps the one it was saved with.
+    val own = req.graph == null && req.flow != "current" && req.flow?.startsWith("saved:") == false
+    val negative = req.negative ?: spec?.starterNegative?.takeIf { own }
     for (n in prompts) {
         req.prompt?.let { g = g.withParam(n.id, "prompt", it) }
-        req.negative?.let { g = g.withParam(n.id, "negative", it) }
+        negative?.let { g = g.withParam(n.id, "negative", it) }
     }
+    val nobody = mutableListOf<String>()
     for ((k, v) in req.knobs) {
-        val takers = g.nodes.filter { n ->
-            n.type in IMAGE_SAMPLER_TYPES && types[n.type]?.widgets?.any { it.name == k } == true
+        val among = shortcutTypes(g)
+        val takers = g.nodes.filter { n -> n.type in among && types[n.type]?.widgets?.any { it.name == k } == true }
+        val sizes = if (k == "aspect") shapedSizes(g, types, req, v) else emptyMap()
+        if (takers.isEmpty() && sizes.isEmpty()) {
+            nobody += k
+            continue
         }
-        if (takers.isEmpty()) throw ApiError(400, "no sampler in this flow takes \"$k\"")
+        if (k == com.abrah.nightmare.SdSampler.LORAS && v.isNotBlank()) takers.firstOrNull { WanVideoNode.lorasUnread(it) }?.let {
+            throw ApiError(400, "node \"${it.id}\": this video model takes no LoRA on this phone")
+        }
+        for ((id, size) in sizes) g = g.withParams(id, mapOf("width" to size.width.toString(), "height" to size.height.toString()))
         for (n in takers) g = g.withParam(n.id, k, checked(types.getValue(n.type), n.id, k, v))
     }
+    if (nobody.isNotEmpty()) throw ApiError(400, nobodyTakes(g, types, nobody))
+    if ("width" in req.knobs || "height" in req.knobs) videoSizeRefusal(g)?.let { throw ApiError(400, it) }
     for ((id, p) in req.params) {
         val n = g.byId[id] ?: throw ApiError(400, "params: no node \"$id\" in this flow")
         val t = types[n.type] ?: throw ApiError(400, "params: node \"$id\" has an unknown type ${n.type}")
-        g = g.withParams(id, p.mapValues { (k, v) -> checked(t, id, k, v) })
+        val unknown = p.keys.filter { k -> t.widgets.none { it.name == k } }
+        if (unknown.isNotEmpty()) throw ApiError(400, "node \"$id\" (${t.name}) has no ${quotedAll(unknown)}. It has ${t.widgets.joinToString { it.name }}")
+        val set = p.mapValues { (k, v) -> checked(t, id, k, v) }
+        g = g.withParams(id, if (n.type == MediaOutputNode.name) coloursOn(g, n, types, set) else set)
     }
     for ((id, b64) in req.images) {
         val n = g.byId[id] ?: throw ApiError(400, "images: no node \"$id\" in this flow")
@@ -142,6 +168,118 @@ fun applyOverrides(
         g = g.withParam(id, "uri", picture(id, b64))
     }
     return g
+}
+
+/**
+ * ⭐ [set] on the Output node [n], with "Adjust colours" on when it changes one of the four colours, as the node's own card does
+ * ([MediaOutputNode.withColourSwitch]). ⚠ Not when the request sets the switch itself, nor on a clip, whose colours nothing changes.
+ */
+private fun coloursOn(g: Graph, n: Node, types: Map<String, NodeType>, set: Map<String, String>): Map<String, String> {
+    if (MediaOutputNode.ADJUST in set || MediaOutputNode.takesVideo(g, n, types)) return set
+    // ⚠ As numbers: "0.0" for a slider at its default "0" moves nothing.
+    val moved = set.filter { (k, v) ->
+        val had = n.params[k] ?: MediaOutputNode.widgets.first { it.name == k }.default
+        v != had && (v.toDoubleOrNull() == null || v.toDoubleOrNull() != had?.toDoubleOrNull())
+    }
+    return set + MediaOutputNode.withColourSwitch(moved)
+}
+
+/**
+ * ⭐ The types of node a shortcut ("seed", "steps") is written on in [g]. The video nodes only in a flow with NO picture sampler: in one with
+ * both, a setting the picture sampler lacks never lands on the clip's node ("loras" beside an SD 1.5 one did).
+ */
+internal fun shortcutTypes(g: Graph): Set<String> = if (g.nodes.any { it.type in IMAGE_SAMPLER_TYPES }) IMAGE_SAMPLER_TYPES else SAMPLER_TYPES
+
+/**
+ * ⭐ The refusal of the shortcuts [ks] no sampler here takes: all of them in one, and what to send in their place. ⚠ One at a time, a model
+ * took one out and sent the rest again, a reply for each; told only "no", it sent the same again.
+ */
+internal fun nobodyTakes(g: Graph, types: Map<String, NodeType>, ks: List<String>): String {
+    fun has(name: String, among: Set<String>? = null) =
+        g.nodes.firstOrNull { n -> (among == null || n.type in among) && types[n.type]?.widgets?.any { it.name == name } == true }
+    val bySize = "aspect" in ks && has("width", SAMPLER_TYPES) != null
+    val homes = ks.filter { it != "aspect" }.mapNotNull { k -> has(k)?.let { it.id to k } }.groupBy({ it.first }, { it.second })
+    val nowhere = ks.filter { k -> if (k == "aspect") !bySize else homes.values.none { k in it } }
+    return listOfNotNull(
+        "no sampler in this flow takes ${quotedAll(ks)}",
+        nowhere.takeIf { it.isNotEmpty() }?.let {
+            if (ks.size == 1) "Nothing in this flow has it: leave ${quotedAll(it)} out"
+            else "Nothing in this flow has ${quotedAll(it)}: leave ${if (it.size == 1) "it" else "them"} out"
+        },
+        "Send \"width\" and \"height\"".takeIf { bySize }?.plus(if (ks.size > 1) " in place of \"aspect\"" else ""),
+        homes.takeIf { it.isNotEmpty() }?.entries?.joinToString(", ", "Send \"params\": {", "}") { (id, all) ->
+            "\"$id\": {${all.joinToString(", ") { "\"$it\": …" }}}"
+        },
+    ).joinToString(". ")
+}
+
+private fun quotedAll(names: Collection<String>) = names.joinToString(", ") { "\"$it\"" }
+
+/**
+ * ⭐ Settings sent in `params` without their node ({"brightness": -0.5}, {"generate.width": 1216}): what to send instead, with the node of
+ * [g] that has each, or null when every entry names a node. ⚠ Not written for the caller: two nodes can have the same setting.
+ */
+internal fun paramsWithoutNode(g: Graph, types: Map<String, NodeType>, params: JSONObject): String? {
+    val loose = params.keys().asSequence().filter { params.optJSONObject(it) == null }.toList()
+    if (loose.isEmpty()) return null
+    val send = LinkedHashMap<String, JSONObject>()
+    val notes = mutableListOf<String>()
+    for (key in loose) {
+        fun having(name: String) = g.nodes.filter { n -> types[n.type]?.widgets?.any { it.name == name } == true }
+        val dotted = key.substringBefore('.').takeIf { '.' in key && it in g.byId }
+        val name = if (dotted != null) key.substringAfter('.') else key
+        val at = having(name).filter { dotted == null || it.id == dotted }
+        when {
+            key in g.byId -> notes += "\"$key\" is a node: give it an object of its settings"
+            at.isEmpty() -> notes += "nothing in this flow has \"$name\": leave it out"
+            at.size > 1 -> notes += "\"$name\" is on ${at.joinToString(" and ") { "\"${it.id}\"" }}: name the one you mean"
+            else -> send.getOrPut(at.single().id) { JSONObject() }.put(name, params.get(key))
+        }
+    }
+    val example = send.takeIf { it.isNotEmpty() }?.let { "Send \"params\": ${JSONObject(it as Map<*, *>)}" }
+    return "\"params\" needs the node's id before its settings. " + (listOfNotNull(example) + notes).joinToString(". ")
+}
+
+/** ⭐ A clip larger than its model renders, said at the call: each side passes its own range, and only the run refused the pair. */
+private fun videoSizeRefusal(g: Graph): String? {
+    if (g.nodes.any { it.type in IMAGE_SAMPLER_TYPES }) return null
+    for (n in g.nodes) if (n.type in WAN_TYPES) {
+        val prof = WanVideoNode.profileOf(n.type, WanVideoNode.deviceArch())
+        val (w, h) = WanVideoNode.sizeOf(n.params, prof)
+        if (w.toLong() * h > prof.maxArea) return "node \"${n.id}\": ${w}x$h is too large. Its limit is ${WanVideoNode.areaName(prof.maxArea.toLong())} worth of pixels"
+    }
+    return null
+}
+
+/**
+ * ⭐ [aspect] as a size, per picture sampler of a family that chooses its size (every DiT: Anima, MOSS, FLUX.2): the Shape row's own
+ * arithmetic ([ModelCatalog.ditFit]), at about the area the node renders. Empty when the flow has none.
+ * ⚠ All or nothing: refused when another picture sampler can take no shape (SD 1.5), when the size in the same request is not of this
+ * shape (within 4%), when no size near the node's is, and beside an outpaint frame, whose own shape [frameShaped] renders.
+ */
+private fun shapedSizes(g: Graph, types: Map<String, NodeType>, req: RunRequest, aspect: String): Map<String, Res> {
+    val without = g.nodes.filter { n -> n.type in IMAGE_SAMPLER_TYPES && types[n.type]?.widgets?.any { it.name == "aspect" } != true }
+    val nodes = without.mapNotNull { n ->
+        val model = n.params["model"] ?: types[n.type]?.widgets?.firstOrNull { it.name == "model" }?.default
+        ModelCatalog.byId(model.orEmpty())?.takeIf { it.isDit }?.let { n to it }
+    }
+    if (nodes.isEmpty()) return emptyMap()
+    fun refuse(why: String): Nothing = throw ApiError(400, "\"aspect\" $aspect: $why. Send \"width\" and \"height\"")
+    without.firstOrNull { n -> nodes.none { it.first.id == n.id } }?.let { refuse("node \"${it.id}\" does not take one") }
+    nodes.firstOrNull { (n, _) -> n.type in INPAINT_TYPES && req.params[n.id].orEmpty().keys.any { it in FRAME_KEYS } }
+        ?.let { refuse("the frame set on \"${it.first.id}\" has a shape of its own") }
+    val ratio = ModelCatalog.ratioValue(aspect) ?: refuse("not a shape such as 3:4 or 16:9")
+    fun off(w: Double, h: Double) = kotlin.math.abs(kotlin.math.ln(w / h / ratio)) > 0.04
+    val sent = listOf("width", "height").mapNotNull { req.knobs[it]?.toDoubleOrNull() }
+    if (sent.isNotEmpty() && (sent.size < 2 || off(sent[0], sent[1]))) refuse("does not go with the size sent")
+    return nodes.associate { (n, spec) ->
+        val now = Res(n.params["width"]?.toIntOrNull() ?: spec.native.width, n.params["height"]?.toIntOrNull() ?: spec.native.height)
+        if (sent.isNotEmpty()) return@associate n.id to now
+        val fit = ModelCatalog.ditFit(ratio, now, ModelCatalog.editMaxPixels(n))
+        if (off(fit.width.toDouble(), fit.height.toDouble())) refuse("no size near $now has this shape")
+        // ⚠ Through [ModelCatalog.keptSize], as a run does: a family's own area, or the sizes on a model's list.
+        n.id to ModelCatalog.keptSize(spec, fit.width, fit.height)
+    }
 }
 
 private val FRAME_KEYS = setOf("x", "y", "w", "h")
@@ -209,8 +347,7 @@ internal fun apiRange(t: NodeType, w: Widget): Pair<Double?, Double?> {
 
 /** [v] for widget [k] of [t], or a 400 naming what is wrong. */
 private fun checked(t: NodeType, id: String, k: String, v: String): String {
-    val w: Widget = t.widgets.firstOrNull { it.name == k }
-        ?: throw ApiError(400, "node \"$id\" (${t.name}) has no \"$k\". It has ${t.widgets.joinToString { it.name }}")
+    val w: Widget = t.widgets.first { it.name == k }
     w.options?.let { opts ->
         // ⚠ `aspect` and `loras` carry free text the chips only suggest; the rest are closed lists.
         if (k != "aspect" && k != "loras" && opts.isNotEmpty() && v !in opts) {

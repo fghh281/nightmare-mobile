@@ -33,6 +33,20 @@ import com.abrah.nightmare.SwapInputs
  * this renders as it did.
  */
 internal fun CanvasState.swapWired(nodeId: String, name: String, value: String, before: CanvasState): CanvasState {
+    val s = wiredFor(nodeId, name, value, before)
+    // ⭐ Pose picked in Anima's Inpaint brings its own settings ([com.abrah.nightmare.AnimaPose.entered]).
+    return if (name != SdSampler.CONTROLNET) s else s.eachNode { n -> if (n.id == nodeId) com.abrah.nightmare.AnimaPose.entered(before.workflow.graph.byId[nodeId], n) else n }
+}
+
+private fun CanvasState.eachNode(change: (Node) -> Node): CanvasState {
+    val nodes = workflow.graph.nodes.map(change)
+    return if (nodes == workflow.graph.nodes) this else copy(workflow = workflow.copy(graph = workflow.graph.copy(nodes = nodes)))
+}
+
+/** ⭐ …and takes them away again, whichever way it went ([com.abrah.nightmare.AnimaPose.left]). */
+internal fun CanvasState.poseLeft(before: CanvasState): CanvasState = eachNode { com.abrah.nightmare.AnimaPose.left(before.workflow.graph.byId[it.id], it) }
+
+private fun CanvasState.wiredFor(nodeId: String, name: String, value: String, before: CanvasState): CanvasState {
     val node = workflow.graph.byId[nodeId] ?: return this
     if (!SdSampler.hasControlNet(node.type)) return this
     val was = before.workflow.graph.byId[nodeId]?.params
@@ -199,15 +213,19 @@ internal fun CanvasState.carryingTools(from: Node, old: com.abrah.nightmare.Grap
     fun set(name: String, value: String) { val b = s; s = s.setParam(toId, name, value).swapWired(toId, name, value, b) }
     fun copy(names: Collection<String>) { s = s.setParams(toId, from.params.filterKeys { it in names }) }
     fun uriAt(port: String, param: String) = from.inputs[port]?.node?.let { old.byId[it] }?.params?.get("uri") ?: from.params[param].orEmpty()
-    val kind = from.params[SdSampler.CONTROLNET].orEmpty().ifBlank { SwapInputs.NONE }
+    // ⚠ Pose in Inpaint ([com.abrah.nightmare.AnimaPose]) reads who stands in the mask: with no mask the same setting is the depth figure.
+    val posed = com.abrah.nightmare.AnimaPose.on(from) && to.type !in com.abrah.nightmare.INPAINT_TYPES
+    val kind = if (posed) SwapInputs.NONE else from.params[SdSampler.CONTROLNET].orEmpty().ifBlank { SwapInputs.NONE }
     val picture = uriAt(SdSampler.CONTROL, SdSampler.CONTROL_IMAGE)
-    copy(setOf(SdSampler.CONTROL_STRENGTH, SdSampler.POSE_DETECTOR, SdSampler.IP_SCALE))
+    copy(setOf(SdSampler.POSE_DETECTOR, SdSampler.IP_SCALE))
     if (kind == SwapInputs.NONE) Unit
     else if (SdSampler.controlIsPhoto(from)) { if (to.inputs["image"] != null) set(SdSampler.CONTROLNET, kind) }
     else if (picture.isNotBlank() && (!isReadyPose(picture) || readyPosesFor(to))) {
         set(SdSampler.CONTROLNET, kind); set(SdSampler.CONTROL_IMAGE, picture)
         copy(setOf(SdSampler.CTL_X, SdSampler.CTL_Y, SdSampler.CTL_W, SdSampler.CTL_H))
     }
+    // ⚠ After the type: Pose switched on brings its own strength ([com.abrah.nightmare.AnimaPose.entered]), and it went over theirs.
+    if (!posed) copy(setOf(SdSampler.CONTROL_STRENGTH))
     if (SdSampler.isSwapType(from.type)) {
         val face = uriAt("reference", SdSampler.IP_IMAGE)
         val adapter = from.params[SdSampler.IP_ADAPTER].orEmpty().ifBlank { IpAdapter.PLUS }
@@ -227,6 +245,140 @@ internal fun CanvasState.carryingTools(from: Node, old: com.abrah.nightmare.Grap
     }
     if (from.inputs["reference"] != null) copy(REF_CROP + com.abrah.nightmare.SnapRef.CROP2 + com.abrah.nightmare.SnapRef.TAKES + com.abrah.nightmare.SnapRef.STRENGTH)
     return s
+}
+
+/**
+ * ⭐ What [com.abrah.nightmare.HarnessViewModel.swapFlow] brings from [old] into a freshly opened flow: the first prompt, the shared
+ * settings the new sampler declares, the picture with its drawing where the flow takes one, and the tools ([carryingTools]).
+ * ⚠ The ONE place that does it: Swap flow's list runs it for every flow to say what stays behind ([swapDrops]).
+ */
+internal fun CanvasState.carryingFlow(old: com.abrah.nightmare.Graph, types: Map<String, com.abrah.nightmare.NodeType>): CanvasState {
+    val from = old.nodes.singleOrNull { it.type in com.abrah.nightmare.SAMPLER_TYPES } ?: return this
+    val g = workflow.graph
+    val to = g.nodes.singleOrNull { it.type in com.abrah.nightmare.SAMPLER_TYPES } ?: return this
+    val declared = types[to.type]?.widgets?.map { it.name }?.toSet().orEmpty()
+    var next = setParams(to.id, from.params.filterKeys { it in SWAP_KEEPS && it in declared } + sweepsFor(from, to, types))
+    val oldPrompt = old.nodes.firstOrNull { it.type == "core.prompt" }
+    val prompt = g.nodes.firstOrNull { it.type == "core.prompt" }
+    if (prompt != null && oldPrompt != null) {
+        next = next.setParams(prompt.id, oldPrompt.params.filterKeys { it == "prompt" || it == "negative" } + sweepsFor(oldPrompt, prompt, types))
+    }
+    val oldImage = from.inputs["image"]?.node?.let { old.byId[it] }?.takeIf { it.type == "core.image" }
+    val image = to.inputs["image"]?.node?.let { g.byId[it] }?.takeIf { it.type == "core.image" }
+    val uri = oldImage?.params?.get("uri").orEmpty()
+    if (image != null && uri.isNotBlank()) {
+        val drawing = com.abrah.nightmare.LoadImageNode.DRAWING
+        next = next.setParams(image.id, mapOf("uri" to uri, drawing to oldImage?.params?.get(drawing).orEmpty()))
+    }
+    // ⭐ …and ControlNet, IP-Adapter and Anima's character, with their pictures: they were lost without a word.
+    return next.carryingTools(from, old, to.id)
+}
+
+/**
+ * ⭐ The batches armed on [from] that [to] can hold, ten typed prompts included: a swap dropped them without a word.
+ * ⚠ Not Denoise where no picture goes in: nothing reads it there ([hiddenKnob]), so every picture would be the same.
+ */
+internal fun sweepsFor(from: Node, to: Node, types: Map<String, com.abrah.nightmare.NodeType>): Map<String, String> {
+    val batch = com.abrah.nightmare.BatchParams
+    return batch.afterRetype(from.params.filter { (key, spec) ->
+        val param = key.removePrefix(batch.PREFIX)
+        key.startsWith(batch.PREFIX) && spec.isNotBlank() && batch.isBatchable(to.type, param) && (param != "denoise" || to.inputs["image"] != null)
+    }, to.type, types)
+}
+
+private val SWAP_KEEPS = setOf(
+    "seed", "steps", "cfg", "scheduler", "width", "height", "aspect", "loras",
+    SdSampler.HIRES, SdSampler.ENLARGE, SdSampler.SUBSEED, SdSampler.SUBSEED_STRENGTH, SdSampler.SHIFT, SdSampler.MATCH_COLORS,
+) + com.abrah.nightmare.detail.Detailer.PARAMS
+
+/** ⭐ One thing a swap leaves behind: what it is called on screen ([label]), or the person's own [node], by the name on the canvas; [wire]: only what they wired INTO it. */
+data class SwapLoss(@androidx.annotation.StringRes val label: Int = 0, val node: Node? = null, val wire: Boolean = false) {
+    fun name(context: android.content.Context): String {
+        val name = node?.let { localizedNodeName(it, com.abrah.nightmare.NODE_TYPES, context).primary } ?: return context.getString(label)
+        return if (wire) context.getString(com.abrah.nightmare.R.string.swap_wire_into, name) else name
+    }
+}
+
+/** ⭐ The one sentence for all of them: "Not carried over: Image, Character. This cannot be undone." */
+internal fun swapLossText(drops: List<SwapLoss>, context: android.content.Context): String =
+    context.getString(com.abrah.nightmare.R.string.swap_flow_drops, drops.map { it.name(context) }.distinct().joinToString(", "))
+
+/**
+ * ⭐ What of [old] is not in [after], the flow a swap makes of it ([carryingFlow]): pictures, tools, what was painted or placed on the
+ * picture, and nodes and wires of the person's own. ⚠ It COMPARES the two, so it cannot promise what the swap does not carry. ⚠ No loss:
+ * a picture node with no picture, and a first prompt that lost its wire, whose text comes along.
+ */
+internal fun swapDrops(old: com.abrah.nightmare.Graph, after: com.abrah.nightmare.Graph): List<SwapLoss> {
+    val from = old.nodes.singleOrNull { it.type in com.abrah.nightmare.SAMPLER_TYPES } ?: return emptyList()
+    val to = after.nodes.singleOrNull { it.type in com.abrah.nightmare.SAMPLER_TYPES }
+    val out = linkedSetOf<SwapLoss>()
+    val seen = mutableSetOf(from.id)
+    fun picture(g: com.abrah.nightmare.Graph, n: Node?, port: String) =
+        n?.inputs?.get(port)?.node?.let { g.byId[it] }?.takeIf { it.type == "core.image" }?.params?.get("uri").orEmpty()
+    fun see(port: String) { from.inputs[port]?.node?.let { id -> if (old.byId[id]?.type == "core.image") seen += id } }
+    fun lost(port: String, name: Int) {
+        see(port)
+        val uri = picture(old, from, port)
+        if (uri.isNotBlank() && uri != picture(after, to, port)) out += SwapLoss(name)
+    }
+    lost("image", com.abrah.nightmare.R.string.palette_node_image)
+    // ⚠ A tool that is off reads nothing: a picture still wired to it is a node like any other, named below.
+    controlOf(old, from)?.let { see(SdSampler.CONTROL); if (it != controlOf(after, to)) out += SwapLoss(com.abrah.nightmare.R.string.cn_label) }
+    if (SdSampler.isSwapType(from.type)) {
+        adapterOf(old, from)?.let { see("reference"); if (it != adapterOf(after, to)) out += SwapLoss(com.abrah.nightmare.R.string.ip_label) }
+    } else {
+        val sampler = com.abrah.nightmare.NODE_TYPES[from.type] as? SdSampler
+        val name = when {
+            sampler == null || !com.abrah.nightmare.SnapRef.takes(sampler.family, sampler.inpaint) -> com.abrah.nightmare.R.string.inspector_reference
+            from.params[com.abrah.nightmare.SnapRef.TAKES] == com.abrah.nightmare.SnapRef.STYLE -> com.abrah.nightmare.R.string.snapref_takes_style
+            else -> com.abrah.nightmare.R.string.snapref_takes_character
+        }
+        // ⚠ An edit model reads up to four of them, a port each.
+        for (port in from.inputs.keys) if (port.startsWith("reference")) lost(port, name)
+    }
+    if (from.type in com.abrah.nightmare.INPAINT_TYPES) {
+        lost(SdSampler.MASK_PORT, com.abrah.nightmare.R.string.inspector_mask)
+        val painted = com.abrah.nightmare.MaskState.decode(from.params[com.abrah.nightmare.MaskNode.OPS]).ops.any { it !is com.abrah.nightmare.MaskOp.Pick }
+        if (painted || !from.params[SdSampler.MASK_IMAGE].isNullOrBlank()) out += SwapLoss(com.abrah.nightmare.R.string.inspector_mask)
+        if (com.abrah.nightmare.AddObjects.decode(from.params[com.abrah.nightmare.AddObjects.PARAM]).isNotEmpty()) out += SwapLoss(com.abrah.nightmare.R.string.knob_add_objects)
+    }
+    val layout = com.abrah.nightmare.MossLayout.PARAM
+    if (com.abrah.nightmare.MossLayout.read(from.params[layout]).boxes.isNotEmpty() && from.params[layout] != to?.params?.get(layout)) {
+        out += SwapLoss(com.abrah.nightmare.R.string.layout_tab)
+    }
+    val armed = com.abrah.nightmare.BatchParams.axesOf(after).map { it.param to it.values }
+    if (com.abrah.nightmare.BatchParams.axesOf(old).any { (it.param to it.values) !in armed } ||
+        com.abrah.nightmare.TimedRun.on(old)?.minutes.let { it != null && it != com.abrah.nightmare.TimedRun.on(after)?.minutes }
+    ) out += SwapLoss(com.abrah.nightmare.R.string.batch)
+    // ⚠ The swap takes the FIRST prompt, wired or not, and the new flow has one output of its own.
+    old.nodes.firstOrNull { it.type == "core.prompt" }?.let { seen += it.id }
+    val outputs = old.nodes.filter { it.type == "core.output" }
+    (outputs.firstOrNull { it.inputs["media"]?.node == from.id } ?: outputs.firstOrNull())?.let { seen += it.id }
+    for (n in old.nodes) {
+        // ⚠ …and a wire INTO the prompt or a picture is one the person made.
+        val wired = n.inputs.isNotEmpty() && (n.type == "core.prompt" || n.type == "core.image")
+        val empty = n.type == "core.image" && n.params["uri"].isNullOrBlank()
+        // ⚠ The prompt's text and the picture come along then: only the wire is lost, and that is what is said.
+        if (n.id !in seen && !empty) out += SwapLoss(node = n) else if (wired) out += SwapLoss(node = n, wire = true)
+    }
+    return out.toList()
+}
+
+/** The ControlNet type of [n] and the picture it reads, null when it is off or has none. */
+private fun controlOf(g: com.abrah.nightmare.Graph, n: Node?): Pair<String, String>? {
+    if (n == null || !SdSampler.hasControlNet(n.type)) return null
+    val kind = n.params[SdSampler.CONTROLNET].orEmpty().ifBlank { SwapInputs.NONE }.takeIf { it != SwapInputs.NONE } ?: return null
+    val source = if (SdSampler.controlIsPhoto(n)) n.inputs["image"] else n.inputs[SdSampler.CONTROL]
+    val uri = source?.node?.let { g.byId[it] }?.params?.get("uri") ?: n.params[SdSampler.CONTROL_IMAGE].orEmpty()
+    return (kind to uri).takeIf { uri.isNotBlank() }
+}
+
+/** [controlOf] for a Swap node's IP-Adapter. */
+private fun adapterOf(g: com.abrah.nightmare.Graph, n: Node?): Pair<String, String>? {
+    if (n == null || !SdSampler.isSwapType(n.type)) return null
+    val kind = n.params[SdSampler.IP_ADAPTER].orEmpty().ifBlank { IpAdapter.PLUS }.takeIf { it != IpAdapter.NONE } ?: return null
+    val uri = n.inputs["reference"]?.node?.let { g.byId[it] }?.params?.get("uri") ?: n.params[SdSampler.IP_IMAGE].orEmpty()
+    return (kind to uri).takeIf { uri.isNotBlank() }
 }
 
 private val REF_CROP = setOf(SdSampler.REF_X, SdSampler.REF_Y, SdSampler.REF_W, SdSampler.REF_H)

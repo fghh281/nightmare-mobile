@@ -145,6 +145,7 @@ object BodyMeasure {
     private val LEGS = intArrayOf(6, 12, 13, 9, 10)
     /** The background and a bag. */
     internal val NOBODY = intArrayOf(0, 16)
+    private val BAG = intArrayOf(16)
 
     private class V(val x: Double, val y: Double) {
         operator fun plus(o: V) = V(x + o.x, y + o.y)
@@ -352,6 +353,19 @@ object BodyMeasure {
             while (n > 0 && hair(a + dir * n)) n -= 1
             return if (n > .6 * joint) n else Double.NaN
         }
+        fun bag(q: V) = labels != null && labels.at(BAG, cell(q.x, w), cell(q.y, h)) > .5
+        /** A bag hid the place where a skirt or a coat would have been seen to end (below). */
+        var veiled = false
+        /**
+         * ⭐ A limb's [run] that ends on a bag says how wide the bag is: hidden, not thick (one before both thighs of a broad person: 2.6, not 1.7).
+         * ⚠ Only where it ENDS there: a bag narrower than the limbs hides nothing. A [leg] whose skirt's hem is behind the bag ends on the skirt.
+         */
+        fun past(a: V, dir: V, m: BooleanArray, leg: Boolean): Double {
+            val n = run(a, dir, .35 * trunkLen, m)
+            if (labels == null || n.isNaN()) return n
+            val q = a + dir * max(0.0, n - .01 * tall)
+            return if (bag(q) || leg && veiled && labels.at(CLOTH, cell(q.x, w), cell(q.y, h)) > .5) Double.NaN else n
+        }
         /** ⭐ Two sides of one body: one more than 1.6 times the other is a misreading (a leak, a bag, hair), the thinner one counts. */
         fun two(v: List<Double>): Double {
             val seen = v.filter { !it.isNaN() }
@@ -368,7 +382,7 @@ object BodyMeasure {
             val m = own(bones)
             return two(bones.filter { (a, b) -> good[a] && good[b] }.map { (a, b) ->
                 val out = outward(a, b, middle)
-                median(ts.map { t -> run(at[a].to(at[b], t), out, .35 * trunkLen, m) })
+                median(ts.map { t -> past(at[a].to(at[b], t), out, m, a > 7) })
             })
         }
         r[Part.UPPER_ARM_R] = limb(UPPER_ARMS, neck, .45, .6, .75)
@@ -404,10 +418,14 @@ object BodyMeasure {
             for (i in 0 until 37) {
                 val v = .2 + i * .05
                 val a = leg(legs[0], v); val b = leg(legs[1], v)
-                val q = (0 until 7).map { k -> a.to(b, .25 + k * .5 / 6).let { cell(it.x, w) to cell(it.y, h) } }
-                if (q.count { (x, y) -> on(x, y) } / 7.0 < .8 || q.count { (x, y) -> labels.at(CLOTH, x, y) > labels.at(LEGS, x, y) } / 7.0 < .7) break
+                val all = (0 until 7).map { k -> a.to(b, .25 + k * .5 / 6).let { cell(it.x, w) to cell(it.y, h) } }
+                // ⚠ Behind a bag nothing is known, neither cloth nor legs.
+                val q = all.filter { (x, y) -> labels.at(BAG, x, y) <= .5 }
+                if (q.size < 3) { veiled = true; continue }
+                if (q.count { (x, y) -> on(x, y) } / q.size.toDouble() < .8 || q.count { (x, y) -> labels.at(CLOTH, x, y) > labels.at(LEGS, x, y) } / q.size.toDouble() < .7) break
                 hem = v
             }
+            if (hem >= .35) veiled = false
             if (hem >= .35) for (v in generateSequence(.25) { it + .25 }.takeWhile { it < hem }.toList() + hem) {
                 val m = leg(legs[0], v).to(leg(legs[1], v), .5)
                 val n = listOf(V(1.0, 0.0), V(-1.0, 0.0)).map { beside(m, it, run(m, it, 1.2 * trunkLen), .45 * joint) }.filter { !it.isNaN() }
@@ -421,12 +439,17 @@ object BodyMeasure {
         // ⚠ What was read with that room may be a cape. More than 1.5 times as thick as the middle of the limbs whose clothes are known (each against the plain
         // figure's): the room is taken back, and the picture is read, or refused, without it.
         // No limb known (a whole costume): the trunk, which never gets room, is the measure (a cape gave slim people thighs of 2.3). Not even that: no room.
+        // ⭐ There a limb up to twice the trunk is held to 1.5 times instead: a very broad person's arms lie just over it, and without the room they were cut off
+        // or the drawing refused.
         if (free.isNotEmpty()) {
             val limbs = listOf(Triple(UPPER_ARMS, Part.UPPER_ARM_R, .0273), Triple(FOREARMS, Part.FOREARM_R, .0225), Triple(THIGHS, Part.THIGH_R, .0351), Triple(SHINS, Part.SHIN_R, .0310))
             val (unknown, known) = limbs.map { (b, part, plain) -> b.any { it in free } to r[part.ordinal] / plain }.partition { it.first }
-            val usual = median(known.map { it.second }).takeIf { !it.isNaN() }
+            val seenLimbs = median(known.map { it.second })
+            val usual = seenLimbs.takeIf { !it.isNaN() }
                 ?: median(listOf(Part.CHEST to .0967, Part.WAIST to .0804, Part.HIP_WIDTH to .1053).map { (part, plain) -> r[part.ordinal] / plain })
-            if (usual.isNaN() || unknown.any { it.second > 1.5 * usual }) return read(p, outline, w, h, labels, false)
+            if (seenLimbs.isNaN() && !usual.isNaN() && unknown.none { it.second > 2 * usual }) {
+                for ((_, part, plain) in limbs) if (r[part.ordinal] > 1.5 * usual * plain) r[part.ordinal] = 1.5 * usual * plain
+            } else if (usual.isNaN() || unknown.any { it.second > 1.5 * usual }) return read(p, outline, w, h, labels, false)
         }
 
         /**
@@ -438,9 +461,9 @@ object BodyMeasure {
                 val out = outward(a, b, middle)
                 median(ts.map { t ->
                     val q = at[a].to(at[b], t)
-                    val n = run(q, out, .35 * trunkLen, m)
-                    if (a in intArrayOf(8, 11) && beside(q, out, n, 0.0) < n) Double.NaN
-                    else run(q, out * -1.0, .35 * trunkLen, m).let { i -> if (i < 1.6 * n) (n + i) / 2 else n }
+                    val n = past(q, out, m, a > 7)
+                    if (n.isNaN() || a in intArrayOf(8, 11) && beside(q, out, n, 0.0) < n) Double.NaN
+                    else past(q, out * -1.0, m, a > 7).let { i -> if (i < 1.6 * n) (n + i) / 2 else n }
                 })
             })
         }
@@ -459,6 +482,58 @@ internal object Masks {
 
     /** …and smaller. ⚠ The picture's edge takes nothing away, as in OpenCV. */
     fun shrunk(m: BooleanArray, w: Int, h: Int, r: Int): BooleanArray = spread(m, w, h, r, false)
+
+    /** [m] larger by a disc of [r] pixels, OpenCV's `MORPH_ELLIPSE` of 2r + 1. */
+    fun round(m: BooleanArray, w: Int, h: Int, r: Int): BooleanArray {
+        // Half the disc's width at each row off its middle.
+        val half = IntArray(2 * r + 1) { Math.rint(r * kotlin.math.sqrt((r * r - (it - r) * (it - r)) * (1.0 / maxOf(1, r * r)))).toInt() }
+        // Every run of a row, widened, counted into the rows it reaches: +1 where it begins, -1 after its end.
+        val edge = IntArray((w + 1) * h)
+        for (y in 0 until h) {
+            var x = 0
+            while (x < w) {
+                if (!m[y * w + x]) { x++; continue }
+                val from = x
+                while (x < w && m[y * w + x]) x++
+                for (i in half.indices) {
+                    val row = y + i - r
+                    if (row !in 0 until h) continue
+                    edge[row * (w + 1) + maxOf(0, from - half[i])]++
+                    edge[row * (w + 1) + minOf(w, x + half[i])]--
+                }
+            }
+        }
+        val out = BooleanArray(m.size)
+        for (y in 0 until h) { var n = 0; for (x in 0 until w) { n += edge[y * (w + 1) + x]; out[y * w + x] = n > 0 } }
+        return out
+    }
+
+    /** …and smaller by it. ⚠ The picture's edge takes nothing away, as in OpenCV. */
+    fun roundOff(m: BooleanArray, w: Int, h: Int, r: Int): BooleanArray =
+        round(BooleanArray(m.size) { !m[it] }, w, h, r).also { for (i in it.indices) it[i] = !it[i] }
+
+    /** Which piece each pixel of [m] belongs to, from 1 (0: none), and the pieces' sizes. [corners]: pixels that touch at a corner hang together. */
+    fun pieces(m: BooleanArray, w: Int, h: Int, corners: Boolean): Pair<IntArray, IntArray> {
+        val id = IntArray(m.size)
+        val sizes = arrayListOf(0)
+        val stack = IntArray(m.size)
+        for (s in m.indices) {
+            if (!m[s] || id[s] != 0) continue
+            val n = sizes.size
+            var top = 0; var count = 0
+            stack[top++] = s; id[s] = n
+            while (top > 0) {
+                val i = stack[--top]; count++
+                val x = i % w; val y = i / w
+                for (yy in maxOf(0, y - 1)..minOf(h - 1, y + 1)) for (xx in maxOf(0, x - 1)..minOf(w - 1, x + 1)) {
+                    val j = yy * w + xx
+                    if (m[j] && id[j] == 0 && (corners || xx == x || yy == y)) { id[j] = n; stack[top++] = j }
+                }
+            }
+            sizes += count
+        }
+        return id to sizes.toIntArray()
+    }
 
     /** A pixel takes [value] when any within [r] has it: along the rows, then down the columns. */
     private fun spread(m: BooleanArray, w: Int, h: Int, r: Int, value: Boolean): BooleanArray {

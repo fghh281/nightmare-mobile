@@ -1,4 +1,6 @@
 ﻿import java.text.SimpleDateFormat
+import java.nio.file.Files
+import java.util.Collections
 import java.util.Date
 import java.util.Properties
 
@@ -60,10 +62,19 @@ android {
         // a minor bump per push, which is what the rule exists to stop. The
         // minor moves only when a release is called a release. âš  versionCode
         // stays a plain incrementing integer; Android requires that.
-        versionCode = 817
-        versionName = "1.6.492"
+        versionCode = 835
+        versionName = "1.6.501"
         // ⭐ Which build the logs name ([com.abrah.nightmare.ErrorReport.storeName]). ⚠ The other build flavour sets its own over this one.
         buildConfigField("boolean", "PLAY", "false")
+        // A trial build for our own phone (-PengineTry, vlm/EngineTry.kt): it may load a text engine that is not published. Never a release:
+        // with it, anybody with a cable could run their own code as the app. Its name says which build it is, and its code is one lower, so
+        // the release of the same commit installs over it.
+        val engineTry = project.hasProperty("engineTry")
+        buildConfigField("boolean", "ENGINE_TRY", engineTry.toString())
+        if (engineTry) {
+            versionNameSuffix = "-enginetry"
+            versionCode = versionCode!! - 1
+        }
         // ⭐ Downloads hold Android's own transfer job on Android 14 and newer ([com.abrah.nightmare.DownloadJob]). false: the service everywhere, as before 1.6.489.
         buildConfigField("boolean", "TRANSFER_JOB", "true")
         ndk { abiFilters += "arm64-v8a" }
@@ -182,6 +193,10 @@ android {
 
     // The unit tests compile the build's own guard (StagedLibsTest).
     sourceSets.getByName("test").java.srcDir(rootProject.file("buildSrc/src/main/java"))
+
+    // The app's own languages only: its libraries bring about 80 more, 0.8 MB that Android wants unpacked in the APK (measured on 1.6.493).
+    // ⚠ Every form of Chinese by name: the libraries tell them apart, and "zh" alone drops theirs. Keep in step with res/xml/locales_config.xml.
+    androidResources { localeFilters += listOf("en", "ja", "ko", "ru", "zh", "zh-rCN", "zh-rHK", "zh-rTW") }
 
     testOptions {
         unitTests {
@@ -324,6 +339,24 @@ tasks.configureEach {
     if (name.startsWith("lintVital") && name.contains("Dev")) enabled = false
 }
 
+// ⭐ The tests' own temp folder, one per worktree, emptied before and after a run (2026-12-31). Conscrypt unpacks a 2.7 MB DLL in every test
+// JVM and Windows refuses to delete it while it is loaded: 3,500 copies, 9 GB, lay in %TEMP%, and C: was full again and again.
+// Under the system's temp folder and not in build/: Robolectric names folders after the test, and the paths must stay short on Windows.
+val testTemp = File(System.getProperty("java.io.tmpdir"), "nm-tests/${rootDir.name}-${Integer.toHexString(rootDir.path.hashCode())}")
+
+/** ⚠ [dir] is internal: a path of this worktree as an input would end the build cache's hits between worktrees. */
+class TestTemp(@get:Internal val dir: File) : CommandLineArgumentProvider {
+    override fun asArguments() = listOf("-Djava.io.tmpdir=${dir.path}")
+}
+
+/** ⚠ Never follows a link (`File.deleteRecursively` does, and SharedFilesTest makes some). A file in use stays until the next run. */
+fun emptyTestTemp() {
+    if (!testTemp.exists()) return
+    Files.walk(testTemp.toPath()).use { all ->
+        all.sorted(Collections.reverseOrder()).forEach { runCatching { Files.delete(it) } }
+    }
+}
+
 // ⭐⭐ The unit suite in PARALLEL JVMs that are RECYCLED (2026-10-14). One JVM running every class let
 // something build up (no single class does it: a bisect over the 54 suspects found none alone) until
 // Compose never went idle, and 22 later Compose tests each sat out Espresso's 60 s timeout: 28 minutes
@@ -331,8 +364,12 @@ tasks.configureEach {
 // use the cores (16 GB PC: ~1 GB each beside the 4 GB daemon). `FastIdle` caps any hang at 5 s.
 // `-PtestOrder` logs each class as it starts: the way to bisect the next leak.
 tasks.withType<Test>().configureEach {
+    jvmArgumentProviders.add(TestTemp(testTemp))
+    doFirst { runCatching { emptyTestTemp() }; testTemp.mkdirs() }
     maxParallelForks = 3
-    forkEvery = 30
+    // ⭐ 28: `tools/test_lanes.py` fills each JVM with classes of one graphics mode, and at 28 both kinds fit with at most 8 Compose classes in
+    // each. ⚠ It reads this number: after a change here run it again, or lanes.txt mixes the modes.
+    forkEvery = 28
     // ⭐ 2026-12-17, one A/B each on a 55-class run: C1 only (no C2 compile threads, the JVMs live ~60 s and spend it
     // loading classes) 118 s to 102 s; no bytecode verification (a Robolectric sandbox defines thousands of classes
     // through its own loader, and each is verified) 102 s to 93 s.
@@ -348,14 +385,8 @@ tasks.withType<Test>().configureEach {
     )) inputs.dir(dir).withPropertyName("read.$name").withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
-// ⭐⭐ `ResultsFullscreenTest` runs in its OWN JVM, after the main unit tests. It
-// composes the real `HarnessScreen` (sheet window, view model, viewer Dialog), and
-// in the shared JVM something it starts outlived it: later Compose classes failed
-// "Compose did not get idle" in the full suite only (2026-10-01). Isolated, it
-// still runs on every `testDebugUnitTest` / `verifyRoborazziDebug`.
 afterEvaluate {
     val base = tasks.named<Test>("testDebugUnitTest")
-    base.configure { filter { excludeTestsMatching("*ResultsFullscreenTest") } }
 
     // ⭐ The jars before the four class folders (2026-12-25): a Robolectric sandbox looks up every one of its thousands of
     // library classes on this path itself, and asked Windows for a file in each folder first.
@@ -367,13 +398,17 @@ afterEvaluate {
     // ⭐⭐ The ORDER the classes reach the test JVMs (2026-12-17). Gradle gives class number k to worker (k mod 3), fixed in
     // advance, not to whichever worker is free: in the alphabetical order one worker was left with the heavy Compose
     // classes and the other two idle for the last 100 s of a 323 s run. `tools/test_lanes.py` writes `src/test/lanes.txt`
-    // from a run's own per-class times (balanced workers, Robolectric classes spread evenly so no 30-class JVM holds more
-    // than its share); this copies the compiled classes into one directory per rank, in that order, for Gradle to scan.
+    // from a run's own per-class times (balanced workers, and in each JVM classes of one graphics mode only, so it builds
+    // one Android and not two); this copies the compiled classes into one directory per rank, in that order, for Gradle to scan.
     // A class missing from the list still runs (last). Refresh the list after adding or slowing many classes:
     // `python tools/test_lanes.py --check` fails when more than 10 are missing.
+    // ⭐⭐ `ResultsFullscreenTest` is the LAST class of all, whatever the list says. It composes the real `HarnessScreen` (sheet window,
+    // view model, viewer Dialog), and something it starts outlived it: later Compose classes in its JVM failed "Compose did not get
+    // idle" (2026-10-01). It had a task and a JVM of its own for that, 48 s after everything else. Behind the last class no other
+    // follows in its JVM; [FastIdle] fails one that does.
     val lanes = file("src/test/lanes.txt")
-    if (lanes.exists()) {
-        val order = lanes.readLines().filter { it.isNotBlank() && !it.startsWith("#") }
+    run {
+        val order = if (lanes.exists()) lanes.readLines().filter { it.isNotBlank() && !it.startsWith("#") } else emptyList()
         val rank = order.withIndex().associate { (i, name) -> name to i }
         val laneRoot = layout.buildDirectory.dir("test-lanes")
         val compiled = base.get().testClassesDirs
@@ -383,43 +418,51 @@ afterEvaluate {
             includeEmptyDirs = false
             eachFile {
                 val outer = relativePath.pathString.removeSuffix(".class").substringBefore('$').replace('/', '.')
-                relativePath = RelativePath(true, "%04d".format(rank[outer] ?: order.size), *relativePath.segments)
+                relativePath = RelativePath(true, "%04d".format(if (outer.endsWith(".ResultsFullscreenTest")) order.size + 1 else rank[outer] ?: order.size), *relativePath.segments)
             }
         }
         base.configure {
-            testClassesDirs = files((0..order.size).map { laneRoot.get().dir("%04d".format(it)).asFile }).builtBy(laned)
+            testClassesDirs = files((0..order.size + 1).map { laneRoot.get().dir("%04d".format(it)).asFile }).builtBy(laned)
         }
     }
     // ⭐ A full run's per-class times outlive the next filtered run (2026-12-24): a `--tests` rerun replaces the XML
     // folder with its few classes, and the full run's times, which `tools/test_lanes.py` needs, were lost. Each run of
     // 200+ classes, passed or not, is copied to build/test-times/<when>/; the newest 3 are kept. A finalizer, so the
     // test task itself stays as it was (cacheable), and it does nothing when the tests were up to date.
+    // ⭐ The PC's clock, free RAM and Defender beside them (`tools/test_load.ps1`): the same code has taken 71 s and 13 min here, and
+    // without this nobody could say afterwards whether it was the tests or the machine. Windows only; it never fails a run.
+    val load = layout.buildDirectory.file("test-load.csv").get().asFile
+    val sampler = rootProject.file("tools/test_load.ps1")
+    var sampling: Process? = null
+    base.configure {
+        doFirst {
+            load.delete()
+            if (System.getProperty("os.name").startsWith("Windows")) runCatching {
+                sampling = ProcessBuilder(
+                    "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", sampler.path,
+                    "-Out", load.path, "-Parent", ProcessHandle.current().pid().toString(),
+                ).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
+            }
+        }
+    }
     val keepTimes = tasks.register("keepTestTimes") {
         val xmlDir = base.get().reports.junitXml.outputLocation
         val keptTimes = layout.buildDirectory.dir("test-times")
         doLast {
+            runCatching { emptyTestTemp() }
+            val sampled = sampling != null
+            sampling?.destroy()
+            sampling = null
             val xmls = xmlDir.get().asFile.listFiles().orEmpty().filter { it.name.startsWith("TEST-") && it.name.endsWith(".xml") }
             if (xmls.size >= 200) {
                 val root = keptTimes.get().asFile
                 val into = File(root, SimpleDateFormat("yyyyMMdd-HHmmss").format(Date()))
                 into.mkdirs()
                 xmls.forEach { it.copyTo(File(into, it.name), overwrite = true) }
+                if (sampled && load.exists()) load.copyTo(File(into, "load.csv"), overwrite = true)
                 root.listFiles().orEmpty().filter { it.isDirectory }.sortedByDescending { it.name }.drop(3).forEach { it.deleteRecursively() }
             }
         }
     }
     base.configure { finalizedBy(keepTimes) }
-    val isolated = tasks.register<Test>("testResultsFullscreen") {
-        val b = base.get()
-        testClassesDirs = b.testClassesDirs
-        classpath = b.classpath
-        jvmArgumentProviders.addAll(b.jvmArgumentProviders)
-        jvmArgs(b.jvmArgs ?: emptyList<String>())
-        systemProperties(b.systemProperties)
-        javaLauncher.set(b.javaLauncher)
-        dependsOn(b.dependsOn)
-        mustRunAfter(b)
-        filter { includeTestsMatching("*ResultsFullscreenTest") }
-    }
-    base.configure { finalizedBy(isolated) }
 }

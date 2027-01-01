@@ -89,8 +89,13 @@ object Prefs {
         // that was here before never sees it, whatever its settings say: an update must not change anybody's model.
         val fresh = freshInstall(context)
         if (!p.contains(KEY_START_MODEL)) p.edit().putBoolean(KEY_START_MODEL, fresh && !p.contains(KEY_VIEW)).apply()
-        startModelAsk = fresh && p.getBoolean(KEY_START_MODEL, false)
+        // ⭐ …but a phone without a usable NPU had nothing to be asked until SD 1.5 came for its CPU and GPU: once, an update too, and only
+        // while no model is on it ([HarnessViewModel.startOffer]).
+        startModelAsk = fresh && p.getBoolean(KEY_START_MODEL, false) || DeviceProbe.noNpu() && !p.contains(KEY_START_NO_NPU)
         hideChat = p.getBoolean(KEY_HIDE_CHAT, false)
+        defaultZoom = p.getString(KEY_DEFAULT_ZOOM, null).let { n -> com.abrah.nightmare.ui.DefaultZoom.entries.find { it.name == n } } ?: DEFAULT_ZOOM
+        com.abrah.nightmare.canvas.CanvasText.size = p.getString(KEY_CANVAS_TEXT, null).let { n -> com.abrah.nightmare.canvas.CanvasTextSize.entries.find { it.name == n } } ?: com.abrah.nightmare.canvas.CanvasTextSize.NORMAL
+        if (p.contains(OLD_KEY_DEFAULT_ZOOM)) p.edit().remove(OLD_KEY_DEFAULT_ZOOM).apply()
         moreOptionsOpen = p.getBoolean(KEY_MORE_OPTIONS, false)
         samplingOpen = p.getBoolean(KEY_SAMPLING_OPEN, false)
         postOpen = p.getBoolean(KEY_POST_OPEN, false)
@@ -217,6 +222,11 @@ object Prefs {
     private const val KEY_VIEW = "default_view"
     private const val KEY_NODES_VERTICAL = "nodes_vertical"
     private const val KEY_HIDE_CHAT = "hide_chat"
+    private const val KEY_DEFAULT_ZOOM = "default_view_size"
+    private const val KEY_CANVAS_TEXT = "advanced_view_text"
+
+    /** ⚠ The zoom before it began at 80 % (Abraham, 2026-12-30: "reset everyones default zoom to 80 percent"), removed at [load] and read by nothing. */
+    internal const val OLD_KEY_DEFAULT_ZOOM = "default_view_zoom"
     private const val KEY_MORE_OPTIONS = "more_options_open"
     private const val KEY_SAMPLING_OPEN = "sampling_open"
     private const val KEY_NEGATIVE_OPEN = "negative_open"
@@ -241,10 +251,12 @@ object Prefs {
 
     fun startModelAnswered(context: Context) {
         startModelAsk = false
-        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(KEY_START_MODEL, false).apply()
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(KEY_START_MODEL, false)
+            .apply { if (DeviceProbe.noNpu()) putBoolean(KEY_START_NO_NPU, true) }.apply()
     }
 
     private const val KEY_START_MODEL = "start_model_ask"
+    private const val KEY_START_NO_NPU = "start_model_no_npu_asked"
 
     /** ⚠ Android's own record: an update moves `lastUpdateTime` and never `firstInstallTime`. */
     private fun freshInstall(context: Context): Boolean = runCatching {
@@ -263,6 +275,24 @@ object Prefs {
     /** ⭐ Chat taken off the view button (the user, 2026-10-13): Default and Advanced only. */
     @Volatile var hideChat: Boolean = false
         private set
+
+    /** ⭐ Where everybody starts (Abraham, 2026-12-30: "88, not 80"): 88 % in ONE column, which every phone and font has. */
+    private val DEFAULT_ZOOM = com.abrah.nightmare.ui.DefaultZoom.P88
+
+    /** ⭐ How much the Default view fits: one for the app, it is about the person's eyes and not the flow. */
+    @Volatile var defaultZoom = DEFAULT_ZOOM
+        private set
+
+    fun setDefaultZoom(context: Context, value: com.abrah.nightmare.ui.DefaultZoom) {
+        defaultZoom = value
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString(KEY_DEFAULT_ZOOM, value.name).apply()
+    }
+
+    /** ⭐ How large the Advanced view's texts are. */
+    fun setCanvasText(context: Context, value: com.abrah.nightmare.canvas.CanvasTextSize) {
+        com.abrah.nightmare.canvas.CanvasText.size = value
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString(KEY_CANVAS_TEXT, value.name).apply()
+    }
 
     fun setHideChat(context: Context, value: Boolean) {
         hideChat = value
@@ -424,9 +454,14 @@ object Prefs {
         if (downloadBase == HF_ORIGIN || !url.startsWith(HF_ORIGIN)) url
         else downloadBase + url.removePrefix(HF_ORIGIN)
 
-    /** ⚠ Trailing slash guaranteed; blank falls back to the default. */
+    /** ⭐ An address typed without "https://" gets it: without one every download failed with Java's "no protocol". */
+    // ⚠ A whole address pasted behind the field's own "https://" has two: the last one is the person's.
+    internal fun withScheme(value: String, scheme: String = "https"): String =
+        value.trim().replace(Regex("^(?:https?://)+(?=https?://)", RegexOption.IGNORE_CASE), "").let { if (it.isEmpty() || "://" in it) it else "$scheme://$it" }
+
+    /** ⚠ Trailing slash and scheme guaranteed; blank falls back to the default. */
     private fun normalise(value: String): String {
-        val t = value.trim()
+        val t = withScheme(value)
         if (t.isEmpty()) return HF_ORIGIN
         return if (t.endsWith("/")) t else "$t/"
     }
@@ -507,6 +542,10 @@ object Prefs {
 
     /** ⭐ The RAM readout shows the chip's temperatures, CPU, GPU and NPU ([ChipTemps], GitHub #78), not the battery's. */
     const val KEY_CHIP_TEMPS = "chip_temps"
+
+    /** ⭐ The Run bar shows the free RAM, and the battery's temperature ([com.abrah.nightmare.canvas.BarShows]). Off until switched on there (the user, 2026-12-30). */
+    const val KEY_BAR_RAM = "bar_ram"
+    const val KEY_BAR_BATTERY = "bar_battery"
 
     /** ⚠ [KEY_CHIP_TEMPS] held in memory, as [heatPause]. */
     @Volatile var chipTemps: Boolean = false
@@ -678,6 +717,8 @@ object Prefs {
         val heatPause: Boolean = false,
         val runSound: Boolean = false,
         val chipTemps: Boolean = false,
+        val barRam: Boolean = false,
+        val barBattery: Boolean = false,
         val ditGpu: Boolean = false,
         val v69Npu: Boolean = false,
         val ditSpectrum: Boolean = false,
@@ -710,6 +751,8 @@ object Prefs {
             heatPause = read(KEY_HEAT_PAUSE, false),
             runSound = read(KEY_RUN_SOUND, false),
             chipTemps = read(KEY_CHIP_TEMPS, false),
+            barRam = read(KEY_BAR_RAM, false),
+            barBattery = read(KEY_BAR_BATTERY, false),
             // ⭐ The route's own answer, so the switch cannot read off on a phone whose Auto is on the GPU.
             ditGpu = DitGpu.switchOn(),
             v69Npu = read(KEY_V69_NPU, true),
@@ -737,7 +780,19 @@ object Prefs {
         if (key == KEY_HEAT_PAUSE) heatPause = on
         if (key == KEY_RUN_SOUND) runSound = on
         if (key == KEY_CHIP_TEMPS) chipTemps = on
-        if (key == KEY_DIT_GPU) { ditGpu = on; ditGpuSetByHand = true }
+        if (key == KEY_DIT_GPU) {
+            // ⭐ On again where the chip has it on by itself is the default again, not a pick by hand: off and on left Klein 4B on
+            // the GPU for good ([DitRoute.npuFirst]) beside a switch that looked as before (the owner's call, 2026-12-30).
+            ditGpuSetByHand = false
+            val byItself = ditGpuDefault()
+            if (on && (byItself || DitGpu.noHmxDefault(DeviceProbe.caps()))) {
+                ditGpu = byItself
+                context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().remove(key).apply()
+                return
+            }
+            ditGpu = on
+            ditGpuSetByHand = true
+        }
         if (key == KEY_V69_NPU) v69Npu = on
         if (key == KEY_DIT_SPECTRUM) ditSpectrum = on
         if (key == KEY_DIT_INT8_HMX) ditInt8Hmx = on
@@ -772,6 +827,22 @@ object Prefs {
     /** ⭐ The switch is off but this phone runs SDXL in low RAM mode anyway: the run log says so. */
     fun sdxlLowRamOverridden(context: Context): Boolean =
         !lowRam(context).sdxl && forcesSdxlLowRam(totalRam(context))
+}
+
+/**
+ * ⭐ Which resident backend a Settings switch binds at launch: the ones let go when it is flipped. ⚠ Heat pause binds none: it is
+ * read per render, and falling through to Anima's case stopped a resident Anima backend for nothing (until 2026-10-31).
+ */
+internal fun ModelSpec.takesAtLaunch(key: String): Boolean = when (key) {
+    // ⚠ The two families [Prefs.lowRamFor] reads it for: a loaded Swap model kept running without it.
+    Prefs.KEY_SDXL_LOWRAM -> family == Family.SDXL || family == Family.SDXL_SWAP
+    Prefs.KEY_WAN_STREAM -> family == Family.WAN
+    Prefs.KEY_ANIMA_LOWRAM, Prefs.KEY_ANIMA_SEQ_DIT -> family == Family.ANIMA
+    // ⭐ Spectrum is a launch variable of the Anima DiT ([BackendProcess.ditSpeedEnv]).
+    Prefs.KEY_DIT_SPECTRUM -> family in BackendProcess.SPECTRUM_FAMILIES
+    // ⭐ The GPU route ([DitGpu]) changes the engine variant, the build and the launch env of every DiT.
+    Prefs.KEY_DIT_GPU, Prefs.KEY_V69_NPU, Prefs.KEY_DIT_INT8_HMX -> isDit
+    else -> false
 }
 
 /**

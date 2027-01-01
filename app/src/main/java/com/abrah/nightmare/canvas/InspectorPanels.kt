@@ -51,7 +51,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.offset
 import androidx.compose.material3.Surface
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -139,6 +138,9 @@ import com.abrah.nightmare.ui.NoteTextStyle
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Card
@@ -158,6 +160,8 @@ internal data class EditorTile(
     val empty: Boolean = false,
     /** ⭐ Nothing to show until something is downloaded, which its tab offers: the download arrow, not a grey slot that reads as still drawing. */
     val waits: Boolean = false,
+    /** ⭐ Its picture's own shape, narrower or flatter than the row's ([tileShape]); null: the row's. */
+    val aspect: Float? = null,
     /**
      * ⭐ Why this model cannot use it ([com.abrah.nightmare.ModelFeatures.missingReason]):
      * the tile is drawn dimmed and its tab shows this sentence instead of [panel].
@@ -221,25 +225,31 @@ internal fun InpaintEditors(
     // ⚠⚠ Keyed on the NODE: the inspector can now switch node under this
     // composable ([NodeStrip]), and an unkeyed `remember` would leave the
     // popup open on the node you just left, showing the new node's picture.
-    var open by remember(node.id) { mutableStateOf<Int?>(inlineTab) }
+    // ⭐ The page's, as the window is ([OnPage]): turned, this row is built anew.
+    var open by rememberOnPage(node.id, "pictures open") { mutableStateOf<Int?>(inlineTab) }
     // ⚠ Keyed on the COUNT: fires once per request, not on every recomposition.
     // ⚠⚠ …and once per request across the page leaving composition too. The request stays in the
     // state after it is honoured, and the Nodes list and the pager compose a page afresh when it
     // scrolls back in: folding the Output's Post-processing pulled the inpaint page back into view
     // and reopened Crop/Mask (reported 2026-10-23). Saveable, so the lazy page's state holder keeps
     // it; the count never repeats (`HarnessViewModel.cropSerial`).
-    var honoured by androidx.compose.runtime.saveable.rememberSaveable(node.id) { mutableStateOf(0) }
+    // ⚠ The screen's memory where there is one ([LocalCropHonoured]): this one goes with its row, and one column made two is another row.
+    val own = androidx.compose.runtime.saveable.rememberSaveable(node.id) { androidx.compose.runtime.mutableIntStateOf(0) }
+    var honoured by LocalCropHonoured.current ?: own
     if (openCrop != null) LaunchedEffect(openCrop) {
         if (openCrop != honoured) {
             honoured = openCrop
             open = if (paints) openTab else 0
         }
     }
-    val rect = cropRectOf(node)
+    // ⭐ A video node's crop as the run cuts it ([clipCut]).
+    val (cutParams, outSize0) = photo?.let { clipCut(node, type, node.params, it.width, it.height) } ?: (node.params to framingOutSize(node, type))
+    val (outW0, outH0) = outSize0
+    val cut = node.copy(params = cutParams)
+    val rect = cropRectOf(cut)
     val ops = com.abrah.nightmare.MaskNode.opsOf(node.type, node.params).orEmpty()
     val grow = node.params["grow"]
     val feather = node.params["feather"]
-    val (outW0, outH0) = framingOutSize(node, type)
     val pad = effectivePad(node, type)
     // ⚠⚠ Keyed on the render SIZE and the padding too — keyed on the photo and
     // rect alone, a resolution change left both previews at the old shape.
@@ -297,10 +307,15 @@ internal fun InpaintEditors(
         padding?.let { com.abrah.nightmare.MaskRaster.paintPadding(out, it, PADDING_ALPHA) }
         return out.asImageBitmap()
     }
+    val keep = keptRectOf(cut, type)
+    val keptW = if (outW0 > 0) keep.w / rect.w * outW0 else keep.w * (photo?.width ?: 1)
+    val keptH = if (outH0 > 0) keep.h / rect.h * outH0 else keep.h * (photo?.height ?: 1)
+    // ⭐ The shape of what comes back, where that is not the frame's: the Crop tile's, and the ControlNet one's cut like it.
+    val keptAspect = if (photo == null || keep == rect) null else keptW / keptH.coerceAtLeast(1f)
     // ⚠ ONE pass for both tiles: the mask is drawn over the crop, and two
     // passes chained through state landed a frame apart.
     val tiles2 = rememberOffMain(
-        node.id, "tiles", photo, objectCuts, rect, outW0, outH0, pad,
+        node.id, "tiles", photo, objectCuts, rect, keep, outW0, outH0, pad,
         ops, grow, feather, parsed, tapped, objectsRaw, picture,
     ) {
         val src = photo?.asAndroidBitmap() ?: return@rememberOffMain null
@@ -308,6 +323,12 @@ internal fun InpaintEditors(
         val scale = (THUMB_MAX_EDGE.toFloat() / maxOf(outW0, outH0, 1)).coerceAtMost(1f)
         val outW = (outW0 * scale).toInt().coerceAtLeast(1)
         val outH = (outH0 * scale).toInt().coerceAtLeast(1)
+        // ⭐ Where the bars are cut from the result the preview has none either ([keptRectOf]).
+        if (keep != rect) {
+            val (tw, th) = thumbSize(keptW, keptH)
+            val part = CropNode.render(shown, keep.x, keep.y, keep.w, keep.h, tw, th, pad).first
+            return@rememberOffMain part to part.asImageBitmap()
+        }
         val crop = CropNode.render(shown, rect.x, rect.y, rect.w, rect.h, outW, outH, pad).first
         crop to maskTileOver(crop, src)
     }
@@ -339,7 +360,7 @@ internal fun InpaintEditors(
         if (outW0 > 0 && outH0 > 0) outW0.toFloat() / outH0
         else framed?.let { it.width.toFloat() / it.height.coerceAtLeast(1) } ?: 1f
     val tiles = buildList {
-        if (photo != null) add(EditorTile(stringResource(R.string.crop), framed?.asImageBitmap(), panel = cropPanel))
+        if (photo != null) add(EditorTile(stringResource(R.string.crop), framed?.asImageBitmap(), aspect = keptAspect, panel = cropPanel))
         if (paints && photo != null) add(EditorTile(stringResource(R.string.inspector_mask), masked, panel = maskPanel))
         if (paints && photo != null) draw?.let { add(it) }
         // ⚠⚠ Not on SD 1.5 Swap: there the `reference` picture is IP-Adapter's,
@@ -347,10 +368,10 @@ internal fun InpaintEditors(
         // one picture read as two inputs (reported 2026-10-01).
         if (pair != null) addAll(pair)
         else if (refPhoto != null && ip == null) add(EditorTile(stringResource(R.string.inspector_reference), refFramed, panel = refPanel))
-        control?.let { add(it) }
+        control?.let { add(it.copy(aspect = keptAspect)) }
         ip?.let { add(it) }
     }
-    if (tiles.isEmpty()) return
+    if (tiles.isEmpty()) return OffPage(node.id, "pictures")
     val tabs = tiles.filter { it.onTap == null }
     val labels = tabs.map { it.label }
     // ⭐⭐ A tile with a picture is as tall as its picture; one still EMPTY is a line of one control's height (the user, 2026-12-28:
@@ -372,18 +393,21 @@ internal fun InpaintEditors(
     // the empty ones take a picture's own share, name above a plus; where even that is too narrow they go below.
     val lines = filled.size <= empty.size || wide >= 80.dp * filled.size + 12.dp * filled.size + 120.dp
     val beside = lines || (wide - 12.dp * filled.size) / (filled.size + 1) >= 78.dp
+    // ⭐ One size for the names ABOVE the boxes, headings like Steps and Denoise; the name inside an empty box's button fits itself.
+    // ⚠ By who stands in the row now: one that left it must not hold the others small.
+    val rowNames = remember(filled.map { it.label }, if (beside && !lines) empty.map { it.label } else null) { NameSizes() }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         filled.forEach { tile ->
             Column(
                 // ⚠ Dimmed, never removed (`docs/UI.md` §8.18): still tappable — it opens on the reason.
-                Modifier.weight(1f).then(if (tile.unavailable != null) Modifier.alpha(0.38f) else Modifier),
+                // ⭐ A narrow picture takes only its own width: the next one stands right beside it, no hole between them.
+                Modifier.weight(1f, fill = tile.aspect == null).then(if (tile.unavailable != null) Modifier.alpha(0.38f) else Modifier),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(tile.label, style = MaterialTheme.typography.titleSmall)
+                TileName(tile.label, row = rowNames)
                 // ⚠ An empty slot of the SAME shape while the thumbnail is
                 // drawn, so the row does not jump when it lands.
                 val thumbModifier = Modifier
-                        .fillMaxWidth()
                         // ⭐ The RESOLUTION's shape, not a fixed strip (2026-09-17),
                         // and the SAME shape for every tile in the row.
                         //
@@ -395,7 +419,7 @@ internal fun InpaintEditors(
                         // was changed for. The shape it is sent at is stated in
                         // its own editor, which is where that promise belongs;
                         // `ContentScale.Fit` letterboxes it here.
-                        .aspectRatio(outAspect)
+                        .tileShape(outAspect, tile.aspect)
                         .clip(RoundedCornerShape(10.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                         .clickable { openTile(tile) }
@@ -416,7 +440,7 @@ internal fun InpaintEditors(
             if (filled.size <= empty.size) Modifier.weight(empty.size.toFloat()) else if (lines) Modifier.width(120.dp) else Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            empty.forEach { EmptyPictureRow(it.label, Modifier.fillMaxWidth(), it.unavailable != null, stacked = !lines) { openTile(it) } }
+            empty.forEach { EmptyPictureRow(it.label, Modifier.fillMaxWidth(), it.unavailable != null, stacked = !lines, names = rowNames) { openTile(it) } }
         }
         // ⚠⚠ The SAME half width when there is only one tile. Drawn full
         // width, a lone Crop preview looked exactly like the inline crop editor
@@ -427,24 +451,83 @@ internal fun InpaintEditors(
     } }
     // ⚠ Clamped: the tile list shrinks the moment a wire is pulled, and an
     // index kept across that would open a tab that is no longer there.
-    if (tabs.isEmpty()) return
-    val tab = (open ?: return).coerceIn(0, tabs.lastIndex)
-    val body: @Composable () -> Unit = {
+    if (tabs.isEmpty()) return OffPage(node.id, "pictures")
+    // ⚠ Read here: the window is drawn by the page, where these are not set.
+    val controlUri = LocalControlUri.current
+    val person = LocalPerson.current
+    val body: @Composable (Int) -> Unit = { at ->
+        val tab = at.coerceIn(0, tabs.lastIndex)
         val t = tabs[tab]
-        InpaintPopupBody(tab, labels, onTab = { open = it }, t.unavailable?.let { why -> { UnavailableNotice(why) } } ?: t.panel)
+        // ⭐ As long as the window, whatever tab shows and however the phone is held: a closed window forgets it.
+        val held = remember(node.id) { EditorsHeld() }
+        androidx.compose.runtime.CompositionLocalProvider(LocalEditorsHeld provides held, LocalControlUri provides controlUri, LocalPerson provides person) {
+            InpaintPopupBody(tab, labels, onTab = { open = it }, t.unavailable?.let { why -> { UnavailableNotice(why) } } ?: t.panel)
+        }
     }
     if (inlineTab != null) {
-        Box(Modifier.fillMaxWidth().height(760.dp)) { body() }
+        open?.let { Box(Modifier.fillMaxWidth().height(760.dp)) { body(it) } }
         return
     }
     // ⭐⭐ A PULL-DOWN sheet over the node sheet, closed like it — the user's
     // call, 2026-09-26, replacing the ✕ ([com.abrah.nightmare.ui.PullDownSheet]).
     // ⚠⚠ 92% of the window's REAL frame, not of the display — a dialog asked
     // for 2153 px, got 2109 and lost its bottom 44 ([rememberDialogHeight]).
-    val dialogH = rememberDialogHeight()
-    com.abrah.nightmare.ui.PullDownSheet(onDismiss = { open = null }) {
-        Box(Modifier.fillMaxWidth().height(dialogH * 0.92f)) { body() }
+    OnPage(node.id, "pictures", pictured = { open != null }) {
+        open?.let { at ->
+            val dialogH = rememberDialogHeight()
+            com.abrah.nightmare.ui.PullDownSheet(onDismiss = { open = null }) {
+                // Sideways every line counts: the sheet takes all the height there is.
+                Box(Modifier.fillMaxWidth().height(if (com.abrah.nightmare.ui.shortWindow()) dialogH else dialogH * 0.92f)) { body(at) }
+            }
+        }
     }
+}
+
+/**
+ * ⭐ A tile of the [row]'s shape, as wide as its place; one with a shape of its [own] fits inside that, so it is never taller than its
+ * neighbours. ⚠ From the numbers, not the picture, so nothing moves when the picture lands. Never narrower than a finger.
+ */
+private fun Modifier.tileShape(row: Float, own: Float?): Modifier =
+    if (own == null) fillMaxWidth().aspectRatio(row) else layout { m, c ->
+        val tall = c.maxWidth / row
+        val w = if (own < row) (tall * own).coerceAtLeast(48.dp.toPx()).coerceAtMost(c.maxWidth.toFloat()) else c.maxWidth.toFloat()
+        val h = if (own < row) tall else w / own
+        val p = m.measure(androidx.compose.ui.unit.Constraints.fixed(Math.round(w), Math.round(h).coerceAtLeast(1)))
+        layout(p.width, p.height) { p.place(0, 0) }
+    }
+
+/**
+ * ⭐ The name of a picture's box on one line: in a box too narrow for it the letters get smaller, never a word in two ("ControlNe / t" in
+ * two columns). Several words wrap between them once one line would need letters under [NAME_LEAST]. The line keeps its height, so the
+ * pictures of a row stay level. ⭐ Names above boxes side by side share a [row]: all of them take the smallest size one of them needs.
+ */
+@Composable
+internal fun TileName(name: String, modifier: Modifier = Modifier, row: NameSizes? = null) {
+    Text(name, modifier.layout { m, c ->
+        if (!c.hasBoundedWidth) return@layout m.measure(c).let { p -> layout(p.width, p.height) { p.place(0, 0) } }
+        val line = m.maxIntrinsicWidth(androidx.compose.ui.unit.Constraints.Infinity)
+        val word = m.minIntrinsicWidth(androidx.compose.ui.unit.Constraints.Infinity)
+        val width = if (line * NAME_LEAST <= c.maxWidth) line else maxOf(word, (c.maxWidth / NAME_LEAST).toInt())
+        val p = m.measure(androidx.compose.ui.unit.Constraints(maxWidth = width))
+        val small = if (p.width > c.maxWidth) c.maxWidth.toFloat() / p.width else 1f
+        row?.needs(name, small)
+        layout(c.constrainWidth(p.width), c.constrainHeight(p.height)) {
+            p.placeWithLayer(0, 0) {
+                val size = row?.smallest ?: small
+                scaleX = size; scaleY = size
+                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)
+            }
+        }
+    }, style = MaterialTheme.typography.titleSmall)
+}
+
+private const val NAME_LEAST = 0.6f
+
+/** ⭐ The sizes the names of one row need ([TileName]). ⚠ Told while measuring and read while placing, so the first frame is right already. */
+internal class NameSizes {
+    private val needed = androidx.compose.runtime.mutableStateMapOf<String, Float>()
+    val smallest: Float get() = needed.values.minOrNull() ?: 1f
+    fun needs(name: String, size: Float) = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { if (needed[name] != size) needed[name] = size }
 }
 
 /**
@@ -456,13 +539,15 @@ internal fun EmptyPictureRow(
     label: String, modifier: Modifier = Modifier, dim: Boolean = false,
     /** ⭐ The name above the plus, as a picture's stands above it: for a place too narrow for both on one line. */
     stacked: Boolean = false,
+    /** The names a [stacked] one stands beside ([TileName]). */
+    names: NameSizes? = null,
     onClick: () -> Unit,
 ) {
     val choose = rememberIconHint(stringResource(R.string.inspector_cd_choose_tile, label))
     Box(modifier.alpha(if (dim) 0.38f else 1f).iconHint(choose)) {
         IconHintBubble(choose)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (stacked) Text(label, style = MaterialTheme.typography.titleSmall)
+        if (stacked) TileName(label, row = names)
         Row(
             Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(com.abrah.nightmare.ui.Radius.control))
                 .border(1.dp, MaterialTheme.studio.controlBorder, RoundedCornerShape(com.abrah.nightmare.ui.Radius.control))
@@ -471,7 +556,7 @@ internal fun EmptyPictureRow(
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (!stacked) Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            if (!stacked) TileName(label, Modifier.weight(1f))
             Icon(Icons.Filled.Add, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
         }
         }
@@ -565,7 +650,7 @@ internal fun InpaintPopupBody(
             // picture belonged to nothing and the window could not be scrolled
             // at all while the picture filled the width (reported 2026-09-23:
             // *"how am i supposed to scroll this"*).
-            .padding(vertical = 16.dp),
+            .padding(vertical = if (com.abrah.nightmare.ui.shortWindow()) 8.dp else 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         // ⭐ ControlNet alone gets no bar (Abraham, 2026-12-27); a lone Crop or Layout keeps its own.
@@ -600,16 +685,18 @@ internal fun InpaintPopupBody(
                 }
             }
         }
-        Column(
-            // ⚠ The gutter is INSIDE the scroll (padding after verticalScroll),
-            // 24dp so a thumb fits beside the picture and scrolls the window.
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp),
-            // ⚠ The EDITORS centre themselves (window-fit, [CropEditor]); the
-            // text under them stays left-aligned like every other sheet.
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            panel()
+        SideRoom { seen ->
+            Column(
+                // ⚠ The gutter is INSIDE the scroll (padding after verticalScroll),
+                // 24dp so a thumb fits beside the picture and scrolls the window.
+                Modifier.weight(1f).fillMaxWidth().then(seen).verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp),
+                // ⚠ The EDITORS centre themselves (window-fit, [CropEditor]); the
+                // text under them stays left-aligned like every other sheet.
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                panel()
+            }
         }
     }
 }
@@ -634,7 +721,7 @@ internal fun InpaintPopupBody(
 @Composable
 internal fun pictureCap(pair: Boolean = false): androidx.compose.ui.unit.Dp {
     val window = LocalConfiguration.current.screenHeightDp.dp
-    return if (pair) minOf(280.dp, window * 0.32f) else minOf(420.dp, window * 0.52f)
+    return if (pair) minOf(280.dp, window * 0.32f) else LocalPictureCap.current ?: minOf(420.dp, window * 0.52f)
 }
 
 /**
@@ -650,9 +737,9 @@ internal fun ArmedSweepRow(label: String, values: List<String>, armed: String, s
         Column(Modifier.weight(1f)) {
             Text(label, style = MaterialTheme.typography.bodyMedium)
             Text(
-                stringResource(R.string.inspector_batching_values, values.size, shown),
+                com.abrah.nightmare.TimedRun.minutesOf(armed)?.let { timeArmed(it) } ?: stringResource(R.string.inspector_batching_values, values.size, shown),
                 style = NoteTextStyle,
-                color = MaterialTheme.colorScheme.primary,
+                color = MaterialTheme.studio.accentText,
             )
         }
         BatchToggle(armed = armed, onClick = onClick)
@@ -667,12 +754,12 @@ internal fun BorderBatchToggle(armed: String?, onClick: () -> Unit) {
         color = androidx.compose.material3.BottomSheetDefaults.ContainerColor,
         shape = CircleShape,
         modifier = Modifier.padding(end = 8.dp).offset(y = (-8).dp),
-    ) { BatchToggle(armed = armed, onClick = onClick) }
+    ) { BatchToggle(armed = armed, onClick = onClick, size = com.abrah.nightmare.ui.notUnder(32.dp, 32.dp)) }
 }
 
 @Composable
-internal fun BatchToggle(armed: String?, onClick: () -> Unit) {
-    HintIconButton(onClick = onClick, hint = if (armed == null) stringResource(R.string.inspector_sweep_this) else stringResource(R.string.inspector_sweeping, armed), modifier = Modifier.size(32.dp)) {
+internal fun BatchToggle(armed: String?, onClick: () -> Unit, size: androidx.compose.ui.unit.Dp = 32.dp) {
+    HintIconButton(onClick = onClick, hint = if (armed == null) stringResource(R.string.inspector_sweep_this) else stringResource(R.string.inspector_sweeping, armed), modifier = Modifier.size(size)) {
         Icon(
             com.abrah.nightmare.ui.BatchIcon,
             contentDescription = null,
@@ -711,8 +798,18 @@ internal fun PromptToolbar(
         B(androidx.compose.material.icons.Icons.Filled.Close, R.string.tag_delete, onClick = onDelete)
         B(androidx.compose.material.icons.Icons.Filled.Add, R.string.tag_add, onClick = onAdd)
         Spacer(Modifier.width(12.dp))
-        B(com.abrah.nightmare.ui.UndoIcon, R.string.tag_undo, enabled = canUndo, onClick = onUndo)
-        B(com.abrah.nightmare.ui.RedoIcon, R.string.tag_redo, enabled = canRedo, onClick = onRedo)
+        StepArrows(canUndo, canRedo, onUndo, onRedo)
+    }
+}
+
+/** ⭐ Back and Forward through what a prompt box held: the end of [PromptToolbar], and alone under a box the dice wrote in while it is not being edited. */
+@Composable
+internal fun StepArrows(canUndo: Boolean, canRedo: Boolean, onUndo: () -> Unit, onRedo: () -> Unit) = Row(verticalAlignment = Alignment.CenterVertically) {
+    HintIconButton(onClick = onUndo, hint = stringResource(R.string.tag_undo), enabled = canUndo, modifier = Modifier.size(32.dp)) {
+        Icon(com.abrah.nightmare.ui.UndoIcon, contentDescription = null, modifier = Modifier.size(20.dp))
+    }
+    HintIconButton(onClick = onRedo, hint = stringResource(R.string.tag_redo), enabled = canRedo, modifier = Modifier.size(32.dp)) {
+        Icon(com.abrah.nightmare.ui.RedoIcon, contentDescription = null, modifier = Modifier.size(20.dp))
     }
 }
 
@@ -738,243 +835,6 @@ internal fun describePictures(
         .distinctBy { it.imageId }
 
 /**
- * ⭐⭐ The prompt's describe button (`docs/FLORENCE.md`) — [TranslateToggle]'s
- * look, and ONE dialog that walks three steps: pick a picture, wait, then (when
- * the prompt already has text) add or replace.
- *
- * ⚠ The decisions are the user's, 2026-10-08: a button with a picker and NO wire
- * (the prompt node stays a source, and a port here would read like the sampler's
- * `reference`, which copies a look, not words); ask before touching text already
- * there; sentences now, booru tags later.
- *
- * ⚠⚠ The photo picker is registered HERE, unconditionally — not inside the
- * dialog's `if`, which flips while the picker is up ([rememberImagePick]).
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun DescribeToggle(
-    prompt: String,
-    pictures: List<DescribePicture>,
-    defaultMode: com.abrah.nightmare.DescribeMode,
-    /** ⭐ The vision chip's first style for this prompt, or null for no vision chip. */
-    visionMode: com.abrah.nightmare.DescribeMode?,
-    onDescribe: (picture: String, mode: com.abrah.nightmare.DescribeMode, done: (String?) -> Unit) -> Unit,
-    onWrite: (String) -> Unit,
-    /** ⚠ Read at the TAP — whether "Describing…" is true, or a download popup is coming. */
-    isReady: (com.abrah.nightmare.DescribeMode) -> Boolean,
-    /** ⭐ The negative box's button: one mode ([com.abrah.nightmare.DescribeMode.VLM_FLAWS]), no choosers. */
-    negative: Boolean = false,
-    /** ⭐ TG-009: the shipped prompt model's download, from [PromptModelLine]. */
-    onGetPromptModel: ((forEnhance: Boolean) -> Unit)? = null,
-) {
-    var open by remember { mutableStateOf(false) }
-    // ⭐ Opens on the checkpoint's kind (tags for an anime model) — the user's call, 2026-10-08.
-    var mode by androidx.compose.runtime.saveable.rememberSaveable(defaultMode) { mutableStateOf(defaultMode) }
-    // ⚠ A layout is a MOSS-Image prompt only (GitHub #158: an Anima prompt got the layout's JSON, "label" and "bbox"
-    // and all). Kept from an earlier MOSS prompt, it falls back to the style this checkpoint reads.
-    if (mode == com.abrah.nightmare.DescribeMode.VLM_LAYOUT && visionMode != com.abrah.nightmare.DescribeMode.VLM_LAYOUT) {
-        mode = visionMode ?: defaultMode
-    }
-    var working by remember { mutableStateOf(false) }
-    var offer by remember { mutableStateOf<String?>(null) }
-    // ⚠ The text as it is when the caption LANDS, not when the tap happened.
-    val latest = androidx.compose.runtime.rememberUpdatedState(prompt)
-    // ⚠ A dialog closed while describing must not write when the caption lands.
-    var ticket by remember { mutableStateOf(0) }
-    val start: (String) -> Unit = { picture ->
-        // ⚠⚠ A missing model is NOT "Describing…". Reported from the phone,
-        // 2026-10-08: the spinner sat over the download popup, so it read as
-        // working while nothing would happen until the person pressed Download.
-        // ⇒ Step aside for the popup; the caption, when the download lands, opens
-        // the dialog again at the add/replace question (or fills an empty prompt).
-        val ready = isReady(mode)
-        working = ready
-        if (!ready) open = false
-        val mine = ++ticket
-        onDescribe(picture, mode) { caption ->
-            if (mine != ticket) return@onDescribe
-            working = false
-            when {
-                caption.isNullOrBlank() -> open = false
-                latest.value.isBlank() -> { onWrite(caption); open = false }
-                else -> { offer = caption; open = true }
-            }
-        }
-    }
-    val pick = rememberImagePick { uri -> start(uri) }
-    val close: () -> Unit = {
-        // ⚠ Audit A14-4: the model stops too, or the next describe waited for this answer to its end.
-        if (working) com.abrah.nightmare.vlm.VisionDescriber.cancel()
-        open = false; working = false; offer = null; ticket += 1
-    }
-
-    Surface(
-        color = androidx.compose.material3.BottomSheetDefaults.ContainerColor,
-        shape = CircleShape,
-        modifier = Modifier.padding(end = 8.dp).offset(y = (-8).dp),
-    ) {
-        HintIconButton(onClick = { open = true }, hint = stringResource(R.string.describe_action), modifier = Modifier.size(32.dp)) {
-            Icon(
-                com.abrah.nightmare.ui.DescribeIcon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-    }
-    if (!open) return
-    val caption = offer
-    when {
-        // ⭐ §8.10's ALTERNATIVES shape: tappable rows, one Cancel — choosing is
-        // the confirmation. ⚠ The caption is SHOWN, so nothing is written unread.
-        caption != null -> AlertDialog(
-            onDismissRequest = close,
-            title = { Text(stringResource(R.string.describe_offer_title)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    // ⚠ Bounded and scrolled, as the enhancer's answer is: a long description pushed Add and Replace
-                    // below the dialog, leaving only Cancel (GitHub #158).
-                    Text(
-                        caption, style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    StudioTextButton(onClick = {
-                        onWrite(com.abrah.nightmare.ImageCaption.appended(latest.value, caption)); close()
-                    }) { Text(stringResource(R.string.describe_add)) }
-                    StudioTextButton(onClick = { onWrite(caption); close() }) {
-                        Text(stringResource(R.string.describe_replace))
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = { StudioOutlinedButton(onClick = close) { Text(stringResource(R.string.cancel)) } },
-        )
-        working -> AlertDialog(
-            onDismissRequest = close,
-            title = { Text(stringResource(R.string.describe_action)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        com.abrah.nightmare.ui.StudioCircularProgress(Modifier.size(24.dp))
-                        Text(stringResource(R.string.describe_working), style = MaterialTheme.typography.bodyMedium)
-                    }
-                    // ⭐ The vision model's answer as it is written (GitHub #120): tens of seconds of a bare spinner read as a hang.
-                    if (mode.vision != null) {
-                        val live by com.abrah.nightmare.vlm.VisionDescriber.live.collectAsState()
-                        if (live.isNotBlank()) {
-                            Text(
-                                live.trim(),
-                                style = NoteTextStyle,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 8,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = { StudioOutlinedButton(onClick = close) { Text(stringResource(R.string.cancel)) } },
-        )
-        else -> AlertDialog(
-            onDismissRequest = close,
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.describe_action), modifier = Modifier.weight(1f, fill = false))
-                    if (negative) com.abrah.nightmare.ui.InfoBubble(stringResource(R.string.describe_action), stringResource(R.string.describe_flaws_hint))
-                }
-            },
-            text = {
-                // ⚠ Scrolls: an AlertDialog does not scroll its own text slot (as [BatchSheet]).
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (!negative) {
-                    val words = mapOf(
-                        com.abrah.nightmare.DescribeMode.SHORT to stringResource(R.string.describe_short),
-                        com.abrah.nightmare.DescribeMode.DETAILED to stringResource(R.string.describe_detailed),
-                        com.abrah.nightmare.DescribeMode.TAGS to stringResource(R.string.describe_tags),
-                    )
-                    // ⭐ The vision model is ONE chip (GitHub #120); what it writes is the row under it.
-                    val vlmWord = stringResource(R.string.describe_vlm)
-                    val vision = mode.vision != null
-                    Chooser(
-                        label = stringResource(R.string.describe_length),
-                        hint = stringResource(R.string.describe_vlm_hint).takeIf { vision },
-                        note = stringResource(
-                            when {
-                                vision -> R.string.describe_vlm_hint_short
-                                mode == com.abrah.nightmare.DescribeMode.TAGS -> R.string.describe_tags_hint
-                                else -> R.string.describe_words_hint
-                            },
-                        ),
-                        options = words.values.toList() + listOfNotNull(vlmWord.takeIf { visionMode != null }),
-                        current = if (vision) vlmWord else words.getValue(mode),
-                        onPick = { w ->
-                            mode = if (w == vlmWord) {
-                                if (vision) mode else visionMode ?: mode
-                            } else words.entries.first { it.value == w }.key
-                        },
-                    )
-                    if (vision) {
-                        val forms = listOfNotNull(
-                            com.abrah.nightmare.DescribeMode.VLM_PROSE to stringResource(R.string.describe_vlm_prose),
-                            com.abrah.nightmare.DescribeMode.VLM_TAGS to stringResource(R.string.describe_tags),
-                            (com.abrah.nightmare.DescribeMode.VLM_LAYOUT to stringResource(R.string.layout_tab))
-                                .takeIf { visionMode == com.abrah.nightmare.DescribeMode.VLM_LAYOUT },
-                        ).toMap()
-                        Chooser(
-                            label = stringResource(R.string.describe_vlm_form),
-                            hint = null,
-                            options = forms.values.toList(),
-                            current = forms.getValue(mode),
-                            onPick = { w -> mode = forms.entries.first { it.value == w }.key },
-                        )
-                    }
-                    }
-                    // ⭐ TG-009: which model reads the picture, named.
-                    if (mode.vision != null) PromptModelLine(picture = true, onGetPromptModel = onGetPromptModel, beforeOffer = close)
-                    Text(stringResource(R.string.describe_on_canvas), style = MaterialTheme.typography.labelLarge)
-                    if (pictures.isEmpty()) {
-                        Text(
-                            stringResource(R.string.describe_none_on_canvas),
-                            style = NoteTextStyle,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        Row(
-                            Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            for (p in pictures) {
-                                Column(
-                                    Modifier.width(72.dp).clickable { start(p.imageId) },
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                ) {
-                                    Box(
-                                        Modifier.size(72.dp).clip(RoundedCornerShape(8.dp))
-                                            .background(MaterialTheme.colorScheme.surfaceVariant),
-                                    ) {
-                                        p.bitmap?.let {
-                                            Image(it, contentDescription = p.label, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                                        }
-                                    }
-                                    Text(p.label, style = NoteTextStyle, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                                }
-                            }
-                        }
-                    }
-                    com.abrah.nightmare.ui.StudioOutlinedButton(onClick = pick, modifier = Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.describe_from_phone))
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = { StudioOutlinedButton(onClick = close) { Text(stringResource(R.string.cancel)) } },
-        )
-    }
-}
-
-/**
  * ⭐⭐ The prompt's translate button, and its undo — [BatchToggle]'s size and
  * tint, the knob-row icon beside it.
  *
@@ -991,7 +851,7 @@ internal fun TranslateToggle(undo: Boolean, onClick: () -> Unit, modifier: Modif
         shape = CircleShape,
         modifier = modifier.padding(end = 8.dp).offset(y = (-8).dp),
     ) {
-        HintIconButton(onClick = onClick, hint = stringResource(if (undo) R.string.translate_undo else R.string.translate_action), modifier = Modifier.size(32.dp)) {
+        HintIconButton(onClick = onClick, hint = stringResource(if (undo) R.string.translate_undo else R.string.translate_action), modifier = Modifier.size(com.abrah.nightmare.ui.notUnder(32.dp, 32.dp))) {
             Icon(
                 if (undo) com.abrah.nightmare.ui.UndoIcon else com.abrah.nightmare.ui.TranslateIcon,
                 contentDescription = null,
@@ -1000,229 +860,6 @@ internal fun TranslateToggle(undo: Boolean, onClick: () -> Unit, modifier: Modif
             )
         }
     }
-}
-
-/**
- * ⭐ TG-009 (the owner, 2026-12-24): the model Enhance or Describe runs on, named; when it is an image model's text encoder,
- * the shipped model's download is one tap away ([beforeOffer] closes the dialog under the popup). Nothing when no model is
- * on the phone: the tap itself asks for the download.
- */
-@Composable
-internal fun PromptModelLine(picture: Boolean, onGetPromptModel: ((forEnhance: Boolean) -> Unit)?, beforeOffer: () -> Unit) {
-    val appCtx = androidx.compose.ui.platform.LocalContext.current.applicationContext
-    val source = remember(picture) { com.abrah.nightmare.vlm.VisionDescriber.source(appCtx, picture) } ?: return
-    val shippedLabel = stringResource(R.string.describe_vlm_label)
-    val (name, from) = com.abrah.nightmare.vlm.PromptSources.shown(source, shippedLabel)
-    Text(
-        if (from == null) stringResource(R.string.prompt_model_used, name) else stringResource(R.string.prompt_model_from, name, from),
-        style = NoteTextStyle,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    if (!source.shipped) ShippedModelLink(picture, onGetPromptModel, beforeOffer)
-}
-
-/** ⭐ The shipped prompt model's download. ⚠ None once it is on the phone: an encoder can then be the person's own pick ([EnhanceWindow]). */
-@Composable
-private fun ShippedModelLink(picture: Boolean, onGetPromptModel: ((forEnhance: Boolean) -> Unit)?, beforeOffer: () -> Unit) {
-    val appCtx = androidx.compose.ui.platform.LocalContext.current.applicationContext
-    if (onGetPromptModel == null || remember { com.abrah.nightmare.vlm.VisionDescriber.isInstalled(appCtx) }) return
-    StudioTextButton(onClick = { beforeOffer(); onGetPromptModel(!picture) }) {
-        Text(stringResource(R.string.prompt_model_download, stringResource(R.string.describe_vlm_label)))
-    }
-}
-
-/**
- * ⭐⭐ What a hold on the sparkle opens (the user, 2026-12-21: "a window showing the model and can we include a system prompt",
- * 2026-12-27): the model that writes, a choice when the phone has more than one, and the instructions for [family], the
- * person's to change. ⚠ Kept as they are typed ([com.abrah.nightmare.vlm.EnhanceSettings]), so a plain tap uses them too.
- */
-@Composable
-private fun EnhanceWindow(
-    family: com.abrah.nightmare.vlm.PromptEnhance.Instructions,
-    onGetPromptModel: ((forEnhance: Boolean) -> Unit)?,
-    onWrite: () -> Unit,
-    onClose: () -> Unit,
-) {
-    val settings = com.abrah.nightmare.vlm.EnhanceSettings
-    val vd = com.abrah.nightmare.vlm.VisionDescriber
-    val appCtx = androidx.compose.ui.platform.LocalContext.current.applicationContext
-    val builtIn = remember(family) { com.abrah.nightmare.vlm.PromptEnhance.builtIn(family) }
-    var text by remember(family) { mutableStateOf(settings.own(appCtx, family) ?: builtIn) }
-    val set: (String) -> Unit = { text = it; settings.setOwn(appCtx, family, it) }
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text(stringResource(R.string.enhance_action)) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                val models = remember { vd.enhanceChoices(appCtx) }
-                val shippedLabel = stringResource(R.string.describe_vlm_label)
-                val names = models.map { m ->
-                    val (name, from) = com.abrah.nightmare.vlm.PromptSources.shown(m, shippedLabel)
-                    if (from == null) name else stringResource(R.string.prompt_model_option, name, from)
-                }
-                var picked by remember { mutableStateOf(vd.source(appCtx, picture = false)?.kind) }
-                if (picked == null && models.isNotEmpty()) {
-                    // ⭐ One NPU session (the 8 Gen 2): a big encoder runs only when picked, so none is shown as in use.
-                    models.forEachIndexed { i, m ->
-                        StudioTextButton(onClick = { picked = m.kind; settings.setModel(appCtx, m.kind) }) {
-                            Text(stringResource(R.string.prompt_model_use, names[i]))
-                        }
-                    }
-                    ShippedModelLink(picture = false, onGetPromptModel, beforeOffer = onClose)
-                } else if (models.size > 1) {
-                    Chooser(
-                        stringResource(R.string.enhance_model), null, names,
-                        names[models.indexOfFirst { it.kind == picked }.coerceAtLeast(0)],
-                        onPick = { n -> models[names.indexOf(n)].kind.let { picked = it; settings.setModel(appCtx, it) } },
-                        variesInLength = true,
-                    )
-                    ShippedModelLink(picture = false, onGetPromptModel, beforeOffer = onClose)
-                } else {
-                    PromptModelLine(picture = false, onGetPromptModel = onGetPromptModel, beforeOffer = onClose)
-                }
-                StudioTextField(
-                    value = text,
-                    onValueChange = set,
-                    label = { Text(stringResource(family.label)) },
-                    textStyle = MaterialTheme.typography.bodySmall,
-                    minLines = 4,
-                    maxLines = 12,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (text != builtIn) {
-                    StudioTextButton(onClick = { set(builtIn) }) { Text(stringResource(R.string.enhance_default)) }
-                }
-            }
-        },
-        confirmButton = { com.abrah.nightmare.ui.StudioButton(onClick = onWrite) { Text(stringResource(R.string.enhance_write)) } },
-        dismissButton = { StudioOutlinedButton(onClick = onClose) { Text(stringResource(R.string.close)) } },
-    )
-}
-
-private val com.abrah.nightmare.vlm.PromptEnhance.Instructions.label: Int
-    get() = when (this) {
-        com.abrah.nightmare.vlm.PromptEnhance.Instructions.MOSS -> R.string.enhance_rules_moss
-        com.abrah.nightmare.vlm.PromptEnhance.Instructions.H3 -> R.string.enhance_rules_h3
-        com.abrah.nightmare.vlm.PromptEnhance.Instructions.TAGS -> R.string.enhance_rules_tags
-        com.abrah.nightmare.vlm.PromptEnhance.Instructions.PROSE -> R.string.enhance_rules_prose
-    }
-
-/**
- * ⭐⭐ The prompt enhancer's button (`docs/FLORENCE.md` §7): Qwen3-VL rewrites the prompt into what the wired checkpoint
- * reads, the answer streaming in a dialog as the describe button's does; the result is SHOWN with Use it, Try again (a
- * new seed) and Cancel, never written unread. Once used, the slot is Undo while the box still holds the result.
- * ⭐ A hold opens [EnhanceWindow], on Undo too: that is when a person has read an answer and wants other instructions.
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun EnhanceToggle(
-    prompt: String,
-    onEnhance: (seed: Int, done: (String?) -> Unit) -> Unit,
-    onWrite: (String) -> Unit,
-    /** ⭐ TG-009: the shipped prompt model's download, from [PromptModelLine]. */
-    onGetPromptModel: ((forEnhance: Boolean) -> Unit)? = null,
-    /** ⭐ Whose instructions the hold's window edits: the family this prompt feeds. */
-    family: com.abrah.nightmare.vlm.PromptEnhance.Instructions = com.abrah.nightmare.vlm.PromptEnhance.Instructions.PROSE,
-) {
-    var window by remember { mutableStateOf(false) }
-    var open by remember { mutableStateOf(false) }
-    var offer by remember { mutableStateOf<String?>(null) }
-    // (the text before, the text written): Undo while the box holds the second.
-    var undo by remember { mutableStateOf<Pair<String, String>?>(null) }
-    var ticket by remember { mutableStateOf(0) }
-    // ⭐ A tap still owed its answer: the model popup closed the dialog, and what is chosen or downloaded there writes on.
-    var owed by remember { mutableStateOf(false) }
-    val rewriting by com.abrah.nightmare.vlm.VisionDescriber.rewriting.collectAsState()
-    val latest = androidx.compose.runtime.rememberUpdatedState(prompt)
-    val appCtx = androidx.compose.ui.platform.LocalContext.current.applicationContext
-    val start: () -> Unit = {
-        offer = null
-        owed = true
-        // ⚠⚠ GitHub #151: with the model missing, the download popup opened UNDER this dialog's spinner and showed only
-        // after Cancel ("waits for several minutes"). [DescribeToggle]'s rule: step aside for the popup; the answer,
-        // when the download lands, opens the dialog again.
-        // ⭐ TG-009: an image model's encoder counts ([com.abrah.nightmare.vlm.VisionDescriber.canEnhance]).
-        open = com.abrah.nightmare.vlm.VisionDescriber.canEnhance(appCtx)
-        val mine = ++ticket
-        onEnhance(kotlin.random.Random.nextInt(1, Int.MAX_VALUE)) { text ->
-            if (mine != ticket) return@onEnhance
-            if (text.isNullOrBlank()) open = false else { offer = text; open = true; owed = false }
-        }
-    }
-    val close: () -> Unit = {
-        if (offer == null) com.abrah.nightmare.vlm.VisionDescriber.cancel()
-        open = false; offer = null; owed = false; ticket += 1
-    }
-    val undoing = undo?.takeIf { it.second == prompt }
-    Surface(
-        color = androidx.compose.material3.BottomSheetDefaults.ContainerColor,
-        shape = CircleShape,
-        modifier = Modifier.padding(end = 8.dp).offset(y = (-8).dp),
-    ) {
-        HintIconButton(
-            onClick = {
-                if (undoing != null) { onWrite(undoing.first); undo = null } else start()
-            },
-            hint = stringResource(if (undoing != null) R.string.enhance_undo else R.string.enhance_action),
-            modifier = Modifier.size(32.dp),
-            onHold = { window = true },
-            holdLabel = stringResource(R.string.enhance_window),
-        ) {
-            Icon(
-                if (undoing != null) com.abrah.nightmare.ui.UndoIcon else com.abrah.nightmare.ui.SparkleIcon,
-                contentDescription = null,
-                tint = if (undoing != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-    }
-    if (window) EnhanceWindow(family, onGetPromptModel, onWrite = { window = false; start() }, onClose = { window = false })
-    if (!open && !(owed && rewriting)) return
-    val text = offer
-    AlertDialog(
-        onDismissRequest = close,
-        title = { Text(stringResource(R.string.enhance_action)) },
-        text = {
-            Column(
-                Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                if (text == null) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        com.abrah.nightmare.ui.StudioCircularProgress(Modifier.size(24.dp))
-                        Text(stringResource(R.string.enhance_working), style = MaterialTheme.typography.bodyMedium)
-                    }
-                    val live by com.abrah.nightmare.vlm.VisionDescriber.live.collectAsState()
-                    if (live.isNotBlank()) {
-                        Text(live.trim(), style = NoteTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                } else {
-                    Text(text, style = MaterialTheme.typography.bodyMedium)
-                }
-                // ⭐ TG-009: the model that writes it, named.
-                PromptModelLine(picture = false, onGetPromptModel = onGetPromptModel, beforeOffer = close)
-            }
-        },
-        confirmButton = {
-            if (text != null) {
-                com.abrah.nightmare.ui.DialogButtonStack {
-                    com.abrah.nightmare.ui.StudioButton(
-                        onClick = { undo = latest.value to text; onWrite(text); close() },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text(stringResource(R.string.enhance_use)) }
-                    StudioOutlinedButton(onClick = start, modifier = Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.enhance_again))
-                    }
-                    StudioOutlinedButton(onClick = close, modifier = Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.cancel))
-                    }
-                }
-            }
-        },
-        dismissButton = if (text == null) {
-            { StudioOutlinedButton(onClick = close) { Text(stringResource(R.string.cancel)) } }
-        } else null,
-    )
 }
 
 /**
@@ -1252,6 +889,8 @@ internal fun BatchDialog(
     widget: Widget,
     alreadyArmed: Int,
     onDismiss: () -> Unit,
+    /** ⭐ Asked by Run itself ([TimeAsksAgain]): its button runs, and Cancel leaves the time as it is. */
+    asksToRun: Boolean = false,
     onSet: (String) -> Unit,
 ) {
     val stored = com.abrah.nightmare.BatchParams.armed(node, widget.name).orEmpty()
@@ -1297,6 +936,14 @@ internal fun BatchDialog(
         mutableStateOf(parsed.size.takeIf { it >= com.abrah.nightmare.BatchParams.MIN_PER_AXIS } ?: 4)
     }
 
+    // ⭐⭐ …or by TIME ([com.abrah.nightmare.TimedRun], Abraham 2026-12-31), for pictures.
+    val canTime = isCount && com.abrah.nightmare.TimedRun.fits(node.type)
+    var byTime by remember { mutableStateOf(canTime && com.abrah.nightmare.TimedRun.minutesOf(stored) != null) }
+    var minutes by remember { mutableIntStateOf(com.abrah.nightmare.TimedRun.minutesOf(stored) ?: 15) }
+    val hot = byTime && minutes >= com.abrah.nightmare.TimedRun.HOT
+    // ⚠ Never remembered: asked each time so long a time is set.
+    var cooling by remember(hot) { mutableStateOf(false) }
+
     // ⚠⚠ Everything below is DERIVED from the sliders — no second source of
     // truth to drift from them.
     // ⚠⚠ **The sliders CORRECT THEMSELVES rather than letting you build an
@@ -1328,6 +975,7 @@ internal fun BatchDialog(
     }
 
     val spec = when {
+        byTime -> com.abrah.nightmare.TimedRun.specOf(minutes)
         isList -> listText
         !isRange -> chosen.joinToString(", ")
         isCount -> (1..count).joinToString(", ")
@@ -1338,7 +986,8 @@ internal fun BatchDialog(
     val why = com.abrah.nightmare.BatchParams.refusalFor(widget.name, spec, others)
     val armedValues = com.abrah.nightmare.BatchParams.valuesOf(widget.name, spec, node)
 
-    AlertDialog(
+    com.abrah.nightmare.ui.StudioDialog(
+        ownScroll = true,
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.inspector_sweep_title, widget.name.localizedKnobWord())) },
         text = {
@@ -1383,7 +1032,9 @@ internal fun BatchDialog(
                             }
                         }
                     }
+                    byTime -> TimeChoice(minutes, onMinutes = { minutes = it }, onCount = { byTime = false })
                     isCount -> {
+                        if (canTime) CountOrTime(byTime = false) { byTime = it }
                         Text(stringResource(R.string.inspector_sweep_count, count), style = MaterialTheme.typography.bodyMedium)
                         Slider(
                             value = count.toFloat(),
@@ -1438,6 +1089,7 @@ internal fun BatchDialog(
                 // replaces having to understand a grammar.
                 Text(
                     why ?: when {
+                        byTime -> stringResource(R.string.timed_note)
                         armedValues.isEmpty() -> stringResource(R.string.inspector_not_sweeping)
                         isCount -> stringResource(R.string.inspector_sweep_seeds, armedValues.size)
                         isList -> stringResource(R.string.inspector_sweep_prompts, armedValues.size)
@@ -1451,18 +1103,22 @@ internal fun BatchDialog(
                     color = if (why != null) MaterialTheme.colorScheme.error
                     else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (hot) HeatTick(cooling) { cooling = it }
             }
         },
         confirmButton = {
             StudioButton(
-                onClick = { onSet(spec); onDismiss() },
-                enabled = why == null,
-            ) { Text(stringResource(if (armedValues.isEmpty()) R.string.inspector_release else R.string.inspector_arm)) }
+                onClick = {
+                    if (byTime) com.abrah.nightmare.TimedRun.ticked = com.abrah.nightmare.TimedRun.Set(node.id, minutes).takeIf { hot }
+                    onSet(spec); onDismiss()
+                },
+                enabled = why == null && (!hot || cooling),
+            ) { Text(stringResource(if (asksToRun) R.string.run else if (armedValues.isEmpty() && !byTime) R.string.inspector_release else R.string.inspector_arm)) }
         },
         dismissButton = {
             // ⚠ Release reachable WITHOUT dragging a slider to nothing — one
             // tap, the same as the run bar's ✕.
-            if (com.abrah.nightmare.BatchParams.armed(node, widget.name) != null) {
+            if (!asksToRun && com.abrah.nightmare.BatchParams.armed(node, widget.name) != null) {
                 StudioOutlinedButton(onClick = { onSet(""); onDismiss() }) { Text(stringResource(R.string.inspector_release)) }
             } else {
                 StudioOutlinedButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
@@ -1687,14 +1343,19 @@ private fun String.localizedKnobWord(): String = knobWord(LocalContext.current)
 internal fun InspectorFrame(
     inline: Modifier?,
     onDismiss: () -> Unit,
+    /** ⭐ A second card at the right, as wide as the first; null gives the first the whole width. */
+    beside: (@Composable () -> Unit)? = null,
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
     if (inline == null) {
         com.abrah.nightmare.ui.PullDownSheet(onDismiss = onDismiss, content = content)
     } else {
         // ⭐ On its own card ([com.abrah.nightmare.ui.PanelCard]); the pages pad by PANEL_PAD.
-        com.abrah.nightmare.ui.PanelCard(inline.padding(horizontal = com.abrah.nightmare.ui.SCREEN_GUTTER)) {
-            Column(Modifier.fillMaxSize().padding(top = 8.dp), content = content) // ⚠ the keyboard: `belowChrome`
+        Row(inline.padding(horizontal = com.abrah.nightmare.ui.SCREEN_GUTTER), horizontalArrangement = Arrangement.spacedBy(com.abrah.nightmare.ui.SCREEN_GUTTER)) {
+            com.abrah.nightmare.ui.PanelCard(Modifier.weight(1f)) {
+                Column(Modifier.fillMaxSize().padding(top = 8.dp), content = content) // ⚠ the keyboard: `belowChrome`
+            }
+            beside?.let { com.abrah.nightmare.ui.PanelCard(Modifier.weight(1f)) { it() } }
         }
     }
 }
@@ -1727,7 +1388,9 @@ internal fun drawTile(src: DrawSource, onSave: (String, android.graphics.Bitmap?
     // Draw button opening a second sheet. ⚠ Keyed on the picture so a new one reloads it.
     return EditorTile(stringResource(R.string.draw_title), thumb, panel = {
         androidx.compose.runtime.key(src.uri) {
-            DrawPanel(src.uri, src.drawing, { onSave(src.nodeId, it) }, note = stringResource(R.string.draw_note_inpaint), scroll = false)
+            androidx.compose.runtime.CompositionLocalProvider(LocalDrawHeld provides LocalEditorsHeld.current?.drawings?.getOrPut(src.uri) { DrawHeld() }) {
+                DrawPanel(src.uri, src.drawing, { onSave(src.nodeId, it) }, note = stringResource(R.string.draw_note_inpaint), scroll = false)
+            }
         }
     })
 }
@@ -1750,10 +1413,10 @@ internal fun DrawControls(
     /** ⚠ False when the Draw tile lives in the picture's row: only the sheet is drawn here. */
     buttons: Boolean = true,
 ) {
-    var open by remember(nodeId) { mutableStateOf(false) }
+    var open by rememberOnPage(nodeId, "draw open") { mutableStateOf(false) }
     LaunchedEffect(uri, afterBlank) { if (afterBlank && uri.isNotBlank()) { onBlankHandled(); open = true } }
     LaunchedEffect(openRequest) { if (openRequest > 0 && uri.isNotBlank()) open = true }
-    if (uri.isBlank() && drawing.isBlank()) return
+    if (uri.isBlank() && drawing.isBlank()) return OffPage(nodeId, "draw")
     if (buttons) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (uri.isNotBlank()) {
             com.abrah.nightmare.ui.LabeledAction(com.abrah.nightmare.ui.EaselIcon, stringResource(R.string.draw_on_picture), { open = true })
@@ -1762,8 +1425,10 @@ internal fun DrawControls(
             com.abrah.nightmare.ui.LabeledAction(Icons.Filled.Delete, stringResource(R.string.draw_clear_drawing), { onSaveDrawing(null) })
         }
     }
-    if (open) com.abrah.nightmare.ui.PullDownSheet(onDismiss = { open = false }) {
-        DrawPanel(uri, drawing, onSaveDrawing, title = stringResource(R.string.draw_title), note = stringResource(R.string.draw_note))
+    OnPage(nodeId, "draw", pictured = { open }) {
+        if (open) com.abrah.nightmare.ui.PullDownSheet(onDismiss = { open = false }) {
+            DrawPanel(uri, drawing, onSaveDrawing, title = stringResource(R.string.draw_title), note = stringResource(R.string.draw_note))
+        }
     }
 }
 
@@ -1796,15 +1461,15 @@ private fun DrawPanel(
                 } else java.io.File(uri).readBytes()
                 val photo = bytes?.let { com.abrah.nightmare.ImageStore().decode(it, DrawLayer.MAX_EDGE) }
                 val layer = drawing.takeIf { it.isNotBlank() }?.let { android.graphics.BitmapFactory.decodeFile(it) }
-                photo?.let { it.asImageBitmap() to layer }
-            }.getOrNull()
+                (photo ?: throw java.io.IOException("the photo could not be decoded")).asImageBitmap() to layer
+            }.onFailure(com.abrah.nightmare.ErrorReport::record).getOrNull()
         }
         unreadable = value == null
     }
     val l = loaded
     if (l == null) {
         Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
-            if (unreadable) Text(stringResource(R.string.objects_this_unreadable), color = MaterialTheme.colorScheme.error)
+            if (unreadable) com.abrah.nightmare.ui.ErrorNotice(stringResource(R.string.objects_this_unreadable), reportable = true)
             else com.abrah.nightmare.ui.StudioCircularProgress()
         }
     } else {
@@ -1824,11 +1489,19 @@ internal fun DrawPanelBody(
 ) {
     // ⚠ Scrolls on a short phone; the canvas consumes its own drag, so drawing never scrolls.
     Column(if (scroll) Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()) else Modifier) {
-        com.abrah.nightmare.ui.NameWithInfo(
-            title ?: stringResource(R.string.draw_title), note, Modifier.padding(horizontal = 16.dp),
-            style = if (title != null) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleSmall,
+        val sideways = com.abrah.nightmare.ui.shortWindow()
+        val name: @Composable (Modifier) -> Unit = { m ->
+            com.abrah.nightmare.ui.NameWithInfo(
+                title ?: stringResource(R.string.draw_title), note, m,
+                style = if (title != null) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleSmall,
+            )
+        }
+        if (!sideways) name(Modifier.padding(horizontal = 16.dp))
+        DrawWindow(
+            photo = photo, existing = layer, onSave = onSave, head = if (sideways) ({ name(Modifier) }) else null,
+            // ⚠ In its own sheet nothing stands over it; in the inpaint window the pills do, with their gap.
+            modifier = if (sideways && title != null) Modifier.padding(top = 8.dp) else Modifier,
         )
-        DrawWindow(photo = photo, existing = layer, onSave = onSave)
     }
 }
 

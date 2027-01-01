@@ -4,11 +4,8 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
 import android.content.res.Configuration
-import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
-import com.abrah.nightmare.canvas.RECIPES
 import com.abrah.nightmare.canvas.RunLogState
-import kotlinx.coroutines.cancel
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -64,7 +61,17 @@ class PhaseTextTest {
         }
     }
 
-    /** A run's phases that come with a count, read from the sources; one without a count is not shown. */
+    /** ⭐ …and those without a count, which the status line shows as a stage. */
+    @Test
+    fun aRunsStageIsSaidInTheAppsLanguage() {
+        val stages = sortedSetOf<String>()
+        File(main, "music/MusicNode.kt").readLines().filter { "phase = " in it && "Progress(" in it }
+            .forEach { l -> Regex("\"([^\"]+)\"").findAll(l.substringAfter("phase = ")).forEach { stages += it.groupValues[1] } }
+        assertTrue("the scan found too little: $stages", stages.size >= 12)
+        for (p in stages) for (tag in others) assertNotEquals("$tag still says it in English", p, phaseText(speaking(tag), p))
+    }
+
+    /** A run's phases that come with a count, read from the sources. */
     @Test
     fun aRunsPhaseIsSaidInTheAppsLanguage() {
         val counted = Regex("Ops\\.Progress\\((?!0, 0)[^\"]*?phase = \"([^\"]+)\"")
@@ -80,12 +87,15 @@ class PhaseTextTest {
         assertEquals("no phase: as before", "8/8 · デコード中", decoding.stepLabel(speaking("ja")))
     }
 
-    /** ⚠ The panel, both frames and the notice ask with a context: the label with the decode's word alone leaves the phase English. */
+    /** ⚠ Both frames ask with a context: the label with the decode's word alone leaves the phase English. The bar's line is told the phase in the app's words. */
     @Test
     fun noScreenShowsARunsPhaseAsTheNodeWroteIt() {
         val calls = listOf("HarnessViewModel.kt", "canvas/RunFrame.kt", "canvas/RunLog.kt").flatMap { n -> File(main, n).readLines().filter { Regex("\\b(?:log|state)\\.stepLabel\\(") in it } }
-        assertEquals("$calls", 4, calls.size)
-        assertTrue("$calls", calls.all { "stepLabel(app)" in it || "LocalContext.current)" in it })
+        assertEquals("$calls", 2, calls.size)
+        assertTrue("$calls", calls.all { "LocalContext.current, fraction)" in it })
+        val told = File(main, "HarnessViewModel.kt").readLines().filter { Regex("\\bphase\\?\\.let\\b.*statusLine\\.said") in it }
+        assertEquals("$told", 1, told.size)
+        assertTrue("$told", "phaseText(app, it)" in told.single())
     }
 
     /** The video installer's label is translated before it comes here. */
@@ -113,23 +123,5 @@ class PhaseTextTest {
         val shown = screens.flatMap { f -> f.readLines().filter { Regex("\\b(?:p|it|progress|moving)\\??\\.phase\\b") in it && !it.trim().startsWith("//") }.map { f.name to it.trim() } }
         assertTrue("$shown", shown.size >= 7)
         assertEquals(emptyList<Pair<String, String>>(), shown.filter { "phaseText(" !in it.second })
-    }
-
-    @Test
-    fun theDimmedKeepButtonSaysWhyInTheAppsLanguage() {
-        val vm = HarnessViewModel(app)
-        try {
-            vm.openRecipe(RECIPES.first { it.id == "txt2img" })
-            val flow = vm.canvas.workflow
-            val out = flow.graph.nodes.first { it.type == MediaOutputNode.name }.id
-            vm.openWorkflow(flow.copy(graph = flow.graph.withParams(out, mapOf(MediaOutputNode.AUTOSAVE to "true"))))
-            AppLanguage.choose(app, "en")
-            val en = vm.keepDisabledReason!!
-            assertTrue(en, en.startsWith("autosave is on."))
-            for (tag in others) {
-                AppLanguage.choose(app, tag)
-                assertNotEquals(tag, en, vm.keepDisabledReason)
-            }
-        } finally { vm.viewModelScope.cancel() }
     }
 }

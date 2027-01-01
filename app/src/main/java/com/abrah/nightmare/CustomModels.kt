@@ -173,7 +173,7 @@ object CustomModels {
 
     /**
      * ⭐ The speed-up's file in [dir]'s donor, or null. SFT's since GitHub #94, else `dmd8.safetensors`: what Base holds,
-     * and what an SFT not yet updated still holds, so an import keeps working until its donor has the new one.
+     * what the 4-step model calls its own 4-step one ([mossSpeedSteps]), and what an SFT not yet updated still holds.
      */
     internal fun mossSpeedLora(dir: File): String? {
         // ⭐ Its own reference first: what a deleted donor left it ([SharedFiles.referDonorParts]).
@@ -233,8 +233,8 @@ object CustomModels {
      * already created keep working.
      *
      * ⚠ `finished` and `npucustom` do not name a family — upstream uses them
-     * for a CPU and an NPU SD 1.5 respectively. This app has no CPU path, so
-     * both read as SD 1.5 and a folder that is not one fails at LAUNCH with the
+     * for a CPU and an NPU SD 1.5 respectively. Both read as SD 1.5, and
+     * [isSd15Mnn] tells them apart by their files; a folder that is not one fails at LAUNCH with the
      * backend's own words, which is what §3b already argues for a QNN import.
      */
     /**
@@ -244,8 +244,8 @@ object CustomModels {
     fun isSdxlMnn(dir: File): Boolean =
         File(dir, "unet.mnn").isFile && !File(dir, "unet.bin").isFile && File(dir, SDXL_MARK).isFile
 
-    /** ⚠ A CPU (MNN) model this app does not run: SD 1.5's (`unet.mnn`, no `unet.bin`, not [isSdxlMnn]). */
-    fun isCpuOnly(dir: File): Boolean =
+    /** ⭐ An SD 1.5 package for the CPU and GPU ([ModelCatalog.SD15_CPU]): `unet.mnn`, no `unet.bin`, not [isSdxlMnn]. */
+    fun isSd15Mnn(dir: File): Boolean =
         File(dir, "unet.mnn").isFile && !File(dir, "unet.bin").isFile && !isSdxlMnn(dir)
 
     val UPSTREAM_MARKS: List<Pair<String, Family>> = listOf(
@@ -358,14 +358,12 @@ object CustomModels {
      * markers — never a guess, never a marker written). Its SDXL built-ins are this catalogue's own ([LocalDreamModels.SDXL_BUILT_INS]).
      * Each carries its folder as [ModelSpec.home]. ⚠ An id this app already has (a built-in, or
      * one of our imports) is skipped: ours wins, and a catalogue id resolves to Local Dream's copy
-     * through [ModelSpec.dir] anyway. ⚠ An SD 1.5 CPU (MNN) model is skipped ([isCpuOnly]): this app runs
-     * SDXL on the CPU (backend 036) and nothing else.
+     * through [ModelSpec.dir] anyway.
      */
     private fun localDream(taken: Set<String>): List<ModelSpec> {
         if (!LocalDreamModels.available()) return emptyList()
         return LocalDreamModels.root().listFiles().orEmpty()
             .filter { it.isDirectory && it.name !in taken && it.name !in LocalDreamModels.SDXL_BUILT_INS && !it.name.startsWith("_") }
-            .filterNot { isCpuOnly(it) }
             .mapNotNull { dir ->
                 val family = UPSTREAM_MARKS.firstOrNull { (name, _) -> File(dir, name).isFile }?.second
                     ?: return@mapNotNull null
@@ -534,6 +532,10 @@ object CustomModels {
         Family.MOSS -> Defaults("euler", 8, 1.0)
         // Ideogram 4 with its TurboTime LoRA: 8 steps, no CFG (ostris' card, the measured run).
         Family.IDEOGRAM -> Defaults("euler", 8, 1.0)
+        // Ideogram 4.6 with its 3-step LoRA: no CFG (its maker's card).
+        Family.IDEOGRAM46 -> Defaults("euler", 3, 1.0)
+        // ⚠ Never an import: only the catalogue builds the Krea edits. Krea 2 Turbo's recipe.
+        Family.KREA2_EDIT -> Defaults("euler", 8, 1.0)
         // MiniMax H3 Image: its six PDD sigmas, at CFG 1 (`dit/100`).
         Family.H3IMAGE -> Defaults("euler", 6, 1.0)
         // FLUX.3 Image Klein, the distilled model: 16 steps, no CFG (upstream sd.cpp's docs/flux3.md).
@@ -601,9 +603,10 @@ object CustomModels {
         steps = cfg.steps ?: dirDefaults(dir, family).steps,
         cfg = cfg.cfg ?: dirDefaults(dir, family).cfg,
         family = family,
-        runtime = if (family == Family.SDXL && isSdxlMnn(dir)) Runtime.CPU else Runtime.NPU,
+        runtime = if (family == Family.SDXL && isSdxlMnn(dir) || family == Family.SD15 && isSd15Mnn(dir)) Runtime.CPU else Runtime.NPU,
         backendType = when (family) {
-            Family.SD15 -> if (File(dir, INPAINT_MARK).isFile) ModelCatalog.SD15_NPU_INPAINT
+            Family.SD15 -> if (isSd15Mnn(dir)) ModelCatalog.SD15_CPU
+                else if (File(dir, INPAINT_MARK).isFile) ModelCatalog.SD15_NPU_INPAINT
                 else ModelCatalog.SD15_NPU
             // ⭐ The same `--type` as SD 1.5: patch 015 finds the template's extra
             // inputs by probing the UNet at load, so nothing at launch says "Swap".
@@ -625,7 +628,7 @@ object CustomModels {
             // ⭐ An imported MOSS-Image ([MOSS_MARK]): the built-in's launch (the engine reads MOSS off the weights).
             Family.MOSS -> ModelCatalog.KREA2
             // ⚠ Unreachable, as MOSS: only the catalogue builds Ideogram 4.
-            Family.IDEOGRAM -> ModelCatalog.KREA2
+            Family.IDEOGRAM, Family.IDEOGRAM46, Family.KREA2_EDIT -> ModelCatalog.KREA2
             // ⭐ An imported FLUX.3 ([FLUX3_MARK]): the built-in's launch (the engine reads FLUX.3 off the weights).
             Family.FLUX3 -> ModelCatalog.KREA2
             // ⭐ An imported FLUX.1 ([FLUX1_MARK]): the built-in's launch (`dit/092`).
@@ -637,17 +640,17 @@ object CustomModels {
             // ⚠ Unreachable: nothing imports a video model ([ModelCatalog.WAN22]).
             Family.WAN -> ModelCatalog.WAN
         },
-        resolutions = listOf(
+        resolutions = if (family == Family.SD15 && isSd15Mnn(dir)) ModelCatalog.SD15_CPU_SIZES else listOf(
             when (family) {
                 // ⚠ 512² for Swap and nothing else: the template ships no patches.
                 Family.SD15, Family.SD15_SWAP -> ModelCatalog.SD15_NPU_RES
                 Family.SDXL, Family.SDXL_SWAP -> ModelCatalog.SDXL_NPU_RES
                 Family.ANIMA -> ModelCatalog.ANIMA_NPU_RES
-                Family.FLUX2, Family.ZIMAGE, Family.QWEN21, Family.KREA2, Family.ANIMA_DIT, Family.WAN, Family.MOSS, Family.IDEOGRAM, Family.FLUX3, Family.FLUX1, Family.FIBO2, Family.H3IMAGE -> ModelCatalog.DIT_RES
+                Family.FLUX2, Family.ZIMAGE, Family.QWEN21, Family.KREA2, Family.ANIMA_DIT, Family.WAN, Family.MOSS, Family.IDEOGRAM, Family.IDEOGRAM46, Family.KREA2_EDIT, Family.FLUX3, Family.FLUX1, Family.FIBO2, Family.H3IMAGE -> ModelCatalog.DIT_RES
             },
         ),
         requiredFiles = when (family) {
-            Family.SD15 -> ModelCatalog.SD15_REQUIRED
+            Family.SD15 -> if (isSd15Mnn(dir)) ModelCatalog.sd15CpuFiles(dir) else ModelCatalog.SD15_REQUIRED
             Family.SD15_SWAP -> ModelCatalog.SD15_SWAP_REQUIRED
             Family.SDXL -> if (isSdxlMnn(dir)) ModelCatalog.SDXL_MNN_REQUIRED else ModelCatalog.SDXL_REQUIRED
             Family.SDXL_SWAP -> ModelCatalog.SDXL_SWAP_REQUIRED
@@ -658,11 +661,12 @@ object CustomModels {
             // ⭐ No LoRA here: the speed-up's is the DONOR's file ([mossSpeedOn]), never copied.
             Family.MOSS -> listOf(weights) + DIT_PARTS
             Family.IDEOGRAM -> listOf(weights) + DIT_PARTS + ModelCatalog.IDEOGRAM_LORA
+            Family.IDEOGRAM46 -> listOf(weights) + DIT_PARTS + ModelCatalog.IDEOGRAM46_LORA
             Family.FLUX3 -> listOf(weights) + DIT_PARTS
             // ⭐ `llm.gguf` is its T5 (`dit/092`).
             Family.FLUX1 -> listOf(weights) + DIT_PARTS + ModelCatalog.FLUX1_CLIP_L
             // ⭐ Its vision tower too: Fibo reads the picture through it (backend 049).
-            Family.FIBO2 -> listOf(weights) + DIT_PARTS + "llm_vision.gguf"
+            Family.FIBO2, Family.KREA2_EDIT -> listOf(weights) + DIT_PARTS + "llm_vision.gguf"
             Family.H3IMAGE -> listOf(weights) + DIT_PARTS + ModelCatalog.H3_CLIPPROJ
             // ⚠ Either format: an alpha.3 folder has `dit.gguf`, alpha.4's `dit.safetensors`.
             Family.QWEN21 -> listOf(weights) + ModelCatalog.QWEN21_PARTS
@@ -686,7 +690,7 @@ object CustomModels {
             // ⚠ The same launch as Krea 2 (all=disk), as measured.
             Family.MOSS -> false
             // ⚠ The same launch as Krea 2 (all=disk), as measured.
-            Family.IDEOGRAM -> false
+            Family.IDEOGRAM, Family.IDEOGRAM46, Family.KREA2_EDIT -> false
             // ⚠ The same launch as Krea 2 (all=disk).
             Family.FLUX3 -> false
             // ⚠ The same launch as Krea 2; the engine streams its DiT alone (`dit/092`).
@@ -871,7 +875,7 @@ object CustomModels {
         fun said(t: Throwable, missing: Long? = null): Throwable = storageSaid(context, dir.name, t, missing, replaces = aside != null)
         fun failed() { dir.deleteRecursively(); if (aside?.isDirectory == true) aside.renameTo(dir); replacing.remove(dir.name) }
         // ⚠ The mark first: deleting gigabytes takes seconds, and killed in them the whole model stayed "unfinished" for good.
-        fun done() { File(dir, IMPORTING).delete(); aside?.let { dropAside(dir.parentFile!!, it) }; replacing.remove(dir.name) }
+        fun done() { landed(dir); aside?.let { keepOwn(it, dir); dropAside(dir.parentFile!!, it) }; replacing.remove(dir.name) }
     }
 
     /**
@@ -882,6 +886,38 @@ object CustomModels {
      */
     private fun dropAside(root: File, aside: File) {
         if (runCatching { SharedFiles.handOver(root, aside) }.isSuccess) aside.deleteRecursively()
+    }
+
+    /**
+     * ⭐ GitHub #239: a MOSS import made again under its name keeps its Speed-up switched off. The new folder had no mark, so it was on again, unsaid.
+     */
+    private fun keepMossSpeed(old: File, new: File) {
+        if (File(old, MOSS_NO_SPEED_MARK).isFile && File(new, MOSS_MARK).isFile) runCatching { setMossSpeed(new, false) }
+    }
+
+    /** ⚠ In a folder set aside whose settings the new one has already. */
+    private const val CARRIED = ".carried"
+
+    /**
+     * ⭐ What the person set on a model stays when it is imported again under its name: MOSS's Speed-up, its name and its saved defaults.
+     * ⚠ Once ([CARRIED]): an old folder that cannot be dropped ([dropAside]) is asked at every scan, and it undid what was set since.
+     * ⚠ Nothing is taken out of it: it is put back, name and all, when the new one loses a file ([recoverReplaced]).
+     */
+    private fun keepOwn(old: File, new: File) {
+        if (File(old, CARRIED).isFile) return
+        keepMossSpeed(old, new)
+        // ⚠ Another kind of model under the same name takes neither: the steps and the name belonged to the old one.
+        val was = specFor(old)?.family
+        if (was != null && specFor(new)?.family == was) runCatching { Config.carry(old, new) }.onFailure { Log.w(TAG, "'${new.name}' lost its name and defaults: ${it.message}") }
+        runCatching { File(old, CARRIED).writeBytes(ByteArray(0)) }
+    }
+
+    /** ⭐ An import is whole. ⚠ What its archive notes as set in the app was set in somebody else's ([Config.disown]): asked while the mark is there. */
+    private fun landed(dir: File) {
+        val mark = File(dir, IMPORTING)
+        if (!mark.isFile) return
+        runCatching { Config.disown(dir) }
+        mark.delete()
     }
 
     /** ⚠ Rounded UP to a tenth: a number a person frees and still falls short of is worse than none. */
@@ -976,8 +1012,8 @@ object CustomModels {
      */
     private val REMOVED = mapOf(
         "iris_3b_turbo" to listOf(
-            RemoteFile("https://huggingface.co/bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen_Qwen3-VL-4B-Instruct-Q4_0.gguf", "llm.gguf", 2_375_774_112L),
-            RemoteFile("https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct/resolve/main/tokenizer.json", "tokenizer.json", 7_032_403L),
+            RemoteFile("https://huggingface.co/bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/30cab06d3c6ade289ddc97a9d7c75c2b847ff32a/Qwen_Qwen3-VL-4B-Instruct-Q4_0.gguf", "llm.gguf", 2_375_774_112L),
+            RemoteFile("https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct/resolve/ebb281ec70b05090aa6165b016eac8ec08e71b17/tokenizer.json", "tokenizer.json", 7_032_403L),
         ),
     )
 
@@ -1038,12 +1074,13 @@ object CustomModels {
         for (aside in root.listFiles().orEmpty().filter { it.isDirectory && it.name.startsWith(ASIDE) }) {
             val dir = File(root, aside.name.removePrefix(ASIDE))
             if (dir.name in replacing) continue
-            if (specFor(dir)?.missing(context)?.isEmpty() == true) dropAside(root, aside)
-            else { dir.deleteRecursively(); aside.renameTo(dir) }
+            if (specFor(dir)?.missing(context)?.isEmpty() == true) { landed(dir); keepOwn(aside, dir); dropAside(root, aside) }
+            // ⚠ It is the model again, and its settings go along the next time.
+            else { dir.deleteRecursively(); if (aside.renameTo(dir)) File(dir, CARRIED).delete() }
         }
         for (dir in root.listFiles().orEmpty().filter { File(it, IMPORTING).isFile && it.name !in replacing && !it.name.startsWith(ASIDE) }) {
             val spec = specFor(dir)
-            if (spec == null) dropAside(root, dir) else if (spec.missing(context).isEmpty()) File(dir, IMPORTING).delete()
+            if (spec == null) dropAside(root, dir) else if (spec.missing(context).isEmpty()) landed(dir)
         }
     }
 
@@ -1495,7 +1532,7 @@ object CustomModels {
 
     /** ⭐ Which import [dir] is, for its parts: [DitVariant.defaultFor] but for a Klein 9B; null for a family that is not a DiT. */
     private fun variantOf(spec: ModelSpec, dir: File): DitVariant? = when {
-        !spec.isCustom || !spec.isDit || spec.home != null || spec.family == Family.WAN || spec.family == Family.IDEOGRAM -> null
+        !spec.isCustom || !spec.isDit || spec.home != null || spec.family == Family.WAN || spec.family == Family.IDEOGRAM || spec.family == Family.IDEOGRAM46 -> null
         File(dir, KLEIN9B_MARK).isFile -> DitVariant.KLEIN_9B
         else -> DitVariant.defaultFor(spec.family)
     }
@@ -2339,16 +2376,6 @@ object CustomModels {
             throw swap.said(e, missing)
         }
 
-        // ⚠ An SD 1.5 CPU (MNN) model, the rule [localDream] skips by (GitHub #58: Local Dream's `_mnn_int4` zip). It
-        // carries `clip_v2.mnn`, so it classified as SD 1.5 and then read "incomplete: missing unet.bin…" as if
-        // half-made. ⭐ SDXL's MNN package is a model here ([isSdxlMnn], backend 036).
-        if (isCpuOnly(dir)) {
-            swap.failed()
-            throw IOException(
-                "an SD 1.5 CPU model (unet.mnn, no unet.bin): this app runs SD 1.5 on the NPU only. " +
-                    "Import the NPU version of this checkpoint, the zip holding unet.bin",
-            )
-        }
         val spec = specFor(dir)
         if (spec == null) {
             swap.failed()
@@ -2502,7 +2529,7 @@ object CustomModels {
          * over-sharpened under the backend's `dpm` default and cleanly under
          * `euler_a`, everything else held fixed.
          *
-         * ⚠ **Validated against [ModelCatalog.SCHEDULERS], and an unknown value
+         * ⚠ **Validated against [ModelCatalog.SCHEDULERS] and the DiT engine's, and an unknown value
          * is dropped with a warning.** The backend does not reject one — it
          * falls through to `dpm` in silence — so a typo here would otherwise
          * produce exactly the bug this field exists to fix, and blame the
@@ -2520,16 +2547,60 @@ object CustomModels {
     ) {
         companion object {
             private const val FILE = "config.json"
+            /** ⭐ The keys the person set in the app, by name: a new archive's own `config.json` does not undo those ([carry]). */
+            private const val OWN = "set_in_app"
+            private val KEYS = listOf("label", "default_steps", "default_cfg", "default_scheduler", "default_prompt", "default_negative_prompt")
 
             /**
              * ⭐ Renames an imported model: its `label` in `config.json`, every other key kept (GitHub #29,
              * the user's pick 2026-10-15: the shown name only). ⚠ The folder, and so the model's id and every
              * flow that names it, stay as they were.
              */
-            fun writeLabel(dir: File, label: String) {
+            fun writeLabel(dir: File, label: String) = write(dir) { put("label", label.trim()); own("label") }
+
+            /**
+             * ⭐ "Save as this model's defaults" (the user, 2026-12-30): [steps], [cfg] and [scheduler], and the prompts unless null.
+             * ⚠ They win over everything the folder's kind says, MOSS's speed-up too ([mossSpeedOn]): its switch then turns only the LoRA.
+             * ⚠ An empty prompt takes its key out, so the family's stands: this file cannot say "none".
+             */
+            fun writeDefaults(dir: File, steps: Int?, cfg: Double?, scheduler: String?, prompt: String?, negative: String?) = write(dir) {
+                fun set(key: String, v: Any?) { put(key, v); own(key) }
+                steps?.let { set("default_steps", it) }
+                cfg?.let { set("default_cfg", it) }
+                scheduler?.let { set("default_scheduler", it) }
+                prompt?.let { set("default_prompt", it.ifBlank { null }) }
+                negative?.let { set("default_negative_prompt", it.ifBlank { null }) }
+            }
+
+            private fun JSONObject.owned(): Set<String> = optJSONArray(OWN)?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty().toSet()
+            private fun JSONObject.own(vararg keys: String) { put(OWN, org.json.JSONArray(owned() + keys)) }
+
+            /**
+             * ⭐ The name and the defaults of [old] go to [new], the same model imported again. What the person set wins over the new
+             * archive's own, a prompt they emptied too; a key without that note (an archive's, or from before there was a note) only fills a gap.
+             */
+            internal fun carry(old: File, new: File) {
+                val file = File(old, FILE)
+                if (!file.isFile) return
+                val was = runCatching { JSONObject(file.readText()) }.getOrNull() ?: return
+                val mine = was.owned()
+                write(new) {
+                    for (k in KEYS) if (k in mine) { put(k, was.opt(k)); own(k) } else if (!has(k) && was.has(k)) put(k, was.get(k))
+                }
+            }
+
+            /** ⭐ A model folder zipped and shared brings its owner's note along: here nobody set those yet. */
+            internal fun disown(dir: File) {
                 val file = File(dir, FILE)
-                val json = runCatching { JSONObject(file.readText()) }.getOrNull() ?: JSONObject()
-                json.put("label", label.trim())
+                if (file.isFile && runCatching { JSONObject(file.readText()).has(OWN) }.getOrDefault(false)) write(dir) { remove(OWN) }
+            }
+
+            private fun write(dir: File, change: JSONObject.() -> Unit) {
+                val file = File(dir, FILE)
+                // ⚠ One that is there and cannot be read is not an empty one: its name and the rest would be lost. That throws.
+                val was = if (file.exists()) file.readText() else ""
+                val json = runCatching { JSONObject(was) }.getOrNull() ?: JSONObject()
+                json.change()
                 val tmp = File(dir, "$FILE.tmp")
                 tmp.writeText(json.toString(2))
                 if (!tmp.renameTo(file)) { tmp.copyTo(file, overwrite = true); tmp.delete() }
@@ -2551,7 +2622,9 @@ object CustomModels {
                         },
                         cfg = json.num("default_cfg")?.coerceIn(ModelCatalog.CFG_RANGE),
                         scheduler = json.str("default_scheduler")?.let { v ->
-                            v.takeIf { it in ModelCatalog.SCHEDULERS }.also {
+                            // ⚠ Every family's: which one this model has is [customSpec]'s question. With the SD names alone, "Save as
+                            // this model's defaults" lost most samplers of a DiT import.
+                            v.takeIf { it in ModelCatalog.SCHEDULERS || it in ModelCatalog.DIT_SCHEDULERS || it == ModelCatalog.H3_SPECTRAL }.also {
                                 if (it == null) {
                                     Log.w(TAG, "ignoring unknown scheduler '$v' in ${file.path}")
                                 }

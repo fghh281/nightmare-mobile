@@ -12,10 +12,12 @@ import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
 import com.abrah.nightmare.canvas.Result
 import com.abrah.nightmare.canvas.ResultGroup
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -98,7 +100,7 @@ class UltraFixTest {
     /** ⭐ A 4096² picture: no scale fits, Use is dimmed — and UltraFix is still offered. */
     @Test
     fun theChooserOffersUltraFixOnAPictureTooBigToEnlarge() = shoot("upscale-picker-ultrafix") {
-        UpscalePicker(upscalers = emptyList(), onPick = { _, _ -> }, onInstall = {}, onDismiss = {}, width = 4096, height = 4096, onUltraFix = {})
+        UpscalePicker(upscalers = emptyList(), onPick = { _, _, _ -> }, onInstall = {}, onDismiss = {}, width = 4096, height = 4096, onUltraFix = {})
     }
 
     private fun buttonRows() = testUpscaleButtonRows()
@@ -112,9 +114,72 @@ class UltraFixTest {
     fun theChooserShowsTheTwoButtons() = shoot("upscale-picker-buttons") {
         UpscalePicker(
             upscalers = buttonRows(),
-            onPick = { _, _ -> }, onInstall = {}, onDismiss = {}, width = 512, height = 512,
+            onPick = { _, _, _ -> }, onInstall = {}, onDismiss = {}, width = 512, height = 512,
             onChooseUpscaler = { _, _ -> },
         )
+    }
+
+    /** ⭐ GitHub #235: Creativity, where a button runs Kandinsky; Use hands it over, and it starts at the model's own 4. */
+    @Test
+    fun theChooserAsksHowCreativeKandinskyMayBe() {
+        val kandinsky = com.abrah.nightmare.UpscalerCatalog.byId("upscaler_kandinsky")!!
+        val used = mutableListOf<Triple<String, Int, Int>>()
+        shoot("upscale-picker-creativity") {
+            UpscalePicker(
+                upscalers = buttonRows().map { if (it.slot == UpscaleSlot.REALISTIC) it.copy(spec = kandinsky, installed = true) else it },
+                onPick = { id, s, c -> used += Triple(id, s, c) }, onInstall = {}, onDismiss = {}, width = 512, height = 512,
+                onChooseUpscaler = { _, _ -> },
+            )
+        }
+        rule.onAllNodes(androidx.compose.ui.test.hasText("Creativity", substring = true)).fetchSemanticsNodes().let { assertTrue(it.isNotEmpty()) }
+        rule.onAllNodes(androidx.compose.ui.test.hasText("Use") and androidx.compose.ui.test.hasClickAction())[0].performClick()
+        assertEquals(4, used.single().third)
+    }
+
+    /** ⭐ Where the slider is left is what Use hands over, both ends included. ⚠ The value outlives the chooser: put back to 4. */
+    @Test
+    fun useHandsOverWhereTheCreativitySliderIsLeft() {
+        val kandinsky = com.abrah.nightmare.UpscalerCatalog.byId("upscaler_kandinsky")!!
+        val used = mutableListOf<Int>()
+        rule.setContent {
+            NightmareTheme(darkTheme = true) {
+                UpscalePicker(
+                    upscalers = buttonRows().map { if (it.slot == UpscaleSlot.REALISTIC) it.copy(spec = kandinsky, installed = true) else it },
+                    onPick = { _, _, c -> used += c }, onInstall = {}, onDismiss = {}, width = 512, height = 512,
+                )
+            }
+        }
+        val slider = androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsActions.SetProgress)
+        for ((at, sent) in listOf(0f to 0, 8f to 8, 6.6f to 7, 4f to 4)) {
+            rule.onNode(slider).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(at) }
+            rule.waitForIdle()
+            rule.onAllNodes(androidx.compose.ui.test.hasText("Use") and androidx.compose.ui.test.hasClickAction())[0].performClick()
+            assertEquals(sent, used.last())
+        }
+    }
+
+    /** ⚠ Both buttons can be set to it: one value, so one slider. */
+    @Test
+    fun bothButtonsOnKandinskyShareOneCreativity() {
+        val kandinsky = com.abrah.nightmare.UpscalerCatalog.byId("upscaler_kandinsky")!!
+        rule.setContent {
+            NightmareTheme(darkTheme = true) {
+                UpscalePicker(upscalers = buttonRows().map { it.copy(spec = kandinsky, installed = true) }, onPick = { _, _, _ -> }, onInstall = {}, onDismiss = {})
+            }
+        }
+        rule.waitForIdle()
+        val slider = androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.ProgressBarRangeInfo)
+        assertEquals(1, rule.onAllNodes(slider).fetchSemanticsNodes().size)
+    }
+
+    /** ⭐ …and no such slider over upscalers that would not read it. */
+    @Test
+    fun theOtherUpscalersHaveNoCreativity() {
+        rule.setContent {
+            NightmareTheme(darkTheme = true) { UpscalePicker(upscalers = buttonRows(), onPick = { _, _, _ -> }, onInstall = {}, onDismiss = {}) }
+        }
+        rule.waitForIdle()
+        assertEquals(0, rule.onAllNodes(androidx.compose.ui.test.hasText("Creativity", substring = true)).fetchSemanticsNodes().size)
     }
 
     /** ⭐ GitHub #195: the same chooser for a selection says how many pictures, and offers no UltraFix. */
@@ -122,7 +187,7 @@ class UltraFixTest {
     fun theChooserForASelectionNamesTheCount() = shoot("upscale-picker-batch") {
         UpscalePicker(
             upscalers = buttonRows(),
-            onPick = { _, _ -> }, onInstall = {}, onDismiss = {},
+            onPick = { _, _, _ -> }, onInstall = {}, onDismiss = {},
             onChooseUpscaler = { _, _ -> }, batchCount = 12,
         )
     }
@@ -138,7 +203,7 @@ class UltraFixTest {
         rule.setContent {
             NightmareTheme(darkTheme = true) {
                 UpscalePicker(
-                    upscalers = buttonRows(), onPick = { id, s -> used += id to s }, onInstall = {}, onDismiss = {},
+                    upscalers = buttonRows(), onPick = { id, s, _ -> used += id to s }, onInstall = {}, onDismiss = {},
                     onChooseUpscaler = { slot, id -> picked += slot to id },
                 )
             }
@@ -147,8 +212,8 @@ class UltraFixTest {
         // One dropdown per button: Anime (built-in, UltraSharp) and Realistic (built-in, Remacri, UltraSharp).
         val parts = rule.onAllNodes(androidx.compose.ui.test.hasContentDescription("choose the model for", substring = true))
         assertEquals(2, parts.fetchSemanticsNodes().size)
-        // The dropdown part is a 48dp touch target.
-        parts[0].assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        // The dropdown part is 48dp wide and as high as every button (36dp); a tap reaches past its edge.
+        parts[0].assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(36.dp)
         // The second dropdown belongs to the Realistic button: pick UltraSharp from it.
         parts[1].performClick()
         rule.waitForIdle()
@@ -162,7 +227,7 @@ class UltraFixTest {
     /**
      * ⭐ GitHub #195: long-press selects, the new action opens the chooser for the SELECTION (in grid order) and Use
      * hands those pictures, the button and the scale to [onUpscaleSelected]. While a batch runs, the notice says
-     * "n of m" and Cancel stops it.
+     * "n of m" and Cancel stops it, as it does for one picture.
      */
     @Test
     fun upscaleSelectedAsksOnceAndHandsOverTheSelection() {
@@ -170,6 +235,7 @@ class UltraFixTest {
         val thumb = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
         val got = mutableListOf<Triple<List<String>, String, Int>>()
         var cancelled = 0
+        var what by androidx.compose.runtime.mutableStateOf<String?>(null)
         var batch by androidx.compose.runtime.mutableStateOf<Pair<Int, Int>?>(null)
         rule.setContent {
             NightmareTheme(darkTheme = true) {
@@ -178,8 +244,8 @@ class UltraFixTest {
                     thumbnailFor = { thumb }, onOpenFlow = {}, onView = { _, _ -> }, onDelete = {}, onDiskBytes = 0,
                     selected = setOf("r2", "r0"),
                     upscalers = buttonRows(),
-                    onUpscaleSelected = { picked, id, s -> got += Triple(picked.map { it.id }, id, s) },
-                    upscaling = batch?.let { "Remacri 4x" }, upscaleBatch = batch, onCancelUpscaleBatch = { cancelled++ },
+                    onUpscaleSelected = { picked, id, s, _ -> got += Triple(picked.map { it.id }, id, s) },
+                    upscaling = what, upscaleBatch = batch, onCancelUpscale = { cancelled++ },
                 )
             }
         }
@@ -190,11 +256,48 @@ class UltraFixTest {
         rule.onAllNodes(androidx.compose.ui.test.hasText("Use") and androidx.compose.ui.test.hasClickAction())[0].performClick()
         // Grid order (r0 before r2), the Anime row is first and not installed, so the first Use is Realistic's.
         assertEquals(listOf(Triple(listOf("r0", "r2"), "upscaler_realistic", com.abrah.nightmare.UpscaleNode.NATIVE_SCALE)), got)
-        batch = 3 to 12
+        batch = 3 to 12; what = "Remacri 4x"
         rule.waitForIdle()
         rule.onNodeWithText("Upscaling 3 of 12 with Remacri 4x", substring = true).assertExists()
         rule.onNodeWithText("Cancel").performClick()
         assertEquals(1, cancelled)
+        // ⭐ One picture, and UltraFix, are stopped from the same place.
+        batch = null; what = "Kandinsky 4x"
+        rule.waitForIdle()
+        rule.onNodeWithText("Cancel").performClick()
+        assertEquals(2, cancelled)
+    }
+
+    /** ⭐ An Output's own upscale at work: Results' Upscale and its full screen's say so at the tap, never after the choice. ⚠ No notice: that is the canvas's. */
+    @Test
+    fun upscaleWaitsForAnOutputsOwn() {
+        val items = (0 until 2).map { Result(id = "r$it", savedAt = 100L - it, seed = "$it", model = null, prompt = "p$it", width = 512, height = 512) }
+        val thumb = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+        val said = mutableListOf<String>()
+        var at by androidx.compose.runtime.mutableStateOf(0)
+        rule.setContent {
+            NightmareTheme(darkTheme = true) {
+                if (at < 2) com.abrah.nightmare.ui.ResultsScreen(
+                    groups = items.map { ResultGroup(null, listOf(it)) }, results = items,
+                    thumbnailFor = { thumb }, onOpenFlow = {}, onView = { _, _ -> }, onDelete = {}, onDiskBytes = 0,
+                    selected = if (at == 0) emptySet() else setOf("r0"), upscalers = buttonRows(), upscalerBusy = "Remacri 4x", onToast = { said += it },
+                ) else com.abrah.nightmare.ui.ResultViewer(
+                    items = items, startIndex = 0, imageFor = { thumb }, detailsFor = { emptyList() }, onDismiss = {}, onOpenFlow = {}, onDelete = {},
+                    upscalers = buttonRows(), upscaling = "Remacri 4x", onUpscale = { _, _, _, _ -> }, onToast = { said += it },
+                )
+            }
+        }
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val refusal = ctx.getString(R.string.upscale_already_running, "Remacri 4x")
+        for (n in 0..2) {
+            at = n; said.clear()
+            rule.waitForIdle()
+            rule.onNodeWithContentDescription(ctx.getString(if (n == 1) R.string.results_cd_upscale_selected else R.string.results_cd_upscale_picture)).performClick()
+            rule.waitForIdle()
+            assertEquals("place $n", listOf(refusal), said)
+            assertEquals("no chooser, place $n", 0, rule.onAllNodes(androidx.compose.ui.test.hasText("Use") and androidx.compose.ui.test.hasClickAction()).fetchSemanticsNodes().size)
+            assertEquals("no notice, place $n", 0, rule.onAllNodes(androidx.compose.ui.test.hasText("Upscaling", substring = true)).fetchSemanticsNodes().size)
+        }
     }
 }
 

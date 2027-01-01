@@ -7,8 +7,8 @@ first Run or a model being let go is not a surprise.
 ## A loaded model stays loaded while you are using the app
 
 The first Run after choosing a model **loads** it, which takes a few seconds (longer for big
-models). After that it stays loaded, so the next Run starts at once. A **video** model is the exception: it is let go two minutes after its last clip, even with the app open. The line under the top
-bar shows it: `AbsoluteReality (idle)` means loaded and waiting.
+models). After that it stays loaded, so the next Run starts at once. A **video** model is the exception: it is let go two minutes after its last clip, even with the app open. To see
+whether a model is loaded, open the sidebar (☰): **Idle** beside its name means loaded and waiting.
 
 Switching to a different model, or, for SD 1.5, a different resolution, means loading again.
 A flow that uses two models loads each once per Run, and the app tells you before you press
@@ -20,7 +20,7 @@ Some models take so much of the phone's memory that a second render in a row wou
 For those, the model is **let go after each Run**, and the next Run loads it again (a few
 seconds, since the phone keeps the files cached). The run log says so when it happens.
 
-On a 12 GB phone this applies to **Z-Image Turbo**, **NitroFusion 2**, **FLUX.2 Klein 9B**, **Qwen Image 2.1**, **Krea 2**, **Ideogram 4**, **FLUX.1**, **Fibo 2.0** and **MiniMax H3 Image**. A 16 GB phone keeps most of them loaded, but not Qwen Image 2.1, Ideogram 4 or MiniMax H3 Image. Any model is also let go when a Run leaves the phone about 1 GB of free memory or less.
+On a 12 GB phone this applies to **Z-Image Turbo**, **NitroFusion 2**, **FLUX.2 Klein 9B**, **Qwen Image 2.1**, **Krea 2**, **Ideogram 4** and **4.6**, **FLUX.1**, **Fibo 2.0** and **MiniMax H3 Image**. A 16 GB phone keeps most of them loaded, but not Qwen Image 2.1, Ideogram 4 or MiniMax H3 Image. Any model is also let go when a Run leaves the phone about 1 GB of free memory or less.
 
 **Qwen Image 2.1** also loads its parts **one at a time**: the text encoder, then the image
 model, then the decoder, giving each back before the next. That is why it fits on a 12 GB

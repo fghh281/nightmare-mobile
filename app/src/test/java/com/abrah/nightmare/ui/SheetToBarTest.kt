@@ -7,13 +7,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasScrollToIndexAction
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onLast
@@ -83,6 +83,10 @@ class SheetToBarTest {
     /** The flows in their sheet, with the bar of the phone drawn over them; [end]: scrolled to the last one. */
     @OptIn(com.github.takahirom.roborazzi.ExperimentalRoborazziApi::class)
     private fun flows(name: String, navDp: Int, end: Boolean) {
+        // ⚠ Step by step, each with its own wait: the sheet, the tabs, the list's head, one flow, all of them. Three quarters of the first draw is Java
+        // loading 2,200 classes (measured 2027-01-01), and whichever of these tests runs first pays for it: in one wait that passed 5 s on a busy PC.
+        val all = com.abrah.nightmare.canvas.RECIPES
+        var step by androidx.compose.runtime.mutableStateOf(0)
         rule.setContent {
             NightmareTheme(darkTheme = true) {
                 PullDownSheet(
@@ -93,15 +97,18 @@ class SheetToBarTest {
                         }
                     },
                 ) {
-                    LibraryScreen(tab = LibraryTab.FLOWS, onTab = {}, showTabs = false, models = {}, flows = {
-                        WorkflowsScreen(recipes = com.abrah.nightmare.canvas.RECIPES, saved = emptyList(), error = null, onOpenRecipe = {}, onOpenSaved = {}, onDeleteSaved = {})
+                    if (step > 0) LibraryScreen(tab = LibraryTab.FLOWS, onTab = {}, showTabs = false, models = {}, flows = {
+                        if (step > 1) WorkflowsScreen(recipes = when (step) { 2 -> emptyList(); 3 -> all.take(1); else -> all }, saved = emptyList(), error = null, onOpenRecipe = {}, onOpenSaved = {}, onDeleteSaved = {})
                     })
                 }
             }
         }
         bars((navDp * rule.density.density).toInt())
-        if (end) rule.onAllNodes(hasScrollToIndexAction() and hasAnyDescendant(hasText("Text to image")))
-            .onLast().performTouchInput { repeat(14) { swipeUp(durationMillis = 60) } }
+        repeat(4) { rule.runOnIdle { step++ }; rule.waitForIdle() }
+        // ⚠ Again: what the list adds asks the window for its insets anew, and Robolectric answers with none.
+        bars((navDp * rule.density.density).toInt())
+        // ⚠ Swipe by swipe, each with its own wait: the cards on the way are drawn for the first time too.
+        if (end) rule.onAllNodes(hasScrollToIndexAction()).onLast().let { l -> repeat(14) { l.performTouchInput { swipeUp(durationMillis = 60) }; rule.waitForIdle() } }
         rule.waitForIdle()
         com.github.takahirom.roborazzi.captureScreenRoboImage(com.abrah.nightmare.goldenPath(this, name))
     }
@@ -132,11 +139,11 @@ class SheetToBarTest {
     @Test
     fun aBodyWithButtonsKeepsItsRoom() = assertEquals(96 to 96, feet(48, 0, toBar = false))
 
-    /** ⭐ Each of the four lists adds the room itself, or its last row would end on the bar. */
+    /** ⭐ Each of the lists adds the room itself, or its last row would end on the bar. */
     @Test
     fun everyListInThoseSheetsPadsItsEnd() {
         val src = java.io.File("src/main/java/com/abrah/nightmare")
-        for ((file, lists) in mapOf("ui/ModelsScreen.kt" to 2, "ui/WorkflowsScreen.kt" to 1, "ui/ResultsScreen.kt" to 1, "canvas/NodePalette.kt" to 1)) {
+        for ((file, lists) in mapOf("ui/ModelsScreen.kt" to 1, "ui/WorkflowsScreen.kt" to 1, "ui/ResultsScreen.kt" to 1, "canvas/NodePalette.kt" to 1)) {
             assertEquals(file, lists, Regex("LocalSheetTail\\.current").findAll(java.io.File(src, file).readText()).count())
         }
         assertTrue(src.walk().filter { it.extension == "kt" }.count { "listToBar = true" in it.readText() } == 2)

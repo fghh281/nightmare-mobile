@@ -48,4 +48,32 @@ class FastIdleOrderTest {
         rule.setContent { Text("drawn") }
         rule.onAllNodesWithText("drawn").assertCountEquals(1)
     }
+
+    /** ⭐ A model an earlier class chose is not the next one's: a picture of the starting flow was red by the order of the classes. */
+    @Test
+    fun aModelLeftByAnotherClassIsForgotten() {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+        SelectedModel.set(ctx, ModelCatalog.all.first { it.family == Family.ANIMA }.id)
+        ctx.getSharedPreferences("nightmare", 0).edit().clear().commit() // what the next test's own app has stored: nothing
+        var seen: String? = null
+        val body = object : org.junit.runners.model.Statement() { override fun evaluate() { seen = SelectedModel.id } }
+        FastIdle().apply(body, org.junit.runner.Description.createTestDescription(FastIdleOrderTest::class.java, "y")).evaluate()
+        org.junit.Assert.assertEquals(V1_MODEL, seen)
+    }
+
+    /** ⚠ [ResultsFullscreenTest] shares a JVM now: a class that runs after it must say so, not hang on what it left. */
+    @Test
+    fun aClassAfterTheLastOneFails() {
+        var ran = false
+        val body = object : org.junit.runners.model.Statement() { override fun evaluate() { ran = true } }
+        val me = org.junit.runner.Description.createTestDescription(FastIdleOrderTest::class.java, "x")
+        System.setProperty(FastIdle.LAST_RAN, "yes")
+        try {
+            val said = org.junit.Assert.assertThrows(IllegalStateException::class.java) { FastIdle().apply(body, me).evaluate() }
+            assertTrue(said.message, "must be the last" in said.message!!)
+        } finally {
+            System.clearProperty(FastIdle.LAST_RAN)
+        }
+        assertTrue("the test itself does not run", !ran)
+    }
 }

@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.abrah.nightmare.Graph
 import com.abrah.nightmare.NodeType
+import com.abrah.nightmare.three.isObjectFile
 import com.abrah.nightmare.variationMark
 import org.json.JSONObject
 import java.io.File
@@ -119,12 +120,20 @@ data class Result(
     val lookBase: Pair<String, Map<String, Long>>? = null,
     /** ⭐ The clip is a song under its waveform cover: its flow makes music and no video ([ResultsStore.read]). */
     val isSong: Boolean = false,
+    /** ⭐ Of a 3D object, for its pill and Info. */
+    val triangles: Int? = null,
 ) {
     /** ⭐ What the picture [original] took: this item's own when it shows it, else what its looks are counted from. Null: not known here. */
     fun timesOf(original: String): Map<String, Long>? =
         if (imageId == original) times else lookBase?.takeIf { it.first == original }?.second
 
+    /** ⭐ Kept or starred by the person: autosave never changes it ([ResultsStore.replaceLook]). */
+    val byHand: Boolean get() = !auto || favourite
+
     val label: String get() = prompt?.take(60)?.ifBlank { null } ?: "no prompt"
+
+    /** ⭐ A 3D object: [videoPath] is its GLB. ⚠ Whatever refuses a clip as no picture refuses it by that alone. */
+    val isObject: Boolean get() = isObjectFile(videoPath)
 
     val clipLength: ClipLength? get() = clipMs?.let { ClipLength(it, clipFrames) }
 }
@@ -138,7 +147,7 @@ data class ClipLength(val ms: Long, val frames: Int? = null) {
 
     companion object {
         /** ⚠ Opens the file: never on the main thread. Null when it is not there or names no duration. */
-        fun of(f: File): ClipLength? = if (!f.isFile) null else runCatching {
+        fun of(f: File): ClipLength? = if (!f.isFile || isObjectFile(f.path)) null else runCatching {
             val r = android.media.MediaMetadataRetriever()
             try {
                 r.setDataSource(f.absolutePath)
@@ -202,6 +211,10 @@ class ResultsStore(
         val KEEP_LOCK = Any()
         val SECOND = Regex("""r\d+(_\d+)?\.(orig|undo)\.png""")
 
+        /** ⭐ The longest edge of [full], and of [whole] (a 4096 square is 67 MB). */
+        const val FULL_EDGE = 2048
+        const val WHOLE_EDGE = 4096
+
         /** ⭐ [keepLog]'s limits: about 2.4 MB at most. */
         const val LOG_KEEP = 200
         const val LOG_DAYS = 30
@@ -212,6 +225,12 @@ class ResultsStore(
 
     /** ⚠ See [Result.videoPath] — absent for every picture result. */
     private fun mp4(id: String) = File(dir, "$id.mp4")
+
+    /** ⭐ …and of a 3D object. */
+    private fun glb(id: String) = File(dir, "$id.glb")
+
+    /** ⭐ The clip or the 3D object the picture stands for, or null. */
+    private fun beside(id: String): File? = listOf(mp4(id), glb(id)).firstOrNull { it.isFile }
 
     fun imageFile(id: String): File = png(id)
 
@@ -294,9 +313,12 @@ class ResultsStore(
      */
     fun replaceLook(
         id: String, bitmap: Bitmap, imageId: String, flow: Workflow, types: Map<String, NodeType>,
-        originalId: String? = null, times: ((Map<String, Long>) -> Map<String, Long>)? = null,
+        originalId: String? = null,
+        /** ⭐ What was done to this look ([com.abrah.nightmare.PostDone]); null when it is not known. */
+        post: String? = null,
+        times: ((Map<String, Long>) -> Map<String, Long>)? = null,
     ): Result? {
-        fun mine(j: JSONObject) = j.optBoolean("looks") && j.optBoolean("auto") && !j.optBoolean("favourite") && !mp4(id).isFile
+        fun mine(j: JSONObject) = j.optBoolean("looks") && j.optBoolean("auto") && !j.optBoolean("favourite") && beside(id) == null
         fun now() = meta(id).takeIf { it.isFile && png(id).isFile }?.let { JSONObject(it.readText()) }?.takeIf(::mine)
         if (now() == null) return null
         // ⚠ Encoded before the lock: a 4096 px PNG takes seconds, and a Run's own keep must not wait for it.
@@ -321,6 +343,8 @@ class ResultsStore(
                     if (held == null) j.put("lookBase", lookBaseJson(originalId.orEmpty(), run))
                     j.put("times", JSONObject(times(run) as Map<*, *>))
                 }
+                // ⚠ Never the look's before it: with none known the flow is asked, as for an item kept before this.
+                j.put("ranOn", (j.optJSONObject("ranOn") ?: JSONObject()).apply { if (post != null) put(com.abrah.nightmare.PostDone.KEY, post) else remove(com.abrah.nightmare.PostDone.KEY) })
                 j.remove("undo")
                 j.remove("original")
                 commit(id, j)
@@ -388,7 +412,7 @@ class ResultsStore(
      * a caller in a loop over a selection pays once per item — and the file is
      * the fact here, exactly as [Result.videoPath] says.
      */
-    fun clipFile(id: String): File? = mp4(id).takeIf { it.isFile }
+    fun clipFile(id: String): File? = beside(id)
 
     /**
      * ⭐⭐ Star or un-star a result that is already kept.
@@ -401,17 +425,27 @@ class ResultsStore(
      * ⚠ Silently false for an id that is not kept — starring something that is
      * not there is not an error, it is a no-op the UI can ignore.
      */
-    fun setFavourite(id: String, on: Boolean): Boolean {
+    fun setFavourite(id: String, on: Boolean): Boolean =
+        // ⭐ A star is a decision: from here autosave never changes this picture ([replaceLook]), un-starred or not.
+        flag(id) { put("favourite", on).apply { if (on) put("auto", false) } } && on
+
+    /**
+     * ⭐ The save icon with Autosave on: off keeps the item for good, as a star does without its flag; on gives it back to autosave,
+     * star and all. ⚠ An item from before looks existed stays one autosave does not rewrite. False when it could not be written.
+     */
+    fun setAuto(id: String, on: Boolean): Boolean =
+        flag(id) { put("auto", on).apply { if (on) { put("favourite", false); if (has("looks")) put("looks", true) } } }
+
+    /** ⚠ Under [KEEP_LOCK]: [replaceLook] reads these flags and writes them back, and one set in between was lost. */
+    private fun flag(id: String, change: JSONObject.() -> Unit): Boolean = synchronized(KEEP_LOCK) {
         val f = meta(id)
         if (!f.isFile) return false
-        return try {
-            val j = org.json.JSONObject(f.readText()).put("favourite", on)
-                // ⭐ A star is a decision: from here autosave never changes this picture ([replaceLook]), un-starred or not.
-                .apply { if (on) put("auto", false) }
+        try {
+            val j = JSONObject(f.readText()).apply(change)
             val tmp = File(dir, "$id.json.tmp")
             tmp.writeText(j.toString())
             if (!tmp.renameTo(f)) { tmp.copyTo(f, overwrite = true); tmp.delete() }
-            on
+            true
         } catch (e: Exception) {
             false
         }
@@ -446,7 +480,7 @@ class ResultsStore(
          * so keeping it costs about what keeping the still already did. ⚠ A
          * copy that FAILS does not fail the keep: a result with a poster and a
          * flow is still worth having, and a clip is the one part of it the
-         * gallery may already hold.
+         * gallery may already hold. ⚠ A 3D object's does fail it.
          */
         video: File? = null,
         /** ⭐ True when the STAR kept this rather than the disk. */
@@ -513,15 +547,20 @@ class ResultsStore(
                     tmpPng.copyTo(png(id), overwrite = true); tmpPng.delete()
                 }
 
-                if (video != null && video.isFile) {
+                if (video != null && isObjectFile(video.path)) {
+                    // ⚠ An object without its file is nothing: a full storage left half of one under the result's name, and nobody was told.
+                    video.copyTo(glb(id), overwrite = true)
+                    if (glb(id).length() != video.length()) throw java.io.IOException("the 3D object could not be copied whole: is the storage full?")
+                } else if (video != null && video.isFile) {
                     runCatching { video.copyTo(mp4(id), overwrite = true) }
                 }
                 // ⭐ Read once, here (already off the main thread): Info is drawn on it and must not open the file.
                 val length = mp4(id).takeIf { it.isFile }?.let { runCatching { clipLength(it) }.getOrNull() }
+                val triangles = glb(id).takeIf { it.isFile }?.let { com.abrah.nightmare.three.glbFacts(it)?.triangles }
                 val r = Result(
                     id, savedAt ?: System.currentTimeMillis(), imageId, seed, model, prompt,
                     bitmap.width, bitmap.height, batchId, batchLabel,
-                    videoPath = mp4(id).takeIf { it.isFile }?.path,
+                    videoPath = beside(id)?.path,
                     favourite = favourite,
                     auto = auto,
                     times = times, lookBase = lookBase,
@@ -530,6 +569,7 @@ class ResultsStore(
                     fixedPrompts = fixedPrompts,
                     clipMs = length?.ms,
                     clipFrames = length?.frames,
+                    triangles = triangles,
                 )
                 val json = JSONObject()
                     .put("savedAt", r.savedAt)
@@ -551,6 +591,7 @@ class ResultsStore(
                     .put("ranOn", JSONObject(r.ranOn as Map<*, *>))
                     .put("fixedPrompts", JSONObject(r.fixedPrompts as Map<*, *>))
                     .apply { length?.let { putLength(this, it) } }
+                    .apply { triangles?.let { put("triangles", it) } }
                     // ⭐ Autosave's own picture, whose look may still change ([replaceLook]).
                     .put("looks", r.auto && r.videoPath == null)
                     // ⭐ The graph, as the same JSON a saved workflow uses — so
@@ -564,7 +605,7 @@ class ResultsStore(
                 }
                 return r
             } catch (e: Throwable) {
-                for (f in listOf(tmpPng, tmpMeta, png(id), mp4(id), meta(id))) f.delete()
+                for (f in listOf(tmpPng, tmpMeta, png(id), mp4(id), glb(id), meta(id))) f.delete()
                 throw e
             }
         }
@@ -638,7 +679,7 @@ class ResultsStore(
                 // ⚠ Read off the DISK rather than out of the metadata:
                 // the file is the fact, and a `hasVideo` flag in the
                 // JSON could outlive the clip it names.
-                videoPath = mp4(id).takeIf { it.isFile }?.path,
+                videoPath = beside(id)?.path,
                 version = j.optString("version").takeIf { !j.isNull("version") && it.isNotBlank() },
                 ranOn = j.optJSONObject("ranOn")?.let { t ->
                     t.keys().asSequence().associateWith { k -> t.optString(k) }.filterValues { it.isNotBlank() }
@@ -648,6 +689,7 @@ class ResultsStore(
                 }.orEmpty(),
                 clipMs = j.optLong("clipMs", 0L).takeIf { it > 0 },
                 clipFrames = j.optInt("clipFrames", 0).takeIf { it > 0 },
+                triangles = j.optInt("triangles", 0).takeIf { it > 0 },
                 isSong = mp4(id).isFile && songFlow(j.optString("flow")),
             )
         } catch (e: Exception) {
@@ -668,7 +710,7 @@ class ResultsStore(
      * its item. ⚠ Opens files: off the main thread, as [all] is.
      */
     fun withClipLengths(list: List<Result>): List<Result> = list.map { r ->
-        if (r.videoPath == null || r.clipMs != null || !lengthAsked.add(r.id)) return@map r
+        if (r.videoPath == null || r.isObject || r.clipMs != null || !lengthAsked.add(r.id)) return@map r
         val c = mp4(r.id).takeIf { it.isFile }?.let { runCatching { clipLength(it) }.getOrNull() } ?: return@map r
         runCatching {
             synchronized(KEEP_LOCK) {
@@ -725,11 +767,11 @@ class ResultsStore(
      * reach 6144 px on its long edge: decoding that at native size is a
      * multi-hundred-ms main-thread stall per picture, which is exactly what
      * made the Results tab "very laggy" on a swipe. 2048 is comfortably above
-     * this phone's screen resolution even zoomed in, and [pngFile]/[fullBytes]
+     * a phone's screen, and [pngFile]/[fullBytes]
      * still hand out the untouched file for a save or a share, so nothing
-     * downstream of THIS picture loses resolution.
+     * downstream of THIS picture loses resolution. ⚠ Zoomed in it is not enough (GitHub #237): [whole].
      */
-    fun full(id: String, maxEdge: Int = 2048): Bitmap? {
+    fun full(id: String, maxEdge: Int = FULL_EDGE): Bitmap? {
         val f = png(id)
         if (!f.isFile) return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -740,12 +782,29 @@ class ResultsStore(
         return decode(f, BitmapFactory.Options().apply { inSampleSize = sample })
     }
 
+    /**
+     * ⭐ GitHub #237: [id] at the size it was kept, up to [WHOLE_EDGE], for the one picture looked at closely; null when [full] shows
+     * all of it already. [full] halves: 4096 came out as 2048 and 2816 as 1408. ⚠ Up to 67 MB, so never cached and never two at once.
+     */
+    fun whole(id: String): Bitmap? {
+        val f = png(id)
+        if (!f.isFile) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        decode(f, bounds)
+        if (maxOf(bounds.outWidth, bounds.outHeight) <= FULL_EDGE) return null
+        return full(id, WHOLE_EDGE)
+    }
+
     /** ⭐ The graph that made [id], ready to put back on the canvas. */
     fun flow(id: String): LoadedWorkflow? {
         val f = meta(id)
         if (!f.isFile) return null
         return try {
-            workflowFromJson(JSONObject(f.readText()).getString("flow"))
+            val j = JSONObject(f.readText())
+            val loaded = workflowFromJson(j.getString("flow"))
+            // ⚠ A sweep's picture kept up to 1.6.493 has the sweep still armed in its flow: Run on it drew all of them again.
+            val swept = !j.isNull("batchId") || j.optString("batchLabel").isNotEmpty()
+            if (!swept) loaded else loaded.copy(workflow = loaded.workflow.copy(graph = com.abrah.nightmare.BatchParams.released(loaded.workflow.graph)))
         } catch (e: Exception) {
             null
         }
@@ -805,6 +864,7 @@ class ResultsStore(
         // ⚠ The clip too, or un-starring a video leaves the biggest half of it
         // on disk with nothing left pointing at it.
         mp4(id).delete()
+        glb(id).delete()
         log(id).delete()
         for (f in listOf(nextPng(id), nextMeta(id))) f.delete()
     }
@@ -836,7 +896,7 @@ internal fun renamedSince(before: Graph, after: Graph): Map<String, String> {
  */
 internal fun <V> Map<String, V>.underNames(names: Map<String, String>): Map<String, V> {
     val marks = listOf(com.abrah.nightmare.HexMossKnobs::mark, com.abrah.nightmare.npu.WanParts::mark, com.abrah.nightmare.FinishNow::mark,
-        ::variationMark)
+        ::variationMark, ResultNotes::mark, ResultNotes::scoreMark, com.abrah.nightmare.detail.Detailer::leftMark)
         .flatMap { mark -> names.map { (old, new) -> mark(old) to mark(new) } }.toMap()
     return mapKeys { (k, _) -> names[k] ?: marks[k] ?: k }
 }

@@ -38,7 +38,7 @@ object WholeBodyPose {
     const val REVISION = 1
 
     const val FILE = "dw-ll_ucoco_384.onnx"
-    const val URL = "https://huggingface.co/yzd-v/DWPose/resolve/main/dw-ll_ucoco_384.onnx"
+    const val URL = "https://huggingface.co/yzd-v/DWPose/resolve/1a7144101628d69ee7a3768d1ee3a094070dc388/dw-ll_ucoco_384.onnx"
 
     /** ⚠ Exact: an upstream change fails loudly. */
     const val BYTES = 134_399_116L
@@ -142,6 +142,7 @@ object WholeBodyPose {
 
     @Synchronized
     private fun session(context: Context): OrtSession? {
+        com.abrah.nightmare.LastUse.mark(context, ID)
         session?.let { return it }
         if (!isInstalled(context)) return null
         return open(file(context)).also { session = it }
@@ -149,6 +150,7 @@ object WholeBodyPose {
 
     @Synchronized
     private fun finder(context: Context): OrtSession? {
+        com.abrah.nightmare.LastUse.mark(context, ID)
         finder?.let { return it }
         if (!hasFinder(context)) return null
         return open(finderFile(context)).also { finder = it }
@@ -198,13 +200,25 @@ object WholeBodyPose {
     fun people(context: Context, picture: Bitmap): List<OpenPoseRender.Pose>? =
         read(context, picture)?.map { OpenPoseRender.bodyOf(it, picture.width, picture.height) }
 
-    /** ⭐ The 133 points of the largest person in [picture], for [BodyReader]; with nobody found the whole picture is read. ⚠ Blocking. */
-    fun largest(context: Context, picture: Bitmap): FloatArray? {
+    /** ⭐ The 133 points of the largest person in [picture], for [BodyReader]; with nobody found the whole picture is read. ⚠ Blocking; [check] may throw to stop it between two passes. */
+    fun largest(context: Context, picture: Bitmap, check: () -> Unit = {}): FloatArray? {
         idle.begin()
         try {
             val f = finder(context) ?: return null
+            check()
             val box = PersonFinder.find(f, picture).maxByOrNull { (it.box[2] - it.box[0]) * (it.box[3] - it.box[1]) }?.box
+            check()
             return points(context, picture, box ?: floatArrayOf(0f, 0f, picture.width.toFloat(), picture.height.toFloat()))
+        } finally {
+            idle.end()
+        }
+    }
+
+    /** The boxes of everybody in [picture] (x0, y0, x1, y1), for [PosePeople]; null when the finder is not installed. ⚠ Blocking. */
+    internal fun boxes(context: Context, picture: Bitmap): List<FloatArray>? {
+        idle.begin()
+        try {
+            return PersonFinder.find(finder(context) ?: return null, picture).map { it.box }
         } finally {
             idle.end()
         }

@@ -99,6 +99,7 @@ object BackendIdle {
         exiting = false
         handler.removeCallbacks(task)
         handler.removeCallbacksAndMessages(EXIT)
+        RunHold.visible()
         Log.i(TAG, "visible: release cancelled")
     }
 
@@ -273,8 +274,9 @@ object BackendIdle {
     /** ⭐ A render (canvas, headless op or API) is using the backend now: between its [begin] and [end]. */
     fun inUse(): Boolean = synchronized(this) { users > 0 }
 
-    fun begin() {
-        synchronized(this) { users++ }
+    /** [hold]: it keeps the app up ([RunHold]). ⚠ Not the check at each app opening: the notification blinked with no model loaded. */
+    fun begin(hold: Boolean = true) {
+        synchronized(this) { users++; if (hold) RunHold.take() }
         handler.removeCallbacks(task)
         handler.removeCallbacks(videoTask)
     }
@@ -282,6 +284,7 @@ object BackendIdle {
     fun end() {
         val (rearm, now) = synchronized(this) {
             users = maxOf(0, users - 1)
+            if (users == 0) RunHold.release()
             (hidden && users == 0) to exiting
         }
         // ⭐ The run is over, so its songs' hold is too ([com.abrah.nightmare.music.SongHold]).
@@ -319,7 +322,7 @@ object BackendIdle {
     }
 
     /** ⚠ Tests only. */
-    internal fun resetForTest() = synchronized(this) { hidden = false; users = 0; exiting = false; ownRun = null; closedRun = false }
+    internal fun resetForTest() = synchronized(this) { hidden = false; users = 0; RunHold.release(); exiting = false; ownRun = null; closedRun = false }
 
     /** ⚠ Tests only: [block] on the thread the releases run on, as a stop that takes its time. */
     internal fun onItsThreadForTest(block: () -> Unit) { handler.post(block) }

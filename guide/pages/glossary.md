@@ -15,7 +15,7 @@ Image, Krea 2 and more. They read full sentences and draw any size from 512 to 2
 **Edit model**: a model that takes a photo as a clean reference and changes it to follow an
 instruction: FLUX.2 Klein, FLUX.3 Klein, Qwen Image 2.1, Fibo 2.0 Edit and MiniMax H3 Image.
 
-**Embedding**: a tiny file holding one trained concept, used by writing its name in a prompt.
+**Embedding**: a tiny file holding one trained concept, used by writing its name in a prompt, between commas.
 
 **Family**: a group of models that work the same way, such as SD 1.5, SDXL, Anima, FLUX.2, Z-Image,
 Qwen Image, Krea 2 or MOSS-Image.
@@ -24,7 +24,7 @@ Qwen Image, Krea 2 or MOSS-Image.
 save your own.
 
 **HTP / NPU**: the Snapdragon's AI accelerator (Hexagon Tensor Processor), where the models
-run. Its generation is shown as "HTP arch", e.g. v79 on a Snapdragon 8 Elite.
+run. Its generation is shown as "NPU v79" under **Device** (here a Snapdragon 8 Elite), and as "HTP arch" in some messages.
 
 **Inpaint**: repainting only a masked area of a photo.
 

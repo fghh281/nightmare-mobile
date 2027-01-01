@@ -36,6 +36,10 @@ buttons, livelier progress bars, the phone's own typeface and, on Android 12 and
 **Default view top to bottom** shows every step one under another instead of swiping between them
 (on for new installs). It changes the Default view only; the Advanced view's node sheet always
 swipes side to side.
+**Adjust the Default view zoom** opens your flow to make the Default view smaller or larger. [How it works](../start/canvas.md#zoom-in-the-default-view)
+
+**Adjust the Advanced view text size** opens your flow to make the text on its cards smaller or larger. A prompt card grows with
+its text, and a card it would cover is shown further down; it goes back up when the text is smaller again.
 **Hide chat view** takes Chat off the view button, leaving Default and Advanced.
 **Keep the edits of each flow** (on): opening another model or flow keeps the changes you made to the one you
 leave, and they come back when you open it again. Off: each opens fresh. A saved flow always opens as you saved it.
@@ -48,7 +52,7 @@ leave, and they come back when you open it again. Off: each opens fresh. A saved
 
 ### Tag autocomplete
 
-While you type in a prompt box, matching tags appear under it as a row of chips, the most used
+While you type in a prompt box, matching tags appear under it (in two columns, above the keyboard) as a row of chips, the most used
 first; tap one to replace the word you were typing (`long ha` → `long hair, `). Tags with
 brackets go in escaped, so `ganyu (genshin impact)` stays a name and not a weight.
 
@@ -72,7 +76,7 @@ leaves the phone.
 
 ### Embeddings
 
-Import textual-inversion files and use them by name in a prompt. [Embeddings](../models/loras.md#embeddings)
+Import textual-inversion files and write their names between commas in a prompt. SD 1.5 and SDXL only. [Embeddings](../models/loras.md#embeddings)
 
 ## Models
 
@@ -204,8 +208,8 @@ to the pause temperature (45 °C unless you move it). Keep the phone off the cha
 | switch | default | what it does |
 |---|---|---|
 | **Pause video when the battery is hot** | off | A video render waits between steps when the battery reaches the **Pause at** temperature and carries on when it is 5 °C cooler. Slower in a warm room, easier on the battery. Not for Neodragon, whose clips take seconds |
-| **Pause at** (with the pause on) | 45 °C | 40, 45 or 50 °C. 40 °C is kindest to the battery and pauses most; 50 °C pauses least, and above 45 °C a battery wears faster |
-| **Show the chip's temperatures** | off | The RAM line (run bar and sidebar) shows the CPU, GPU and NPU, each the hottest of its sensors, instead of the battery's temperature. Handy with a phone cooler, which keeps the battery cool while the chip works. Only offered where the phone lets apps read these sensors. The heat warnings above still follow the battery |
+| **Pause at** | 45 °C | 40, 45 or 50 °C. 40 °C is kindest to the battery and pauses most; 50 °C pauses least, and above 45 °C a battery wears faster. A [timed run of pictures](../flows/batch.md#pictures-for-a-set-time) always waits at this temperature, also with the switch off |
+| **Show the chip's temperatures** | off | The CPU, GPU and NPU, each the hottest of its sensors, in the sidebar's RAM line and above the Run button. The same switch is in the window behind the sliders at the left end of the bottom bar. Handy with a phone cooler, which keeps the battery cool while the chip works. Only offered where the phone lets apps read these sensors. The heat warnings above still follow the battery |
 
 ### When a run ends
 
@@ -224,10 +228,9 @@ HexAnima's way, with the CPU as the fallback. Each model is converted once on th
 in a few minutes, into a 12 GB copy kept beside its original files. With the switch on, MOSS-Image SFT can be downloaded
 on these phones (it is otherwise for the 8 Gen 3 and newer). MOSS on this route has no
 negative prompt or CFG and takes one LoRA. It runs at up to 8 steps, but not at 7, which came out soft with a woven pattern: a saved 7 runs as 8. If a render fails, the app turns the switch off, says so, and the next Run
-uses the GPU or CPU. Being tested on these phones.
+uses the GPU or CPU.
 
-Wan 2.2 Turbo is experimental here: tested on another phone set up to run like these, not on a real one yet.
-It makes clips from text or a picture, up to 832 x 480 and 2 seconds (1 second with less than 10 GB of RAM); longer ones
+Wan 2.2 Turbo makes clips from text or a picture, up to 832 x 480 and 2 seconds (1 second with less than 10 GB of RAM); longer ones
 are made in parts. It takes no LoRAs. The first clip adds a 5.1 GB copy of the model, removed with the model, and a clip needs
 3 GB of free memory. With the switch off, Wan does not run on these phones; a clip that fails leaves the switch on.
 

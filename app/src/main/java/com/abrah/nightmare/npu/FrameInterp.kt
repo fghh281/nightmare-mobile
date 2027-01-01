@@ -26,6 +26,9 @@ object FrameInterp {
     private const val TAG = "FrameInterp"
     private const val BASE = "https://huggingface.co/AbrahamPJ/nightmare-ifrnet/resolve/main/"
 
+    /** ⭐ Its key in [com.abrah.nightmare.LastUse]. */
+    const val ID = "ifrnet"
+
     /** ⭐ The Models, Tools row's name. */
     const val LABEL = "Smooth motion (IFRNet)"
 
@@ -132,6 +135,8 @@ object FrameInterp {
             }
         }
         private val plane = size.w * size.h
+
+        init { com.abrah.nightmare.LastUse.mark(context, ID) }
 
         // ⚠ The last frame converted, kept: in order, frame k is the right of one pair and the left of the next.
         private var lastIndex = -1

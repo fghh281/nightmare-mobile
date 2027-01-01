@@ -24,6 +24,7 @@ import com.abrah.nightmare.Prefs
 import com.abrah.nightmare.R
 import com.abrah.nightmare.Value
 import com.abrah.nightmare.Widget
+import com.abrah.nightmare.text
 import com.abrah.nightmare.npu.AudioMux
 import com.abrah.nightmare.npu.VideoWriter
 import kotlinx.coroutines.CancellationException
@@ -125,7 +126,7 @@ object MusicNode : NodeType {
         !com.abrah.nightmare.CpuFeatures.hasI8mm && (isFlash(model) || isYue(model) || model == XL) -> false
         // ⚠ ...and cores older than that build's (no dotprod or no fp16) have none at all.
         !MusicEngine.startsHere(MusicEngine.MAIN) -> false
-        isFlash(model) -> MusicModel.flashRuns(caps.arch, caps.known, caps.musicNpuWrong)
+        isFlash(model) -> MusicModel.flashRuns(caps.arch, caps.known, caps.musicNpuWrong, caps.gen2)
         isYue(model) -> MusicModel.yueRuns(caps.arch, caps.musicNpuWrong, caps.musicInt8)
         model == XL -> MusicModel.xlRuns(caps.arch, caps.known, caps.musicNpuWrong)
         else -> true
@@ -152,7 +153,7 @@ object MusicNode : NodeType {
      * - YuE2 and an imported YuE2 wherever they do not run, [installed] or not ([MusicModel.yueRuns]); its covers by [coversOn].
      * - XL once it is installed (review round four): its card has no Use there and said nothing. Not installed, it keeps
      *   "this device cannot run it" alone. [MusicModel.xlRuns] refuses a known chip for that NPU and nothing else.
-     * - Flash once it is installed, and only where that NPU is wrong. ⚠ It is also refused below v79 and on a chip nobody knows
+     * - Flash once it is installed, and only where that NPU is wrong. ⚠ It is also refused on a v73 that is no 8 Gen 2, below v73 and on a chip nobody knows
      *   ([MusicModel.flashRuns]), where the sentence would not be true: there its card says "this device cannot run it".
      * ACE-Step 1.5 and an imported one run everywhere.
      */
@@ -286,9 +287,9 @@ object MusicNode : NodeType {
         if (MusicImports.nameOf(params[MODEL]) != null && MusicImports.kinds.isEmpty()) MusicImports.refresh(android)
         val req = requestOf(params, caption)
         if (!req.yue && !req.flash && !req.xl && com.abrah.nightmare.LoraSpec.parse(params[com.abrah.nightmare.SdSampler.LORAS]).size > 1) {
-            ctx.say("  ACE-Step takes one LoRA: only ${req.loras.first().first} is used")
+            ctx.note(ctx.text(R.string.run_music_one_lora, "ACE-Step takes one LoRA: only %1\$s is used", req.loras.first().first))
         }
-        return render(android, req, ctx.images, ctx.say) { ctx.onProgress(it) }
+        return render(android, req, ctx.images, ctx.log) { ctx.onProgress(it) }
     }
 
     /** ⭐ The cover: square, small (a picture to look at while the song plays), 4 frames a second for the playhead. */
@@ -335,6 +336,13 @@ object MusicNode : NodeType {
 
     /** ⭐ [DitRoute]'s key for a music model's **Run on** pick; its own prefix, so no picture model can share it. */
     internal fun runOnId(model: String): String = "music:$model"
+
+    /** ⭐ A music model's key in [com.abrah.nightmare.LastUse], by its Model value; [COVER] for the covers' own download. */
+    internal fun lastUseId(model: String): String = "music:$model"
+
+    /** ⭐ Pure: the Model value [r] was asked with. */
+    internal fun modelOf(r: MusicAudio.Request): String =
+        r.imported?.let { MusicImports.idOf(it) } ?: when { r.flash -> FLASH; r.yue -> YUE; r.xl -> XL; else -> TURBO }
 
     /**
      * ⭐ Run on in ⋮ of [model]'s card, the pick in force or null where there is no choice. Only where Auto is the INT8 route: the one place a
@@ -411,7 +419,7 @@ object MusicNode : NodeType {
     internal const val CPU_ONLY = "the song is made on the processor (CPU) on this phone, which is slower"
 
     /** The cores this process may run on now (its cpuset, `Cpus_allowed_list`), which a child inherits; 4 when unreadable. */
-    private fun allowedCpus(): Int = runCatching {
+    internal fun allowedCpus(): Int = runCatching {
         File("/proc/self/status").readLines().first { it.startsWith("Cpus_allowed_list:") }
             .substringAfter(':').let { MusicAudio.cpuCount(it) }
     }.getOrNull()?.takeIf { it > 0 } ?: 4
@@ -549,9 +557,11 @@ object MusicNode : NodeType {
         val planLines = HashSet<String>()
         // ⭐ The engine said it finished ([finishedLine]).
         val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+        val heardAt = java.util.concurrent.atomic.AtomicLong(System.nanoTime())
         val reader = Thread {
             try {
                 p.inputStream.bufferedReader().forEachLine { line ->
+                    heardAt.set(System.nanoTime())
                     synchronized(tail) { tail.addLast(line); while (tail.size > 40) tail.removeFirst() }
                     Log.i(TAG, line)
                     // ⭐ Every engine line goes to the full log, none of them to the live one ([MusicLog]).
@@ -583,10 +593,15 @@ object MusicNode : NodeType {
         val ramStart = freeRam(context)
         var ramLow = ramStart
         var ramAt = System.currentTimeMillis()
+        val silence = Silence(silenceLimitMs(device))
         try {
             while (!p.waitFor(250, TimeUnit.MILLISECONDS)) {
                 ensureActive()
                 if (unitWrong.get() != null) break
+                if (silence.over(heardAt.get(), System.nanoTime())) {
+                    Log.e(TAG, "$exeName said nothing for ${silence.limitMs / 1000} s and is stopped")
+                    break
+                }
                 if (System.currentTimeMillis() - ramAt >= 1_000) { ramAt = System.currentTimeMillis(); ramLow = minOf(ramLow, freeRam(context)) }
                 if (preview != null) MusicPreview.grew(preview.length())
             }
@@ -598,8 +613,14 @@ object MusicNode : NodeType {
             throw e
         }
         // ⭐ Before a note is made: the test is the engine's first line on the NPU. The caller takes the next route ([routed]).
-        if (unitWrong.get() != null && p.isAlive) com.abrah.nightmare.BackendProcess.end(p, graceMs = 2_000)
+        if ((unitWrong.get() != null || silence.over) && p.isAlive) com.abrah.nightmare.BackendProcess.end(p, graceMs = 2_000)
         reader.join(2_000)
+        // ⚠ A song that is finished is kept below, whatever its engine does while closing.
+        if (silence.over && !finished.get()) {
+            if (preview != null) MusicPreview.end(cancelled = true)
+            expect.delete()
+            throw IllegalStateException(SILENT)
+        }
         unitWrong.get()?.let {
             if (preview != null) MusicPreview.end(cancelled = true)
             expect.delete()
@@ -607,7 +628,8 @@ object MusicNode : NodeType {
         }
         val exit = p.exitValue()
         // ⚠ Review music-3: only a kept song ends the preview as done; a failed engine stops it as a cancel does, so the
-        // row never says the song is in Results while the run throws.
+        // row never says the song is finished while the run throws. ⚠ It says no more than that: the clip is still to be made, and
+        // whether Results keeps it is the Output's Autosave.
         if (preview != null) MusicPreview.end(cancelled = !previewDone(exit, finished.get(), if (expect.isFile) expect.length() else 0L))
         RunFacts.engineLine("[$exeName exited $exit]")
         val ram = "[$exeName RAM: ${ramStart shr 20} MB free at the start, ${ramLow shr 20} MB at the lowest]"
@@ -633,16 +655,44 @@ object MusicNode : NodeType {
     }
 
     /**
+     * ⭐ How long a music engine on the NPU may say nothing; 0 for no limit. The longest silence in our logs was 32 s (Flash's planner, S25), and
+     * a slower chip gets nineteen times that. ⚠ Not on the processor: a planner there is quiet for as long as it needs, and hangs on no NPU.
+     */
+    internal fun silenceLimitMs(device: String): Long = if (device == "CPU") 0L else 600_000L
+
+    /**
+     * ⚠ Pure: counts an engine's silence in the steps it is asked at, each for 2 s at most: a longer gap between two looks means Android had the
+     * whole app stopped, its engine too, and says nothing about the engine.
+     */
+    internal class Silence(val limitMs: Long) {
+        private var heard = 0L
+        private var looked = 0L
+        private var quietNs = 0L
+        var over = false
+            private set
+
+        fun over(heardAt: Long, now: Long): Boolean {
+            if (heardAt != heard) quietNs = 0L else quietNs += (now - looked).coerceIn(0L, 2_000_000_000L)
+            heard = heardAt; looked = now
+            if (limitMs > 0 && quietNs / 1_000_000 >= limitMs) over = true
+            return over
+        }
+    }
+
+    /** Said when an engine on the NPU went silent ([silenceLimitMs]). */
+    internal const val SILENT = "the music engine did not answer any more, so the song was ended. Make it again; if it happens again, restart the phone"
+
+    /**
      * ⚠ Pure: whether the live preview calls the engine's run done: it exited 0 or said it finished, and wrote some sound
      * ([outBytes]). An empty output is not called done even where [runEngine] returns; every other run here throws.
      */
     internal fun previewDone(exit: Int, finished: Boolean, outBytes: Long): Boolean = outBytes > 0 && (exit == 0 || finished)
 
     /**
-     * ⭐ Said when Flash is chosen on a chip it may not run on ([MusicModel.flashRuns]: v79 to v81), before any download.
+     * ⭐ Said when Flash is chosen on a chip it may not run on ([MusicModel.flashRuns]: v75 to v81 and the 8 Gen 2), before any download.
      * ⚠ Review music-2: it said "an 8 Elite or newer", which an 8 Elite Gen 6 (v85, refused here) is.
      */
-    internal const val FLASH_NEEDS_NPU = "ACE-Music V1 Flash runs only on the NPU of an 8 Elite, 8 Elite Gen 5 or 8 Gen 5: " +
+    internal const val FLASH_NEEDS_NPU = "ACE-Music V1 Flash runs only on the NPU of an 8 Gen 2, 8 Gen 3, 8 Elite, 8 Elite Gen 5 or 8 Gen 5: " +
         "choose ACE-Step 1.5 in the Music node's Model"
 
     /** ⭐ Said when Flash's DiT would put more than its cap of work on the CPU (flash-ci patch 001's refusal). */
@@ -759,6 +809,19 @@ object MusicNode : NodeType {
         )
     }
 
+    /** ⭐ The newer archive of [pack] in place of the one before, for the song about to be made. ⚠ It never stops that song ([MusicEngine.refresh]). */
+    private suspend fun newestEngine(context: Context, pack: MusicEngine.Pack, say: (String) -> Unit, onProgress: (Ops.Progress) -> Unit) {
+        if (MusicEngine.isNewest(context, pack)) return
+        val run = currentCoroutineContext()
+        onProgress(Ops.Progress(0, 0, 0L, phase = "getting a newer music engine (${pack.bytes / 1_000_000} MB)"))
+        val came = try {
+            MusicEngine.refresh(context, pack, {}) { !run.isActive }
+        } catch (e: com.abrah.nightmare.ModelInstaller.Cancelled) {
+            throw CancellationException("stopped").apply { initCause(e) }
+        }
+        say(if (came) "  a newer music engine came" else "  a newer music engine could not be fetched now: this song uses the one on the phone")
+    }
+
     private suspend fun renderSong(
         context: Context,
         r: MusicAudio.Request,
@@ -797,15 +860,14 @@ object MusicNode : NodeType {
         }
         val picked = runOnPick(r.imported?.let { MusicImports.idOf(it) } ?: if (r.xl) XL else TURBO, caps) == com.abrah.nightmare.RunOn.CPU
         val route = if (forceCpu || picked) Route.CPU else routeOf(if (r.xl) XL else TURBO, caps)
-        val json = MusicAudio.requestJson(r, r.imported ?: if (r.xl) MusicModel.XL_DIT else MusicModel.DIT, MusicModel.PLANNER.takeIf { planned })
-        val key = sha(json + "\u0000" + MusicEngine.BUILD + "\u0000" + version + (importFile?.let { "\u0000${it.name}:${it.length()}" } ?: "") + routeKey(caps, route))
+        val ditFile = r.imported ?: if (r.xl) MusicModel.XL_DIT else MusicModel.DIT
+        val json = MusicAudio.requestJson(r, ditFile, MusicModel.PLANNER.takeIf { planned })
+        val key = sha(MusicAudio.requestJson(sameSong(r), ditFile, MusicModel.PLANNER.takeIf { planned }) + "\u0000" + MusicEngine.BUILD + "\u0000" + version + (importFile?.let { "\u0000${it.name}:${it.length()}" } ?: "") + routeKey(caps, route))
         val dir = File(context.cacheDir, "music").apply { mkdirs() }
         val out = File(dir, "music_$key.mp4")
-        val frames = MusicAudio.frames(r.seconds.toDouble(), FPS)
         // ⭐ The same request made before: its clip is still here (a content address), only the poster is redrawn.
-        if (out.length() > 0) {
-            posterFrom(out)?.let { say(MusicLog.KEPT); return@withContext Value.Video(out.absolutePath, frames, SIDE, SIDE, images.put(it)) }
-        }
+        keptSong(context, r, key, out, images, say, onProgress)?.let { return@withContext it }
+        com.abrah.nightmare.LastUse.mark(context, lastUseId(modelOf(r)))
         needEngine(context, MusicEngine.music)
         if (r.xl && caps != null && MusicModel.xlChecksRam(caps.arch, chipDevice(caps))) requireRam(context, MusicModel.XL_LABEL, MusicModel.XL_RAM, say)
         else freeMemoryFor(context, say, if (r.xl) MusicModel.unloadBelow(MusicModel.XL_RAM) else 4L shl 30)
@@ -816,6 +878,8 @@ object MusicNode : NodeType {
         val wav = File(dir, synthReq.nameWithoutExtension + if (r.mp3) "0.mp3" else "0.wav").apply { delete() }
         val device = deviceOverride ?: if (route == Route.CPU) "CPU" else "HTP0"
         val int8 = route == Route.INT8 && device != "CPU"
+        // ⭐ Everyone moves to the engine whose NPU jobs cannot get lost ([MusicEngine.MUSIC_BUILD]). ⚠ Not for the processor: it has no part in it.
+        if (device != "CPU") newestEngine(context, MusicEngine.music, say, onProgress)
         if (deviceOverride == null && !forceCpu) (if (picked) PICKED_CPU else cpuLine(caps, route))?.let { say(it) }
         // ⭐ The planner on HTP0 too since engine patch 009 (a 3 min plan in 31 s against 85 s on the CPU, S25): the NPU's
         // 8-bit matmul had rounded its scales in fp16, which ended plans early (`docs/MUSIC.md` §8).
@@ -826,7 +890,7 @@ object MusicNode : NodeType {
             params = MusicLog.params(
                 r, if (planned) "planner on ${MusicLog.where(lmDevice, int8)}" else if (MusicAudio.needsPlanner(r.copy(planner = true))) "no planner" else "instrumental",
             ),
-            engine = MusicEngine.BUILD,
+            engine = MusicEngine.build(context),
         )))
         // ⭐ An imported DiT runs from a private folder of links: the shipped text encoder, VAE and planner beside it.
         // ⚠ Not links INTO the shipped folder: that may be the shared Download folder, which takes no symlinks
@@ -875,7 +939,7 @@ object MusicNode : NodeType {
         reqFile.delete()
         synthReq.delete()
         if (retry) return@withContext renderSong(context, r, images, say, onProgress, forceCpu = true)
-        clipOf(context, r, key, dir, out, wav, t0, images, say, onProgress)
+        endingPreview { clipOf(context, r, key, dir, out, wav, t0, images, say, onProgress) }
     }
 
     /**
@@ -890,7 +954,7 @@ object MusicNode : NodeType {
         onProgress: (Ops.Progress) -> Unit,
     ): Value.Video = withContext(Dispatchers.IO) {
         val caps = chipCaps(context)
-        if (caps == null || !MusicModel.flashRuns(caps.arch, caps.known, caps.musicNpuWrong)) throw IllegalStateException(FLASH_NEEDS_NPU)
+        if (caps == null || !MusicModel.flashRuns(caps.arch, caps.known, caps.musicNpuWrong, caps.gen2)) throw IllegalStateException(FLASH_NEEDS_NPU)
         if (!MusicModel.isFlashInstalled(context)) {
             throw com.abrah.nightmare.NeedsDownload(
                 com.abrah.nightmare.NeedsDownload.MUSIC_FLASH,
@@ -901,22 +965,24 @@ object MusicNode : NodeType {
         val model = MusicModel.flashFile(context)
         val key = sha(
             MusicAudio.flashArgs(r, model.name, "song.wav", 4).joinToString("\u0000") +
-                "\u0000" + MusicEngine.FLASH_BUILD + "\u0000flash\u0000" + version + if (r.mp3) "\u0000mp3" else "",
+                "\u0000" + MusicEngine.FLASH_SONGS + "\u0000flash\u0000" + version,
         )
         val dir = File(context.cacheDir, "music").apply { mkdirs() }
         val out = File(dir, "music_$key.mp4")
-        if (out.length() > 0) {
-            posterFrom(out)?.let { say(MusicLog.KEPT); return@withContext Value.Video(out.absolutePath, MusicAudio.frames(r.seconds.toDouble(), FPS), SIDE, SIDE, images.put(it)) }
-        }
+        keptSong(context, r, key, out, images, say, onProgress)?.let { return@withContext it }
+        com.abrah.nightmare.LastUse.mark(context, lastUseId(modelOf(r)))
         needEngine(context, MusicEngine.FLASH_PACK)
+        // ⭐ Archive 1 could stop in the middle of a song for good ([MusicEngine.FLASH]): everyone moves to the repaired one.
+        newestEngine(context, MusicEngine.FLASH_PACK, say, onProgress)
         // ⚠ Its parts are loaded one after another and still reach 3.8 GB with the NPU's buffers ([MusicModel.FLASH_RAM]).
-        freeMemoryFor(context, say, need = MusicModel.unloadBelow(MusicModel.FLASH_RAM))
+        if (MusicModel.flashChecksRam(caps.arch)) requireRam(context, MusicModel.FLASH_LABEL, MusicModel.FLASH_RAM, say)
+        else freeMemoryFor(context, say, need = MusicModel.unloadBelow(MusicModel.FLASH_RAM))
         val wav = File(dir, "flash_$key.wav").apply { delete() }
         val threads = allowedCpus().coerceIn(1, 4)
         say(RunFacts.add(RunFacts.Part(
             model = MusicModel.FLASH_LABEL, where = MusicLog.where("HTP0"),
             params = MusicLog.params(r, "reads the text on the CPU"),
-            engine = MusicEngine.FLASH_BUILD,
+            engine = if (MusicEngine.isNewest(context, MusicEngine.FLASH_PACK)) MusicEngine.FLASH_BUILD else MusicEngine.FLASH_SONGS,
             memory = listOf("its parts loaded one after another", "$threads CPU threads"),
         )))
         onProgress(Ops.Progress(0, 0, 0L, phase = "planning and composing"))
@@ -943,7 +1009,7 @@ object MusicNode : NodeType {
             wav.delete()
             throw e
         }
-        clipOf(context, r, key, dir, out, wav, t0, images, say, onProgress)
+        endingPreview { clipOf(context, r, key, dir, out, wav, t0, images, say, onProgress) }
     }
 
     /**
@@ -987,12 +1053,11 @@ object MusicNode : NodeType {
                 ?: throw IllegalStateException("the imported music model \"$name\" is gone: import it again, or choose another Model"))
         }
         val route = routeOf(YUE, caps)
-        val key = sha(json + "\u0000" + MusicEngine.BUILD + "\u0000yue\u0000" + version + (yueModel?.let { "\u0000${it.name}:${it.length()}" } ?: "") + routeKey(caps, route))
+        val key = sha(MusicAudio.yueRequestJson(sameSong(r)) + "\u0000" + MusicEngine.BUILD + "\u0000yue\u0000" + version + (yueModel?.let { "\u0000${it.name}:${it.length()}" } ?: "") + routeKey(caps, route))
         val dir = File(context.cacheDir, "music").apply { mkdirs() }
         val out = File(dir, "music_$key.mp4")
-        if (out.length() > 0) {
-            posterFrom(out)?.let { say(MusicLog.KEPT); return@withContext Value.Video(out.absolutePath, MusicAudio.frames(r.seconds.toDouble(), FPS), SIDE, SIDE, images.put(it)) }
-        }
+        keptSong(context, r, key, out, images, say, onProgress)?.let { return@withContext it }
+        com.abrah.nightmare.LastUse.mark(context, lastUseId(modelOf(r)))
         needEngine(context, MusicEngine.music)
         requireRam(context, MusicModel.YUE_LABEL, MusicModel.yueRam((yueModel ?: MusicModel.yueFile(context, MusicModel.YUE_LM)).length(), MusicAudio.yueCacheBytes(r)), say, MusicModel.YUE_FLOOR)
         val adapters = adaptersFor(context, r, dir, key, say)
@@ -1001,17 +1066,8 @@ object MusicNode : NodeType {
         val device = deviceOverride ?: if (route == Route.CPU) "CPU" else "HTP0"
         val int8 = route == Route.INT8 && device != "CPU"
         val split = int8
-        // ⭐ Archive 2's one gain is here, where the notes are written on the processor ([MusicEngine.YUE_BUILD]); every other song keeps archive 1.
-        if (split && !MusicEngine.isNewest(context, MusicEngine.MUSIC)) {
-            val run = currentCoroutineContext()
-            onProgress(Ops.Progress(0, 0, 0L, phase = "getting a faster music engine (${MusicEngine.MUSIC.bytes / 1_000_000} MB)"))
-            val came = try {
-                MusicEngine.refresh(context, MusicEngine.MUSIC, {}) { !run.isActive }
-            } catch (e: com.abrah.nightmare.ModelInstaller.Cancelled) {
-                throw CancellationException("stopped").apply { initCause(e) }
-            }
-            say(if (came) "  a faster music engine came" else "  a faster music engine could not be fetched now: this song uses the one on the phone")
-        }
+        // ⭐ As in [renderSong]; from archive 1 it also brings the quicker `yue-synth` ([MusicEngine.YUE_BUILD]).
+        if (device != "CPU") newestEngine(context, MusicEngine.MUSIC, say, onProgress)
         if (deviceOverride == null) cpuLine(caps, route)?.let { say(it) }
         // ⭐ The sung score carries the lyrics, so no report may ([RunFacts.keepPrivate]).
         RunFacts.keepPrivate(r.score)
@@ -1055,12 +1111,11 @@ object MusicNode : NodeType {
         }
         reqFile.delete()
         scoreOut?.takeIf { it.length() > 0 }?.let { f ->
-            say("the score YuE2 wrote (copy it into the node's Score to edit it and sing it again):")
-            RunFacts.keepPrivate(f.readText())
-            f.readLines().forEach { say("  $it") }
-            f.delete()
+            sayScore(f, say)
+            // ⭐ Beside the song, for the Run that uses the kept one ([keptSong]). ⚠ In the cache with it: they go together.
+            if (!f.renameTo(scoreOf(out))) f.delete()
         }
-        clipOf(context, r, key, dir, out, wav, t0, images, say, onProgress)
+        endingPreview { clipOf(context, r, key, dir, out, wav, t0, images, say, onProgress) }
     }
 
     /**
@@ -1087,6 +1142,7 @@ object MusicNode : NodeType {
             say("the cover's score, transcribed before")
             return abc.readText().also { RunFacts.keepPrivate(it) }
         }
+        com.abrah.nightmare.LastUse.mark(context, lastUseId(COVER))
         needEngine(context, MusicEngine.music)
         // ⚠ `yue-transcribe` reads WAV only ("Not a valid WAV buffer" on a tester's MP3s, 1.6.409), and not every WAV: any other song is
         // streamed into a 16-bit WAV file here first ([MusicAudio.decodeToWav]).
@@ -1119,8 +1175,9 @@ object MusicNode : NodeType {
         onProgress(Ops.Progress(0, 0, 0L, phase = "reading the cover's melody"))
         val t0 = System.currentTimeMillis()
         val device = deviceOverride ?: chipDevice(caps)
+        if (device != "CPU") newestEngine(context, MusicEngine.music, say, onProgress)
         say(RunFacts.add(RunFacts.Part(
-            model = MusicModel.COVER_LABEL, where = MusicLog.where(device), params = listOf("writing down the cover's melody"), engine = MusicEngine.BUILD,
+            model = MusicModel.COVER_LABEL, where = MusicLog.where(device), params = listOf("writing down the cover's melody"), engine = MusicEngine.build(context),
         )))
         val noScore = java.util.concurrent.atomic.AtomicBoolean(false)
         try {
@@ -1166,6 +1223,62 @@ object MusicNode : NodeType {
         return out
     }
 
+    /**
+     * ⚠ Pure: [r] as a kept song is known by. "Also save as MP3" changes the file beside a song and not a note of it: it was in the
+     * key, so the switch on a finished song made the whole song again. ⚠ Nothing else may leave the key, and a request without MP3
+     * keeps the key it always had, so songs from before are still found.
+     */
+    internal fun sameSong(r: MusicAudio.Request): MusicAudio.Request = r.copy(mp3 = false)
+
+    /** ⭐ The score YuE2 wrote for the kept song [clip], beside it. */
+    internal fun scoreOf(clip: File): File = File(clip.parentFile, clip.nameWithoutExtension + ".abc")
+
+    private fun sayScore(f: File, say: (String) -> Unit) {
+        say("the score YuE2 wrote (copy it into the node's Score to edit it and sing it again):")
+        // ⚠ Before its lines: it carries the lyrics, so no report may ([RunFacts.keepPrivate]).
+        RunFacts.keepScore(f.readText())
+        f.readLines().forEach { say("  $it") }
+    }
+
+    /** The MP3's name in the phone's Music folder. */
+    internal fun mp3Name(key: String): String = "song_${key.take(12)}.mp3"
+
+    /**
+     * ⭐ The song of [key] when it was made before, as the node's clip, or null. With "Also save as MP3" its MP3 comes from the
+     * clip's own sound, unless it is in the Music folder already. ⚠ The clip's sound is AAC at 192 kbps, so this MP3 is pressed
+     * twice; one made with its song comes from the engine's own sound.
+     */
+    internal suspend fun keptSong(
+        context: Context, r: MusicAudio.Request, key: String, out: File, images: ImageStore, say: (String) -> Unit, onProgress: (Ops.Progress) -> Unit,
+        toMp3: (File) -> ByteArray? = { f -> MusicAudio.decode(f)?.let { Mp3Encoder.encode(it) } },
+    ): Value.Video? {
+        if (out.length() <= 0) return null
+        val poster = posterFrom(out) ?: return null
+        say(MusicLog.KEPT)
+        scoreOf(out).takeIf { it.length() > 0 }?.let { sayScore(it, say) }
+        val name = mp3Name(key)
+        if (r.mp3 && MusicAudio.mp3Saved(context, name)) say("its MP3 is in Music/Nightmare already ($name)")
+        else if (r.mp3) {
+            onProgress(Ops.Progress(0, 0, 0L, phase = "writing the song"))
+            val mp3 = File(out.parentFile, name)
+            runCatching {
+                mp3.writeBytes(toMp3(out) ?: error("its sound could not be read"))
+                MusicAudio.publishMp3(context, mp3, name, say)
+            }.onFailure { say("  the MP3 could not be saved: ${it.message}") }
+            mp3.delete()
+            currentCoroutineContext().ensureActive()
+        }
+        return Value.Video(out.absolutePath, MusicAudio.frames(r.seconds.toDouble(), FPS), SIDE, SIDE, images.put(poster))
+    }
+
+    /** ⭐ A Cancel while the clip is made deletes the song: the preview stops with it, as it does while the engine sings. */
+    internal suspend fun <T> endingPreview(make: suspend () -> T): T = try {
+        make()
+    } catch (e: CancellationException) {
+        MusicPreview.end(cancelled = true)
+        throw e
+    }
+
     /** ⭐ The engine's song into a clip: the waveform cover, the sound as AAC, and the MP3 kept when asked. */
     private suspend fun clipOf(
         context: Context,
@@ -1195,7 +1308,7 @@ object MusicNode : NodeType {
             if (encode) onProgress(Ops.Progress(0, 0, 0L, phase = "writing the song"))
             return runCatching {
                 if (encode) mp3.writeBytes(Mp3Encoder.encode(pcm) ?: error("${pcm.rate} Hz, ${pcm.channels} ch"))
-                MusicAudio.publishMp3(context, mp3, "song_${key.take(12)}.mp3", say)
+                MusicAudio.publishMp3(context, mp3, mp3Name(key), say)
             }.onFailure { say("  the MP3 could not be saved: ${it.message}") }
                 .also { mp3.delete() }.isSuccess
         }
@@ -1304,7 +1417,7 @@ object MusicNode : NodeType {
      * ⚠ The checkpoint out when memory is short: a loaded DiT (6 to 10 GB) and this ~2 GB engine (1.7 GB peak measured
      * at 3 min) do not fit together on a 12 GB phone. The next picture relaunches it.
      */
-    private fun freeMemoryFor(context: Context, say: (String) -> Unit, need: Long = 4L shl 30) {
+    internal fun freeMemoryFor(context: Context, say: (String) -> Unit, need: Long = 4L shl 30) {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return
         val mi = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
         if (mi.availMem < need && BackendProcess.launchedKey != null) {
@@ -1330,7 +1443,7 @@ object MusicNode : NodeType {
     }
 
     /** The phone's free RAM in bytes, 0 when it cannot be read. */
-    private fun freeRam(context: Context): Long =
+    internal fun freeRam(context: Context): Long =
         (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)
             ?.let { am -> ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }.availMem } ?: 0L
 

@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -98,11 +97,30 @@ private object ConsumeRemaining : NestedScrollConnection {
 }
 
 /**
+ * ⭐ A text box's quick swipe ends in the box (the user, 2026-12-30): once the finger is up, what the box cannot use moves nothing around it.
+ * ⚠ A finger still down past the box's end does move the page, unlike [keepScrollInside]: that is how a page under a tall prompt is scrolled.
+ */
+internal fun Modifier.flingStaysInside(): Modifier = nestedScroll(ConsumeFling)
+
+private object ConsumeFling : NestedScrollConnection {
+    // ⚠ The fling's own steps come here first, as [NestedScrollSource.SideEffect]: without this line the page creeps on through them.
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
+        if (source == NestedScrollSource.UserInput) Offset.Zero else available
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity = available
+}
+
+/**
  * ⭐ Where the main bar's ☰ is on SCREEN, so a sheet (its own window) can put a live one over it.
  * ⚠ Screen coordinates: the sheet's window and the activity's need not share an origin.
  */
 object ShellAnchors {
+    /** ⭐ What stands under the main bar's ☰ ([MenuGlyph]). */
+    var build by mutableStateOf<AppBuild?>(null)
+
     var menu by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
+
+    /** How far ☰ stands from the middle of [menu]: its touch cell reaches the screen's edge. */
+    var menuShift by mutableStateOf(0.dp)
 }
 
 /** ⭐ The bars of the sheet's window, for what is drawn over the sheet (`ShellDrawer`): null in the activity, where Compose's own insets work. */
@@ -237,11 +255,12 @@ fun PullDownSheet(
                         HintIconButton(
                             onClick = onMenu,
                             hint = stringResource(R.string.shell_menu),
+                            shape = MENU_SHAPE,
                             modifier = Modifier
                                 .offset { IntOffset((menuAt.left - o.x).roundToInt(), (menuAt.top - o.y).roundToInt()) }
                                 .size(with(density) { menuAt.width.toDp() }, with(density) { menuAt.height.toDp() }),
                         ) {
-                            Icon(Icons.Filled.Menu, contentDescription = null)
+                            MenuGlyph(ShellAnchors.build, ShellAnchors.menuShift)
                         }
                     }
                 }
@@ -300,6 +319,8 @@ fun PullDownSheet(
                 if (!sideways) androidx.compose.foundation.layout.Spacer(Modifier.height(BAR_GAP))
                 // ⚠ CONSUMED as well as padded: the bodies' own `navigationBarsPadding()`
                 // (Library, node sheet, Settings) then read zero instead of doubling it.
+                // ⭐ What failed while the sheet is open, above its body: the Run bar's own place for it is under the sheet.
+                FailureNotice(Modifier.absolutePadding(left = insets.left, right = insets.right).padding(start = Space.l, end = Space.l, top = if (sideways) Space.s else 0.dp, bottom = Space.s))
                 val padded = androidx.compose.foundation.layout.PaddingValues(bottom = if (listToBar) bottomPad else bottomPad + insets.band)
                 Column(
                     Modifier

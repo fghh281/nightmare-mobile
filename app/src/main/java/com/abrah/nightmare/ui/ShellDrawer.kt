@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -63,7 +64,7 @@ import com.abrah.nightmare.R
 enum class LoadState { IDLE, LOADING, LOADED, NONE }
 
 /**
- * ⭐ What the sidebar's Model card and the Run bar's RAM pill show — built in `MainActivity` from
+ * ⭐ What the sidebar's Model card shows — built in `MainActivity` from
  * the view model's `CanvasLoad` ([model] is the name, never with "(idle)" glued on any more).
  */
 data class ShellLoad(
@@ -77,7 +78,7 @@ data class ShellLoad(
     val chip: List<String>? = null,
 )
 
-/** ⭐ THE RAM line, drawer and run bar alike: free / total, and the temperature when the phone gives one. */
+/** ⭐ THE RAM line: free / total, and the temperature when the phone gives one. */
 @Composable
 internal fun ramLine(load: ShellLoad): String =
     load.chip?.let { (c, g, n) -> stringResource(R.string.shell_ram_chip, load.ramFree, load.ramTotal, c, g, n, load.tempC ?: "?") }
@@ -152,15 +153,16 @@ fun ShellDrawer(
                     (LocalSheetBars.current?.let { Modifier.padding(it) } ?: Modifier.statusBarsPadding().navigationBarsPadding())
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    // ⭐ As tight as it is so the last row, Buy Me a Coffee, shows without a scroll on a 384 x 832 dp phone (the user, 2026-12-30).
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     // ⭐ The brand (the app's one `BrandMark`) with the build under the name.
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            BrandMark(version = "")
+                            BrandMark()
                             if (version.isNotEmpty()) {
                                 Text(
-                                    "v$version", style = NoteTextStyle,
+                                    versionWords(version), style = NoteTextStyle,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(start = 52.dp),
                                 )
@@ -175,7 +177,7 @@ fun ShellDrawer(
                     DrawerRow(ResultsIcon, stringResource(R.string.nav_results), go(onResults))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                     DrawerLabel(stringResource(R.string.drawer_current_flow))
-                    StudioCard {
+                    StudioCard(tight = true) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(FileIcon, contentDescription = null, modifier = Modifier.size(22.dp))
                             Spacer(Modifier.width(12.dp))
@@ -185,7 +187,7 @@ fun ShellDrawer(
                             )
                             if (flowDirty) StateBadge(stringResource(R.string.shell_unsaved), MaterialTheme.studio.warning)
                         }
-                        StudioOutlinedButton(
+                        StudioTextButton(
                             onClick = go(onSaveFlow),
                             modifier = Modifier.fillMaxWidth(),
                             border = BorderStroke(1.5.dp, MaterialTheme.studio.accentText),
@@ -198,7 +200,7 @@ fun ShellDrawer(
                     if (load != null) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                         DrawerLabel(stringResource(R.string.drawer_model))
-                        StudioCard {
+                        StudioCard(tight = true) {
                             Row(verticalAlignment = Alignment.Top) {
                                 Icon(CubeIcon, contentDescription = null, modifier = Modifier.padding(top = 2.dp).size(22.dp))
                                 Spacer(Modifier.width(12.dp))
@@ -252,7 +254,8 @@ internal const val FACEFUSION_URL = "https://github.com/AbrahamPaulJ/facefusion-
 internal fun SupportDialog(onDismiss: () -> Unit) {
     val uri = androidx.compose.ui.platform.LocalUriHandler.current
     fun open(url: String) = runCatching { uri.openUri(url) }
-    androidx.compose.material3.AlertDialog(
+    StudioDialog(
+        ownScroll = true,
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.support_title)) },
         text = {
@@ -294,9 +297,9 @@ internal fun SupportDialog(onDismiss: () -> Unit) {
     )
 }
 
-/** ⭐ A destination in the sidebar: icon, name, ›. */
+/** ⭐ A destination in the sidebar: icon, name, ›. 44dp; a tap up to 24dp from its middle still reaches it ([OwnTarget]). */
 @Composable
-private fun DrawerRow(icon: ImageVector, label: String, onClick: () -> Unit) {
+private fun DrawerRow(icon: ImageVector, label: String, onClick: () -> Unit) = OwnTarget {
     Surface(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
@@ -304,7 +307,7 @@ private fun DrawerRow(icon: ImageVector, label: String, onClick: () -> Unit) {
         color = MaterialTheme.colorScheme.surfaceVariant,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
     ) {
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.heightIn(min = 44.dp).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp))
             Spacer(Modifier.width(16.dp))
             Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))

@@ -106,16 +106,26 @@ class DialogGoldenTest {
     @Test
     fun theFamilyMenuFitsTheScreenAndScrollsToItsLastFamily() {
         val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
-        val counts = Family.values().filter { it != Family.WAN }.map { it to 1 }
-        show { com.abrah.nightmare.ui.FamilyMenu(counts) {} }
+        val counts = com.abrah.nightmare.ui.familyCounts(
+            com.abrah.nightmare.ui.ModelKind.ALL, ModelCatalog.builtIn.map { com.abrah.nightmare.ui.ModelRow(it, installed = false, selected = false) },
+            emptyList(), neodragon = true, music = com.abrah.nightmare.music.MusicFamily.entries,
+        )
+        show { com.abrah.nightmare.ui.FilterMenu(R.string.mb_family, com.abrah.nightmare.ui.familyRows(counts, headings = true), null) {} }
         rule.onNode(hasText(ctx.getString(R.string.mb_family, ctx.getString(R.string.mb_all_families)))).performClick()
         rule.waitForIdle()
         capture("dialog-family-menu")
-        val last = com.abrah.nightmare.ui.pageLabel(counts.last { it.first.dit }.first)
+        val last = counts.last().label
         val menu = rule.onNode(androidx.compose.ui.test.hasScrollAction()).fetchSemanticsNode().boundsInRoot
         val screenPx = ctx.resources.displayMetrics.heightPixels
         assert(menu.height <= screenPx * 0.61f) { "the menu is ${menu.height} px on a $screenPx px screen" }
         rule.onNode(hasText(last)).performScrollTo().assertIsDisplayed()
+    }
+
+    /** ⚠ Only the picture model imports: "video" there would promise what the app refuses. */
+    @Test
+    fun theImportWindowNamesTheH3PictureModel() {
+        show { com.abrah.nightmare.ui.FamilyAskDialog {} }
+        rule.onNode(hasText("MiniMax H3 Image")).performScrollTo().assertIsDisplayed()
     }
 
     /**
@@ -163,13 +173,48 @@ class DialogGoldenTest {
         capture("dialog-output-upscale")
     }
 
+    /** ⭐ With a picture there the window has two ways out: Done saves, "Upscale now" saves, switches it on and asks for it (Abraham, 2026-12-30). */
+    @Test
+    fun theUpscaleWindowSavesOrUpscalesNow() {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val said = mutableListOf<String>()
+        show { outputInspector({ k, v -> said += "$k=$v" }, com.abrah.nightmare.ui.UpscaleButtons(testUpscaleButtonRows()) { _, _ -> }, com.abrah.nightmare.canvas.LooksNav(0, 1, onEnlarge = { said += "now" }), upscale = false) }
+        fun press(id: Int) { rule.onNode(hasText(ctx.getString(id)) and hasClickAction()).performClick(); rule.waitForIdle() }
+        openSettings(R.string.post_upscale_title); rule.waitForIdle()
+        capture("dialog-output-upscale-now")
+        press(R.string.crop_done)
+        org.junit.Assert.assertEquals("nothing moved, nothing said", emptyList<String>(), said)
+        openSettings(R.string.post_upscale_title); rule.waitForIdle()
+        rule.onNode(hasText("Realistic 4x") and hasClickAction()).performClick()
+        press(R.string.crop_done)
+        org.junit.Assert.assertEquals(listOf("${MediaOutputNode.UPSCALER}=${UpscaleSlot.REALISTIC.id}"), said)
+        said.clear()
+        openSettings(R.string.post_upscale_title); rule.waitForIdle()
+        press(R.string.post_upscale_now)
+        org.junit.Assert.assertEquals("saved first, then asked", listOf("${MediaOutputNode.UPSCALE}=true", "now"), said)
+    }
+
+    /** ⭐ Both buttons whole on the narrowest phone with the largest text. */
+    @Test
+    @org.robolectric.annotation.Config(qualifiers = "w320dp-h640dp-xhdpi", fontScale = 2f)
+    fun theUpscaleWindowsButtonsFitASmallPhone() {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        show { outputInspector(upscaleButtons = com.abrah.nightmare.ui.UpscaleButtons(testUpscaleButtonRows()) { _, _ -> }, looks = com.abrah.nightmare.canvas.LooksNav(0, 1, onEnlarge = {})) }
+        openSettings(R.string.post_upscale_title); rule.waitForIdle()
+        for (id in listOf(R.string.crop_done, R.string.post_upscale_now)) rule.onNode(hasText(ctx.getString(id)) and hasClickAction()).assertIsDisplayed()
+        capture("dialog-output-upscale-now-320-font2")
+    }
+
     @androidx.compose.runtime.Composable
     private fun outputInspector(
         onSet: (String, String) -> Unit = { _, _ -> },
         upscaleButtons: com.abrah.nightmare.ui.UpscaleButtons? = null,
+        looks: com.abrah.nightmare.canvas.LooksNav? = null,
+        upscale: Boolean = true,
     ) = NodeInspectorBody(
         nodeId = "out",
-        node = Node("out", MediaOutputNode.name, params = mapOf(MediaOutputNode.UPSCALE to "true")),
+        node = Node("out", MediaOutputNode.name, params = mapOf(MediaOutputNode.UPSCALE to "$upscale")),
+        looks = looks,
         type = NODE_TYPES[MediaOutputNode.name],
         onSetParam = { _, k, v -> onSet(k, v) },
         onSetParams = { _, m -> m.forEach { (k, v) -> onSet(k, v) } },
@@ -198,7 +243,7 @@ class DialogGoldenTest {
             rule.waitForIdle()
             val arrows = rule.onAllNodes(androidx.compose.ui.test.hasContentDescription("choose the model for", substring = true))
             org.junit.Assert.assertEquals(2, arrows.fetchSemanticsNodes().size)
-            for (i in 0..1) arrows[i].assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+            for (i in 0..1) arrows[i].assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(36.dp)
             // Each button names its model.
             rule.onNode(hasText("Using Remacri 4x", substring = true)).assertExists()
             // The second arrow is Realistic's: pick UltraSharp from it.

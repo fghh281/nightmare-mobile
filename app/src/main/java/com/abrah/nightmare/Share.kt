@@ -50,7 +50,7 @@ object Share {
     fun image(context: Context, png: ByteArray, name: String, info: PngInfo.Info? = null, text: String? = null) {
         val f = File(staging(context), sanitise(name) + ".png")
         PngInfo.wrap(f.outputStream(), info).use { it.write(png) }
-        send(context, uriFor(context, f), "image/png", "Share picture", text)
+        send(context, uriFor(context, f), "image/png", context.resources.getQuantityString(R.plurals.results_share_images, 1, 1), text)
     }
 
     /**
@@ -67,7 +67,7 @@ object Share {
                 throw java.io.IOException("the picture could not be encoded")
             }
         }
-        send(context, uriFor(context, f), "image/png", "Share picture", text)
+        send(context, uriFor(context, f), "image/png", context.resources.getQuantityString(R.plurals.results_share_images, 1, 1), text)
     }
 
     /**
@@ -87,7 +87,15 @@ object Share {
     fun video(context: Context, file: File, name: String, text: String? = null) {
         val f = File(staging(context), sanitise(name) + ".mp4")
         file.copyTo(f, overwrite = true)
-        send(context, uriFor(context, f), "video/mp4", "Share clip", text)
+        send(context, uriFor(context, f), "video/mp4", context.getString(R.string.err_share), text)
+    }
+
+    /** ⭐ A clip or a 3D object, by its kind: the file itself, for the reason [video] gives. */
+    fun file(context: Context, file: File, name: String, text: String? = null) {
+        if (!com.abrah.nightmare.three.isObjectFile(file.path)) return video(context, file, name, text)
+        val f = File(staging(context), sanitise(name) + ".glb")
+        file.copyTo(f, overwrite = true)
+        send(context, uriFor(context, f), com.abrah.nightmare.three.GLB_MIME, context.getString(R.string.err_share), text)
     }
 
     /**
@@ -100,7 +108,7 @@ object Share {
     fun workflow(context: Context, json: String, name: String) {
         val f = File(staging(context), sanitise(name) + ".json")
         f.writeText(json)
-        send(context, uriFor(context, f), "application/json", "Share flow")
+        send(context, uriFor(context, f), "application/json", context.resources.getQuantityString(R.plurals.results_share_workflows, 1, 1))
     }
 
     /**
@@ -117,6 +125,15 @@ object Share {
         val f = File(staging(context), ErrorReport.fileName(kind, text))
         f.writeText(text)
         send(context, uriFor(context, f), "application/octet-stream", context.getString(kind.share))
+    }
+
+    /** ⭐ A few lines as the message itself ("This device"). ⚠ A report goes as a file ([report]): it is too long for one. */
+    fun words(context: Context, text: String, title: String) {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        context.startActivity(Intent.createChooser(intent, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     /**

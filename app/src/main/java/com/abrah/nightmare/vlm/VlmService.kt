@@ -41,10 +41,12 @@ class VlmService : Service() {
                         idle.asked()
                         val ask = asks.next()
                         val data = Bundle(msg.data)
+                        named[data.getInt(K_ASK)] = ask
                         val reply = msg.replyTo
                         worker.execute { describe(ask, data, reply) }
                     }
-                    MSG_STOP -> asks.cancel()
+                    // ⚠ That one alone: the app's other question may be waiting behind it.
+                    MSG_STOP -> named[msg.arg1]?.let { asks.cancel(it) }
                     MSG_EXIT -> {
                         exiting = true
                         asks.cancel()
@@ -67,14 +69,17 @@ class VlmService : Service() {
         const val MSG_PART = 2
         const val MSG_DONE = 3
         const val MSG_FAIL = 4
+        /** `arg1`: the question it is for, its [K_ASK]. */
         const val MSG_STOP = 5
         const val MSG_EXIT = 6
 
         const val K_ENGINE_DIR = "engine"
         const val K_DEVICES = "devices"
+        const val K_MATRIX_OFF = "matrix_off"
         const val K_MODEL = "model"
         const val K_MMPROJ = "mmproj"
         const val K_CTX = "ctx"
+        const val K_KEEP = "keep"
         const val K_THREADS = "threads"
         const val K_NPU_LAYERS = "npu_layers"
         const val K_VISION_NPU = "vision_npu"
@@ -82,12 +87,16 @@ class VlmService : Service() {
         const val K_RGB = "rgb"
         const val K_W = "w"
         const val K_H = "h"
+        /** The app's own number for the question ([MSG_STOP]). */
+        const val K_ASK = "ask"
         const val K_SYSTEM = "system"
         const val K_USER = "user"
         const val K_MAX_TOKENS = "max_tokens"
         const val K_TEMP = "temp"
         const val K_SEED = "seed"
         const val K_TEXT = "text"
+        /** ⭐ Beside a whole answer: what it cost ([stats]). */
+        const val K_STATS = "stats"
 
         // ⚠⚠ Process-wide, not the instance's: the app unbinds after each answer, so the next describe meets a NEW
         // VlmService in the SAME process with the model still loaded. On the instance, the handle was forgotten and
@@ -95,6 +104,13 @@ class VlmService : Service() {
         private val worker = Executors.newSingleThreadExecutor { Thread(it, "vlm").apply { priority = Thread.MAX_PRIORITY } }
         private val main = Handler(Looper.getMainLooper())
         private val asks = Asks()
+
+        /** The app's number for a question ([K_ASK]) → this process's own. */
+        private val named = java.util.concurrent.ConcurrentHashMap<Int, Int>()
+
+        /** ⚠ Tests only: writes the answer in the engine's place, which no PC can load. The rest of the service is the real one. */
+        @Volatile
+        internal var standIn: ((Bundle, (String) -> Boolean) -> String)? = null
 
         /** ⭐ [MSG_EXIT] arrived: this process ends, so whatever is being written is not a whole answer. */
         @Volatile private var exiting = false
@@ -113,25 +129,39 @@ class VlmService : Service() {
             try {
                 // ⚠ Given up while it waited its turn: the model is not loaded for it.
                 if (asks.isCancelled(ask)) return send(reply, MSG_FAIL, "cancelled")
+                standIn?.let { write ->
+                    val text = write(d) { part -> send(reply, MSG_PART, part); !asks.isCancelled(ask) }
+                    return send(reply, MSG_DONE, text)
+                }
                 val engine = d.getString(K_ENGINE_DIR)!!
                 if (!inited) {
+                    // ⚠ Before the engine loads: it reads its switches once ([VisionDescriber.matrixUnitOff], GitHub #238).
+                    if (d.getBoolean(K_MATRIX_OFF)) {
+                        android.system.Os.setenv(com.abrah.nightmare.BackendProcess.NO_HMX_KEY, "0", true)
+                        Log.i(TAG, "the NPU's matrix unit is off")
+                    }
+                    if (com.abrah.nightmare.BuildConfig.ENGINE_TRY) for (so in EngineTry.summed(File(engine))) Log.i(TAG, "engine file $so")
                     VlmNative.load(File(engine, VlmEngine.MAIN).path)
                     VlmNative.nativeInit(engine, d.getString(K_DEVICES, "none"))
                     inited = true
                 }
-                val key = d.getString(K_MODEL) + "|" + d.getString(K_MMPROJ) + "|" + d.getBoolean(K_VISION_NPU) + "|" + d.getInt(K_IMAGE_TOKENS) + "|" + d.getInt(K_CTX)
+                val key = d.getString(K_MODEL) + "|" + d.getString(K_MMPROJ) + "|" + d.getBoolean(K_VISION_NPU) + "|" + d.getInt(K_IMAGE_TOKENS) + "|" + d.getInt(K_CTX) + "|" + d.getBoolean(K_KEEP)
                 if (handle != 0L && key != loadedKey) {
                     VlmNative.nativeFree(handle)
                     handle = 0L
                 }
+                var loadMs = 0L
                 if (handle == 0L) {
+                    // ⚠ Read at each load (`engines/vlm/nmvlm.cpp`), so another model's load does not keep the Chat's.
+                    android.system.Os.setenv("NM_VLM_KEEP_PREFIX", if (d.getBoolean(K_KEEP)) "1" else "0", true)
                     handle = VlmNative.nativeLoad(
                         d.getString(K_MODEL)!!, d.getString(K_MMPROJ)!!, d.getInt(K_CTX, 4096), d.getInt(K_THREADS, 4),
                         d.getInt(K_NPU_LAYERS, 0), d.getBoolean(K_VISION_NPU, false), d.getInt(K_IMAGE_TOKENS, 0),
                     )
                     if (handle == 0L) throw IllegalStateException(withDetail(VlmNative.nativeLastError(), since))
                     loadedKey = key
-                    Log.i(TAG, "loaded in ${(System.nanoTime() - t0) / 1_000_000} ms")
+                    loadMs = (System.nanoTime() - t0) / 1_000_000
+                    Log.i(TAG, "loaded in $loadMs ms")
                 }
                 if (asks.isCancelled(ask)) return send(reply, MSG_FAIL, "cancelled")
                 val w = d.getInt(K_W)
@@ -140,10 +170,12 @@ class VlmService : Service() {
                 val rgb = if (w > 0 && h > 0) File(d.getString(K_RGB)!!).readBytes() else ByteArray(0)
                 require(rgb.size == maxOf(w, 0) * maxOf(h, 0) * 3) { "the picture is ${rgb.size} bytes, expected ${w * h * 3}" }
                 val t1 = System.nanoTime()
+                var firstMs = -1L
                 val out = VlmNative.nativeDescribe(
                     handle, rgb, w, h, d.getString(K_SYSTEM).orEmpty(), d.getString(K_USER).orEmpty(),
                     d.getInt(K_MAX_TOKENS, 300), d.getFloat(K_TEMP, 0.3f), 40, 0.9f, d.getInt(K_SEED, 42),
                 ) { bytes ->
+                    if (firstMs < 0) firstMs = (System.nanoTime() - t1) / 1_000_000
                     send(reply, MSG_PART, String(bytes, Charsets.UTF_8))
                     !asks.isCancelled(ask)
                 } ?: throw IllegalStateException(withDetail(VlmNative.nativeLastError(), since))
@@ -151,11 +183,12 @@ class VlmService : Service() {
                 Log.i(TAG, "described in ${(System.nanoTime() - t1) / 1_000_000} ms, ${text.length} chars")
                 // ⚠ Audit A05-2: cut short by an exit, it is not an answer.
                 if (exiting) send(reply, MSG_FAIL, "the vision model was closed before it finished. Try again")
-                else send(reply, MSG_DONE, text)
+                else send(reply, MSG_DONE, text, stats(loadMs, firstMs, (System.nanoTime() - t1) / 1_000_000, d.getString(K_DEVICES, "none")))
             } catch (e: Throwable) {
                 Log.w(TAG, "describe failed", e)
                 send(reply, MSG_FAIL, e.message ?: e.javaClass.simpleName)
             } finally {
+                named.remove(d.getInt(K_ASK), ask)
                 idle.answered()
             }
         }
@@ -178,9 +211,16 @@ class VlmService : Service() {
             return error + engineDetail(lines, error).let { if (it.isEmpty()) "" else " [engine: $it]" }
         }
 
-        private fun send(to: Messenger?, what: Int, text: String) {
+        /** ⭐ What the answer cost, one line of JSON: the engine's own count, or before engine 5 the times seen from here. */
+        private fun stats(loadMs: Long, firstMs: Long, allMs: Long, sessions: String): String = runCatching {
+            val own = try { org.json.JSONObject(VlmNative.nativeStats(handle)) } catch (e: UnsatisfiedLinkError) { org.json.JSONObject() }
+            if (own.length() == 0 && firstMs >= 0) own.put("first_ms", firstMs).put("write_ms", allMs - firstMs)
+            own.put("load_ms", loadMs).put("sessions", sessions).toString()
+        }.getOrDefault("")
+
+        private fun send(to: Messenger?, what: Int, text: String, stats: String? = null) {
             to ?: return
-            runCatching { to.send(Message.obtain(null, what).apply { data = Bundle().apply { putString(K_TEXT, text) } }) }
+            runCatching { to.send(Message.obtain(null, what).apply { data = Bundle().apply { putString(K_TEXT, text); stats?.let { putString(K_STATS, it) } } }) }
         }
 
         /** ⚠ The process, not only the model: the native heap does not shrink after a free, and the NPU sessions close with it. */

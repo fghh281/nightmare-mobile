@@ -20,7 +20,7 @@ import org.json.JSONObject
  * | `GET /results/<run>/<file>` | a result picture or clip |
  * | `POST /cancel` | stops the API's render |
  * | `POST /describe` | [DescribeRequest]: a question about a picture, answered by the vision model (also `/vlm`) |
- * | `/sdapi/v1/…` | Automatic1111's txt2img, sd-models, options, samplers, progress ([A1111]) |
+ * | `/sdapi/v1/…` | Automatic1111's txt2img, sd-models, options, samplers, schedulers, progress, interrupt ([A1111]) |
  *
  * ⚠ The HTTP shell only: every command is [ApiCore]'s, which the in-app agent calls too.
  * ⚠ Its own [HarnessOps] (and so its own picture store); the backend process is shared.
@@ -80,7 +80,11 @@ class NightmareApi(private val ctx: Context) {
                 res.json(200, core.describe(DescribeRequest.parse(req.text())).toString())
             req.method == "GET" && parts.size == 3 && parts[0] == "results" -> {
                 val f = core.resultFile(parts[1], parts[2])
-                res.send(200, if (f.name.endsWith(".mp4")) "video/mp4" else "image/png", f.readBytes())
+                res.send(200, when {
+                    f.name.endsWith(".mp4") -> "video/mp4"
+                    f.name.endsWith(".glb") -> com.abrah.nightmare.three.GLB_MIME
+                    else -> "image/png"
+                }, f.readBytes())
             }
             parts.isEmpty() || parts[0] !in setOf("models", "flows", "run", "cancel", "results", "describe", "vlm") ->
                 throw ApiError(404, "no such endpoint: ${req.path}")

@@ -5,6 +5,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import com.abrah.nightmare.IMAGE_SAMPLER_TYPES
 import com.abrah.nightmare.NODE_TYPES
 import com.abrah.nightmare.Node
@@ -88,4 +89,80 @@ class SamplerHeaderTest {
     @Test fun longestZh() = longest("zh")
     @Test fun longestJa() = longest("ja")
     @Test fun longestKo() = longest("ko")
+
+    private fun text(id: Int) = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>().getString(id)
+    private var swapped = 0
+    private val DROPS = listOf(SwapLoss(R.string.palette_node_image), SwapLoss(R.string.snapref_takes_character), SwapLoss(R.string.snapref_takes_character), SwapLoss(node = Node("upscale 2", "core.upscale")))
+    private val ASKS = "Not carried over: Image, Character, upscale 2. This cannot be undone."
+
+    /** ⭐ Remove input on the photo's page: what goes besides the picture and its mask is named, those two are its own words. */
+    private fun removeInput(drops: List<SwapLoss>) {
+        rule.setContent {
+            NightmareTheme(darkTheme = true) {
+                NodeInspectorBody(
+                    nodeId = "image", node = Node("image", "core.image", mapOf("uri" to "/p/cat.png")), type = NODE_TYPES["core.image"], onSetParam = { _, _, _ -> },
+                    onDelete = {}, onReset = {}, nodeActions = false, onSwapFlow = { swapped++ },
+                    swapFlows = RECIPES.take(2).mapIndexed { i, r -> SwapFlow(r, takesPicture = i == 1, current = i == 1) { drops } },
+                )
+            }
+        }
+        rule.onNodeWithContentDescription(text(R.string.remove_input)).performClick()
+        rule.waitForIdle()
+    }
+
+    @Test @Config(qualifiers = "w360dp-h780dp-xhdpi")
+    fun removeInputNamesWhatElseGoes() {
+        removeInput(listOf(SwapLoss(R.string.palette_node_image), SwapLoss(R.string.inspector_mask), SwapLoss(R.string.cn_label)))
+        rule.onNodeWithText(text(R.string.remove_input_body) + " Not carried over: ControlNet. This cannot be undone.").assertExists()
+    }
+
+    @Test @Config(qualifiers = "w360dp-h780dp-xhdpi")
+    fun removeInputSaysThePictureOnce() {
+        removeInput(listOf(SwapLoss(R.string.palette_node_image), SwapLoss(R.string.inspector_mask)))
+        rule.onNodeWithText(text(R.string.remove_input_body)).assertExists()
+    }
+
+    /** Advanced's sheet of a sampler, its Swap flow opened and the other flow picked. */
+    private fun pickInAdvanced(drops: Boolean) {
+        val flows = RECIPES.take(2).mapIndexed { i, r -> SwapFlow(r, takesPicture = i == 1, current = i == 0) { if (drops) DROPS else emptyList() } }
+        rule.setContent {
+            NightmareTheme(darkTheme = true) {
+                NodeInspectorBody(
+                    nodeId = "generate", node = Node("generate", SdSampler.SD15.name), type = NODE_TYPES[SdSampler.SD15.name], onSetParam = { _, _, _ -> },
+                    onDelete = {}, onReset = {}, nodeActions = true, swapFlows = flows, onSwapFlow = { swapped++ },
+                )
+            }
+        }
+        rule.onNodeWithContentDescription(text(com.abrah.nightmare.R.string.swap_flow)).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText(flows[1].recipe.labelRes?.let(::text) ?: flows[1].recipe.label).performClick()
+        rule.waitForIdle()
+    }
+
+    /** ⭐ Swap flow in Advanced too (Abraham, 2026-12-29), at once on a plain flow. */
+    @Test @Config(qualifiers = "w360dp-h780dp-xhdpi")
+    fun advancedSwapsAPlainFlowAtOnce() {
+        pickInAdvanced(drops = false)
+        rule.onNodeWithText(ASKS).assertDoesNotExist()
+        assertEquals(1, swapped)
+    }
+
+    @Test @Config(qualifiers = "w360dp-h780dp-xhdpi")
+    fun withNodesOfOnesOwnItAsksAndCancelChangesNothing() {
+        pickInAdvanced(drops = true)
+        rule.onNodeWithText(ASKS).assertExists()
+        assertEquals(0, swapped)
+        rule.onNodeWithText(text(com.abrah.nightmare.R.string.cancel)).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText(ASKS).assertDoesNotExist()
+        assertEquals(0, swapped)
+    }
+
+    @Test @Config(qualifiers = "w360dp-h780dp-xhdpi")
+    fun withNodesOfOnesOwnSwapFlowSwaps() {
+        pickInAdvanced(drops = true)
+        rule.onNodeWithText(text(com.abrah.nightmare.R.string.swap_flow)).performClick()
+        rule.waitForIdle()
+        assertEquals(1, swapped)
+    }
 }

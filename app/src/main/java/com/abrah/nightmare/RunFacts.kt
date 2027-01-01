@@ -44,6 +44,10 @@ object RunFacts {
         val person: String? = null,
         /** …and the plain figure was taken all the same. */
         val plainBody: Boolean = false,
+        /** ⭐ [InpaintFix] was used. */
+        val inpaintFix: Boolean = false,
+        /** ⭐ A 3D object's views painted, of how many: "5/5" ([com.abrah.nightmare.three.ObjectNode]). */
+        val painted: String? = null,
     ) {
         /** ⭐ The live log's line. */
         val line: String get() = (listOfNotNull(model, where) + params).filter { it.isNotBlank() }.joinToString(" · ")
@@ -70,11 +74,14 @@ object RunFacts {
         val flatClip: String? = null,
         /** ⭐ What each picture cost between the engine's last output and the canvas ([PictureTimes.words]). */
         val pictureTimes: List<String> = emptyList(),
+        /** ⭐ The lowest free memory of the run, MB ([CrashReport.lowestFreeMb]); null = not sampled. */
+        val lowestFreeMb: Long? = null,
     )
 
     private val parts = mutableListOf<Part>()
     private val private = LinkedHashSet<String>()
     private val engineLog = ArrayDeque<String>()
+    private var lowestMb: Long? = null
     private var decode: String? = null
     private var flat: String? = null
     private var engineFlat: String? = null
@@ -85,11 +92,14 @@ object RunFacts {
     fun begin(graph: Graph) {
         parts.clear()
         engineLog.clear()
+        lowestMb = null
         decode = null
         flat = null
         engineFlat = null
         times.clear()
         private.clear()
+        score = null
+        fixesLeft = emptySet()
         private += privateTexts(graph)
     }
 
@@ -99,6 +109,16 @@ object RunFacts {
         parts += part
         return part.line
     }
+
+    /** ⭐ The run ends: its lowest free memory is kept for the report, and said for one the backend drew. */
+    @Synchronized
+    fun ended(lowest: Long?): String? {
+        lowestMb = lowest ?: return null
+        return lowestWords(lowest).takeIf { parts.any { it.backend } }
+    }
+
+    /** ⚠ Pure. */
+    fun lowestWords(mb: Long): String = "lowest free memory: ${gb(mb shl 20)} GB"
 
     /** ⭐ [FinishNow]: the model that is drawing ended its picture after step [at] of [of]. */
     @Synchronized
@@ -124,10 +144,36 @@ object RunFacts {
         if (parts.isNotEmpty()) parts[parts.lastIndex] = parts.last().copy(person = key, plainBody = plain)
     }
 
+    /** ⭐ The model that is drawing uses [InpaintFix]. */
+    @Synchronized
+    fun inpaintFix() {
+        if (parts.isNotEmpty()) parts[parts.lastIndex] = parts.last().copy(inpaintFix = true)
+    }
+
     /** ⭐ A text the report must not carry: a score sung from the lyrics, a compiled layout. */
     @Synchronized
     fun keepPrivate(text: String?) {
         if (!text.isNullOrBlank()) private += text
+    }
+
+    /** ⭐ The fixes (Fix faces, Fix hands) switched on that redrew nothing: none found, all at full size already, or skipped. */
+    @Volatile private var fixesLeft: Set<String> = emptySet()
+
+    /** ⭐ Fix [param] is switched on and has not redrawn anything yet, or [did]. */
+    @Synchronized
+    fun fix(param: String, did: Boolean) { fixesLeft = if (did) fixesLeft - param else fixesLeft + param }
+
+    /** ⭐ What [fix] said of the sampler that just ended; the next one starts with nothing. */
+    @Synchronized
+    fun takeFixesLeft(): Set<String> = fixesLeft.also { fixesLeft = emptySet() }
+
+    /** ⭐ The score a song of this run was sung from, for its Info. ⚠ Private as the lyrics are. */
+    @Volatile var score: String? = null
+        private set
+
+    fun keepScore(text: String) {
+        keepPrivate(text)
+        score = text.trim().ifEmpty { null }
     }
 
     @Synchronized
@@ -148,15 +194,17 @@ object RunFacts {
     fun engineLine(line: String) {
         val t = line.trimEnd()
         if (t.isBlank() || counter(t)) return
-        engineLog.addLast(PERSONAL.find(t.trimStart())?.let { it.value + " [removed]" } ?: t)
+        val kept = PERSONAL.find(t.trimStart())?.let { it.value + " [removed]" } ?: t
+        engineLog.addLast(kept)
+        LastLines.add(kept)
         while (engineLog.size > ENGINE_LINES) engineLog.removeFirst()
     }
 
     private const val ENGINE_LINES = 300
 
-    /** ⚠ Pure: a step or token counter, or ACE-Step's list of every model file it knows. */
+    /** ⚠ Pure: a step or token counter, the 3D program's own and its sign of life, or ACE-Step's list of every model file it knows. */
     internal fun counter(line: String): Boolean = line.trimStart().let { t ->
-        t.startsWith("[ace_music.progress]") || t.startsWith("[Registry]") || COUNTER.containsMatchIn(t)
+        t.startsWith("[ace_music.progress]") || t.startsWith("[Registry]") || t.startsWith("@3d alive") || t.startsWith("@3d step") || COUNTER.containsMatchIn(t)
     }
 
     private val COUNTER = Regex("""^\[(DiT|NAR|LM-Phase\d)] Step \d+|^\[AR] \w+ \d+/\d+|^\[SheetSage] Decoding \d+/""")
@@ -231,12 +279,15 @@ object RunFacts {
         val engine = engineFlat
         return Snapshot(
             parts.toList(), decode, engineLog.toList(), if (engine != null) engine.takeIf { it != decode } else flat,
-            times.mapNotNull { it.words() },
+            times.mapNotNull { it.words() }, CrashReport.lowestFreeMb() ?: lowestMb,
         )
     }
 
     /** ⚠ Pure: the mode's name as Run on says it, from [BackendProcess.routeWhere]'s longer words. */
     fun modeName(where: String): String = where.replace("NPU, INT8 HMX", "NPU INT8")
+
+    /** ⭐ MOSS ([DitMemoryPlan.keepsDit]): the engine lets its DiT go for the encoder of a new prompt, so "between pictures" was true only for the same one. */
+    const val KEPT_FOR_PROMPT = "stays loaded for the same prompt, a new prompt reads it again"
 
     /**
      * ⚠ Pure: a DiT launch's memory, from its plan. ⭐ [availBytes]: what was free when the plan was made, beside what it counted
@@ -251,7 +302,8 @@ object RunFacts {
         },
         "weights read from storage for each stage".takeIf { plan.allDisk },
         "model let go before the decode".takeIf { plan.releaseDit },
-        "stays loaded between pictures".takeIf { plan.keepDit || keepsRunners },
+        "stays loaded between pictures".takeIf { keepsRunners },
+        KEPT_FOR_PROMPT.takeIf { plan.keepDit && !keepsRunners },
         "decoded in tiles".takeIf { plan.vaeTile != null },
         plan.refCapPixels?.let { "references at ${"%.1f".format(java.util.Locale.ROOT, it / 1e6)} MP at most" },
         "Spectrum on".takeIf { spectrum },

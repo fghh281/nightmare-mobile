@@ -8,7 +8,6 @@ import androidx.compose.foundation.background
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RangeSlider
@@ -43,7 +42,7 @@ import com.abrah.nightmare.ui.NoteTextStyle
  */
 @Composable
 internal fun MotionModeInfo(onDismiss: () -> Unit) {
-    AlertDialog(
+    com.abrah.nightmare.ui.StudioDialog(
         onDismissRequest = onDismiss,
         confirmButton = { StudioButton(onClick = onDismiss) { Text(stringResource(R.string.ok)) } },
         title = { Text(stringResource(R.string.motion_info_title)) },
@@ -99,6 +98,7 @@ internal fun rememberDrivingFrame(nodeId: String, uri: String?, startS: Double):
             )
             DrivingFrame(dur, frame?.asImageBitmap())
         } catch (e: Exception) {
+            com.abrah.nightmare.ErrorReport.record(e)
             DrivingFrame(0L, null)
         } finally {
             runCatching { r.release() }
@@ -172,7 +172,7 @@ internal fun DrivingVideoPanel(
             return@Column
         }
         if (read.durationMs <= 0L) {
-            Text(stringResource(R.string.driving_unreadable), style = NoteTextStyle, color = MaterialTheme.colorScheme.error)
+            com.abrah.nightmare.ui.ErrorNotice(stringResource(R.string.driving_unreadable), reportable = true)
             return@Column
         }
         val durS = read.durationMs / 1000.0

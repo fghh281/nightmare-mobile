@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.abrah.nightmare.R
@@ -47,6 +48,8 @@ internal fun NodeResultPreview(
     beforeImage: ImageBitmap?,
     clip: List<ImageBitmap>?,
     hasClip: Boolean,
+    /** ⭐ The 3D object this Output shows ([com.abrah.nightmare.three.isObjectFile]); [hasClip] is true with it. */
+    objectFile: String? = null,
     runFrame: RunLogState?,
     runFrameAspect: Float,
     /** ⭐ An Output that shows a picture: its frame keeps the slider's room from the start, or the first look shrank it. */
@@ -62,7 +65,6 @@ internal fun NodeResultPreview(
     onSendImage: () -> Unit,
     onStarImage: (() -> Unit)?,
     favourite: Boolean,
-    keepDisabledReason: String?,
     onDisabledAction: ((String) -> Unit)?,
     onKeepImage: (() -> Unit)?,
     kept: Boolean,
@@ -73,6 +75,8 @@ internal fun NodeResultPreview(
     onShowInfo: (() -> Unit)?,
     compareWith: CompareWith? = null,
     looks: LooksNav? = null,
+    /** ⭐ What the bin's question says where it does not empty a node ([ChatResult]). */
+    clearBody: String? = null,
 ) {
     // ⭐⭐⭐ **The icons, ABOVE the picture they act on** — the user's
     // call, 2026-09-22, and the same order the Received half uses.
@@ -80,8 +84,9 @@ internal fun NodeResultPreview(
     // with the same confirm on the bin (`docs/UI.md` §8.3).
     // ⭐ A Face edit node draws it UNDER its picture and without the bin (the user, 2026-10-21): the
     // picture is the page there, and Run makes it again.
-    val actions: @Composable () -> Unit = { if (onSaveImage != null) {
+    val actions: @Composable (Boolean) -> Unit = { resting -> if (onSaveImage != null) {
         Row(
+            Modifier.layoutId(PagePart.ICONS),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
@@ -89,6 +94,7 @@ internal fun NodeResultPreview(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 deleteTint = MaterialTheme.colorScheme.error,
                 isClip = hasClip,
+                isObject = objectFile != null,
                 // ⭐⭐ With a Received picture above, this drops the
                 // ENLARGEMENT and leaves that one as the node's output.
                 // With no pair, it empties the node as it always did.
@@ -96,7 +102,7 @@ internal fun NodeResultPreview(
                 deleteTitle = if (beforeImage != null) stringResource(R.string.inspector_drop_upscaled_title) else null,
                 deleteBody = if (beforeImage != null) {
                     stringResource(R.string.inspector_drop_upscaled_body)
-                } else null,
+                } else clearBody,
                 onKeep = onKeepImage,
                 onDownload = { onSaveImage() },
                 pictureKey = preview,
@@ -105,7 +111,6 @@ internal fun NodeResultPreview(
                 onStar = onStarImage,
                 kept = kept,
                 favourite = favourite,
-                keepDisabledReason = keepDisabledReason,
                 onDisabledAction = onDisabledAction,
                 starKeptTint = com.abrah.nightmare.ui.StarKept,
                 starIdleTint = com.abrah.nightmare.ui.StarIdle,
@@ -116,25 +121,32 @@ internal fun NodeResultPreview(
                 onUpscale = onUpscale,
                 upscaleDisabledReason = upscaleDisabledReason,
                 onInfo = onShowInfo,
+                resting = resting,
             )
         }
     } }
     // ⭐⭐ While a Default view run goes, the output page shows the run where its picture will
     // be — the frame at the render's shape, log inside, no popup ([RunFrame], 2026-10-10).
     // ⭐ With a frame of the picture forming, the frame shows IT under a slim progress line ([OutputSlot.FORMING]).
-    // ⭐ Enlarging: the icons and the arrows keep their places, dimmed, so pressing Upscale moves nothing (the user, 2026-12-22).
+    // ⭐ Enlarging: the icons and the arrows keep their places, dimmed (the save icon alone works, [PictureActions]), so pressing Upscale moves nothing (the user, 2026-12-22).
+    // ⭐ Upright in two columns the picture stands beside the settings ([NodePagePolicy]). ⚠ Not a pair, one over the other.
+    val spot = LocalResultSpot.current?.takeIf { beforeImage == null && node.type == "core.output" }
+    val place = spot?.place
     val enlarging = looks?.upscaling == true && preview != null
     if (runFrame != null && node.type == "core.output") {
-        if (enlarging) Resting(actions)
+        if (enlarging) actions(true)
         RunFrame(
             runFrame,
             // ⭐ Enlarging the picture that is there: it stays in the frame, at its own shape, over the run's line.
-            if (looks?.upscaling == true && preview != null) preview.width.toFloat() / preview.height.coerceAtLeast(1) else runFrameAspect,
-            Modifier.fillMaxWidth().heightIn(max = pictureCap()).then(if (pictureOutput) Modifier.padding(horizontal = SIDE_ROOM) else Modifier),
+            if (looks?.upscaling == true && preview != null) preview.width.toFloat() / preview.height.coerceAtLeast(1) else spot?.size?.let { (w, h) -> w.toFloat() / h } ?: runFrameAspect,
+            Modifier.layoutId(PagePart.RESULT).fillMaxWidth().resultCap(place, pictureCap()).resultSides(place, both = pictureOutput),
             fullLogOnTap = false,
             forming = preview?.takeIf { outputSlot(true, previewLive || looks?.upscaling == true) == OutputSlot.FORMING },
+            onPicture = onViewFullscreen.takeIf { enlarging },
+            fraction = LocalRunShare.current,
+            atWork = LocalRunAtWork.current ?: runFrame.now,
         )
-        if (enlarging) looks?.let { Resting { LooksRow(it) } }
+        if (enlarging) looks?.let { Resting(Modifier.layoutId(PagePart.LOOKS)) { LooksRow(it) } }
     } else preview?.takeIf { cropSource == null && maskSource == null }?.let { still ->
         // ⭐ Only labelled when there is a "Received" picture above it to
         // read against — every other node with a preview still shows one
@@ -146,7 +158,7 @@ internal fun NodeResultPreview(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        if (!faceNode) actions()
+        if (!faceNode) actions(false)
         // ⭐⭐ A clip loops here exactly as it does on the node.
         //
         // ⚠ Its OWN ticker rather than one shared with the canvas: the sheet
@@ -155,8 +167,9 @@ internal fun NodeResultPreview(
         // ⚠ Keyed on the clip, so opening a different node restarts it at
         // frame 0 instead of wherever the last one happened to be.
         var frame by remember(clip) { mutableIntStateOf(0) }
-        LaunchedEffect(clip) {
-            if (clip == null) return@LaunchedEffect
+        val covered = com.abrah.nightmare.ui.LocalCovered.current
+        LaunchedEffect(clip, covered) {
+            if (clip == null || covered) return@LaunchedEffect
             var last = 0L
             while (true) {
                 withFrameMillis { now ->
@@ -174,20 +187,25 @@ internal fun NodeResultPreview(
         // ⭐ The output with an input picture behind it: before and after on one divider ([ComparePicture]).
         // ⚠ …and any picture output: one with nothing to compare keeps the slider's room, so neither the first look nor a
         // step past the original moves the picture.
-        if (pictureOutput && clip == null) {
+        if (objectFile != null) {
+            com.abrah.nightmare.three.ObjectOnPage(
+                objectFile, still, Modifier.layoutId(PagePart.RESULT).resultCap(place, pictureCap()).resultSides(place, both = false), onViewFullscreen,
+            )
+        } else if (pictureOutput && clip == null) {
             ComparePicture(
                 after = shown,
                 with = compareWith,
                 contentDescription = stringResource(R.string.inspector_cd_node_image),
-                box = Modifier.heightIn(max = pictureCap()),
+                box = Modifier.layoutId(PagePart.RESULT).resultCap(place, pictureCap()),
                 onClick = onViewFullscreen,
                 frameOf = looks?.takeIf { it.count > 1 }?.original ?: shown,
+                place = place,
             )
         } else if (node.type == "core.image" || node.type == "core.output") {
             FramedPicture(
                 bitmap = shown,
                 contentDescription = stringResource(R.string.inspector_cd_node_image),
-                box = Modifier.heightIn(max = pictureCap()),
+                box = Modifier.layoutId(PagePart.RESULT).resultCap(place, pictureCap()).resultSides(place, both = false),
                 onClick = onViewFullscreen,
             )
         } else Image(
@@ -210,9 +228,10 @@ internal fun NodeResultPreview(
                 .clip(RoundedCornerShape(10.dp))
                 .clickable { if (faceNode) onEditFace() else onViewFullscreen() },
         )
-        if (faceNode) actions()
-        looks?.let { LooksRow(it) }
+        if (faceNode) actions(false)
+        looks?.let { LooksRow(it, Modifier.layoutId(PagePart.LOOKS)) }
     }
+    if (spot != null && runFrame == null && preview == null) EmptyFrame(spot)
     // ⭐ Animate portrait's page shows the driving clip PLAYING (the user, 2026-10-21: "similar to sampler of wan
     // fun", the input clip), above the seconds it reads.
     if (node.type == com.abrah.nightmare.portrait.AnimatePortraitNode.name) {

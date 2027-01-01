@@ -55,6 +55,8 @@ fun PictureActions(
     deleteTint: Color,
     /** ⚠ A clip downloads and shares as the MP4, so the labels must not promise a picture. */
     isClip: Boolean,
+    /** ⭐ Of the files behind a still ([isClip]), a 3D object and not a clip: the labels say so. */
+    isObject: Boolean = false,
     onDelete: (() -> Unit)?,
     /** ⭐ 💾 — keep it in Results, unflagged. Null when it cannot be kept. */
     onKeep: (() -> Unit)?,
@@ -70,19 +72,9 @@ fun PictureActions(
     starKeptTint: Color,
     starIdleTint: Color,
     /**
-     * ⭐⭐ Why the keep button is disabled, or null when it is live.
-     *
-     * ⚠⚠ The output node's **autosave** keeps every Run on its own, so keeping
-     * by hand would be a second copy of a picture that is already there. A
-     * disabled button that SAYS why is the honest version — silently doing
-     * nothing, or quietly making a duplicate, are both worse.
-     */
-    keepDisabledReason: String? = null,
-    /**
      * ⭐⭐ **Why an icon is dimmed — said out loud when it is tapped.**
      *
-     * ⚠ It was `onDisabledKeep`, named for the one button that used it.
-     * Upscale needs the same treatment, and a second callback with a second
+     * ⚠ One for every icon of the row ([upscaleDisabledReason], [deleteDisabledReason]): a second callback with a second
      * name would be the second copy `docs/UI.md` §8 exists to stop.
      */
     onDisabledAction: ((String) -> Unit)? = null,
@@ -94,10 +86,11 @@ fun PictureActions(
      * outright, as *"where is upscale btn in the output node after enabling
      * autoupscale"* — both on 2026-09-22. Disabling is not hiding: a row that
      * changes length depending on a checkbox two inches above it leaves the
-     * user hunting for a button that was there a moment ago. Same rule, and the
-     * same mechanism, as [keepDisabledReason].
+     * user hunting for a button that was there a moment ago.
      */
     upscaleDisabledReason: String? = null,
+    /** ⭐ Why the bin is dimmed, said as the others are: its picture is being enlarged, and the enlargement would come to nothing. */
+    deleteDisabledReason: String? = null,
     /**
      * ⭐ SEND TO a flow ([com.abrah.nightmare.ui.SendToDialog]), after share.
      * ⚠ Null on a clip: no flow takes a video as its input.
@@ -146,7 +139,13 @@ fun PictureActions(
      * remembered for the row, so it was said about a picture that was never saved.
      */
     pictureKey: Any? = null,
+    /**
+     * ⭐ The picture is being enlarged: the row rests in its place ([Resting]), all but 💾 (Abraham, 2026-12-31: "we should still offer the save
+     * icon for the intermediates and first output").
+     */
+    resting: Boolean = false,
 ) {
+    val rest: @Composable (@Composable () -> Unit) -> Unit = { icon -> if (resting) Resting(content = icon) else icon() }
     // ⭐⭐⭐ **32dp buttons, not the 48dp default**, and this is a bug fix.
     //
     // ⚠⚠⚠ Reported 2026-09-22: *"theres just some shitty dot or line
@@ -168,48 +167,42 @@ fun PictureActions(
     // ⚠⚠ **CLEAR, not delete** (the user's call, 2026-09-17): on a node this
     // empties the node; the picture is gone only if nothing else holds it. An
     // AUTOSAVED History copy goes with it; a hand-kept one stays.
-    onDelete?.let {
-        HintIconButton(onClick = { confirming = true }, hint = stringResource(if (isClip) R.string.picture_cd_clear_clip else R.string.picture_cd_clear_picture), modifier = small) {
+    onDelete?.let { rest {
+        HintIconButton(onClick = { if (deleteDisabledReason != null) onDisabledAction?.invoke(deleteDisabledReason) else confirming = true }, hint = deleteDisabledReason ?: stringResource(if (isClip) R.string.picture_cd_clear_clip else R.string.picture_cd_clear_picture), modifier = small) {
             Icon(
                 Icons.Filled.Delete,
                 contentDescription = null,
-                tint = deleteTint,
+                tint = if (deleteDisabledReason != null) deleteTint.copy(alpha = 0.38f) else deleteTint,
             )
         }
-    }
+    } }
     // ⭐ 💾 Keep — into Results, with the flow that made it.
     onKeep?.let { keep ->
         HintIconButton(
-            onClick = {
-                if (keepDisabledReason != null) onDisabledAction?.invoke(keepDisabledReason)
-                else keep()
-            },
+            onClick = keep,
             hint = when {
-                keepDisabledReason != null -> keepDisabledReason
                 kept -> stringResource(R.string.picture_cd_kept)
-                else -> stringResource(if (isClip) R.string.picture_cd_keep_clip else R.string.picture_cd_keep_picture)
+                else -> stringResource(if (isObject) R.string.picture_cd_keep_object else if (isClip) R.string.picture_cd_keep_clip else R.string.picture_cd_keep_picture)
             },
             modifier = small,
         ) {
             Icon(
                 if (kept) Icons.Filled.Check else com.abrah.nightmare.ui.SaveIcon,
                 contentDescription = null,
-                // ⚠ Dimmed rather than hidden: the row must not change shape
-                // depending on a setting on another node.
-                tint = if (keepDisabledReason != null) tint.copy(alpha = 0.38f) else tint,
+                tint = tint,
             )
         }
     }
-    onShare?.let { share ->
-        HintIconButton(onClick = share, hint = stringResource(if (isClip) R.string.picture_cd_share_clip else R.string.picture_cd_share_picture), modifier = small) {
+    onShare?.let { share -> rest {
+        HintIconButton(onClick = share, hint = stringResource(if (isObject) R.string.picture_cd_share_object else if (isClip) R.string.picture_cd_share_clip else R.string.picture_cd_share_picture), modifier = small) {
             Icon(
                 com.abrah.nightmare.ui.ShareIcon,
                 contentDescription = null,
                 tint = tint,
             )
         }
-    }
-    onSendTo?.takeIf { !isClip }?.let { send ->
+    } }
+    onSendTo?.takeIf { !isClip }?.let { send -> rest {
         HintIconButton(onClick = send, hint = stringResource(R.string.picture_cd_send_to_flow), modifier = small) {
             Icon(
                 com.abrah.nightmare.ui.SendToIcon,
@@ -217,8 +210,8 @@ fun PictureActions(
                 tint = tint,
             )
         }
-    }
-    onStar?.let { star ->
+    } }
+    onStar?.let { star -> rest {
         HintIconButton(onClick = star, hint = stringResource(if (favourite) R.string.results_cd_remove_favourite else R.string.picture_cd_keep_favourite), modifier = small) {
             Icon(
                 Icons.Filled.Star,
@@ -229,7 +222,7 @@ fun PictureActions(
                 tint = if (favourite) starKeptTint else starIdleTint,
             )
         }
-    }
+    } }
 
     // ⭐ GitHub #73 (a tester with big hands, the user's pick 2026-10-30): Download sits away from Keep, after the
     // star. Beside Keep it took taps meant for Keep and wrote to the gallery with no confirmation; Keep's neighbours
@@ -242,7 +235,7 @@ fun PictureActions(
     // looked impossible. ⇒ The glyph never changes and the toast is the
     // feedback. ⚠ The KEEP button still ticks, because being in Results is a
     // STATE with two values, not an action you can repeat.
-    onDownload?.let { download ->
+    onDownload?.let { download -> rest {
         HintIconButton(
             onClick = {
                 // ⚠⚠ A COOLDOWN, not a one-shot. The glyph never becomes a tick
@@ -257,7 +250,7 @@ fun PictureActions(
                     download()
                 }
             },
-            hint = stringResource(if (isClip) R.string.picture_cd_save_clip else R.string.picture_cd_save_picture),
+            hint = stringResource(if (isObject) R.string.picture_cd_save_object else if (isClip) R.string.picture_cd_save_clip else R.string.picture_cd_save_picture),
             modifier = small,
         ) {
             Icon(
@@ -266,11 +259,11 @@ fun PictureActions(
                 tint = tint,
             )
         }
-    }
+    } }
     // ⚠ Upscale then info — the same tail the Results row ends with
     // (`docs/UI.md` §8.11), so the two surfaces read the same way at the end
     // even though they order the first few differently.
-    onUpscale?.takeIf { !isClip }?.let { up ->
+    onUpscale?.takeIf { !isClip }?.let { up -> rest {
         HintIconButton(
             onClick = {
                 if (upscaleDisabledReason != null) onDisabledAction?.invoke(upscaleDisabledReason)
@@ -286,26 +279,26 @@ fun PictureActions(
                 tint = if (upscaleDisabledReason != null) tint.copy(alpha = 0.38f) else tint,
             )
         }
-    }
-    onSaveFrame?.takeIf { isClip }?.let { save ->
+    } }
+    onSaveFrame?.takeIf { isClip && !isObject }?.let { save ->
         HintIconButton(onClick = save, hint = stringResource(R.string.picture_cd_save_frame), modifier = small) {
             Icon(com.abrah.nightmare.ui.FrameIcon, contentDescription = null, tint = tint)
         }
     }
-    onInfo?.let { info ->
-        HintIconButton(onClick = info, hint = stringResource(if (isClip) R.string.picture_cd_info_clip else R.string.picture_cd_info_picture), modifier = small) {
+    onInfo?.let { info -> rest {
+        HintIconButton(onClick = info, hint = stringResource(if (isObject) R.string.picture_cd_info_object else if (isClip) R.string.picture_cd_info_clip else R.string.picture_cd_info_picture), modifier = small) {
             Icon(
                 Icons.Filled.Info,
                 contentDescription = null,
                 tint = tint,
             )
         }
-    }
+    } }
 
     if (confirming && onDelete != null) {
         ConfirmDelete(
             title = deleteTitle ?: stringResource(
-                if (isClip) R.string.picture_clear_clip_title else R.string.picture_clear_picture_title,
+                if (isObject) R.string.picture_clear_object_title else if (isClip) R.string.picture_clear_clip_title else R.string.picture_clear_picture_title,
             ),
             confirmLabel = stringResource(R.string.picture_clear),
             // ⚠ Says whether there is another copy — the render is often the only one.

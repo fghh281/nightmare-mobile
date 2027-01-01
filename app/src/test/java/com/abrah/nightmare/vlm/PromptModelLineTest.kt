@@ -1,9 +1,7 @@
 package com.abrah.nightmare.vlm
 
-import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performTextReplacement
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -29,12 +27,12 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * ⭐ TG-009 (the owner, 2026-12-24): the Enhance dialog names the model that writes the answer, and while an image
+ * ⭐ TG-009 (the owner, 2026-12-24): the Enhance window names the model that writes the answer, and while an image
  * model's encoder stands in, the shipped model's download is one tap away.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(qualifiers = "w320dp-h640dp-xxhdpi")
+@Config(qualifiers = "w411dp-h891dp-xxhdpi")
 class PromptModelLineTest {
     @get:Rule(order = FastIdle.OUTER)
     val fastIdle = FastIdle()
@@ -69,7 +67,7 @@ class PromptModelLineTest {
             NightmareTheme(darkTheme = true) {
                 EnhanceToggle(
                     prompt = "a cat",
-                    onEnhance = { _, done -> done("A cat asleep on a red sofa, soft window light.") },
+                    onEnhance = { _, _, _ -> },
                     onWrite = {},
                     onGetPromptModel = { offered++; forEnhance = it },
                 )
@@ -111,6 +109,109 @@ class PromptModelLineTest {
         says(describe, enhance)
     }
 
+    private enum class Here { NOTHING, FILES, FILES_AND_ENGINE_4 }
+
+    /** Smart describe's and the Chat's own files as their downloads leave them, and engine 4 as an update of the app finds it. */
+    private fun put(here: Here) {
+        clean()
+        VisionDescriber.devicesOverride = VisionDescriber.TWO_SESSIONS
+        if (here != Here.NOTHING) files(here)
+        // ⚠ What another test's phone had is still remembered.
+        for (m in listOf(VisionDescriber, PhoneChat, VlmEngineModel)) m.refresh(app)
+    }
+
+    private fun files(here: Here) {
+        for ((path, size) in VisionDescriber.FILES.files) sparseFile(VisionDescriber.FILES.file(app, path), size)
+        PhoneChat.source(app).let { sparseFile(it.model, it.modelBytes) }
+        File(PhoneChat.source(app).model.parentFile, ".sha256-ok").writeText(PhoneChat.SHA256)
+        if (here == Here.FILES) return
+        val (url, sizes) = VlmEngine.PACK.before!!
+        for ((name, bytes) in sizes) sparseFile(File(VlmEngine.dir(app).apply { mkdirs() }, name), bytes)
+        File(VlmEngine.dir(app), ".vlm-engine").writeText(url)
+    }
+
+    /**
+     * ⭐⭐ The model on the phone and no engine: Enhance, Describe, the link and the Chat say that the engine alone is missing. They said
+     * "needs a model", and it read as if the model were deleted (Abraham, 1.6.501). With engine 4 nothing is asked, with nothing here the model.
+     */
+    @Test
+    fun aMissingEngineIsNotCalledAMissingModel() {
+        val vm = com.abrah.nightmare.HarnessViewModel(app)
+        rule.setContent { NightmareTheme(darkTheme = true) { vm.missingModel?.let { com.abrah.nightmare.MissingModelDialog(it, vm) } } }
+        val size = com.abrah.nightmare.ui.addonSize(VlmEngine.BYTES)
+        val chat = com.abrah.nightmare.agent.SetupInput(com.abrah.nightmare.agent.Provider.PHONE, "", PhoneChat.label, null, "", null)
+        class Place(val name: String, val model: com.abrah.nightmare.DescribeModel, val title: Int, val runs: String, val engineTitle: Int, val ask: () -> Unit)
+        val vl = PromptSources.Kind.SHIPPED.label
+        val places = listOf(
+            Place("Enhance", VisionDescriber, R.string.enhance_needs_title, vl, R.string.prompt_engine_label) { vm.enhancePrompt("none", "prompt", 1) {} },
+            Place("Describe", VisionDescriber, R.string.describe_needs_title, vl, R.string.prompt_engine_label) { vm.describePicture("none", com.abrah.nightmare.DescribeMode.VLM_PROSE) {} },
+            Place("the link", VisionDescriber, R.string.enhance_needs_title, vl, R.string.prompt_engine_label) { vm.offerPromptModel(forEnhance = true) },
+            Place("the Chat", PhoneChat, R.string.chat_needs_title, PhoneChat.label, R.string.chat_engine_title) { vm.saveChatSetup(chat) },
+        )
+        for (p in places) {
+            fun ask(here: Here) { rule.runOnIdle { put(here); vm.missingModel = null; p.ask() }; rule.waitForIdle() }
+            fun asked() = (vm.missingModel as? com.abrah.nightmare.HarnessViewModel.MissingModel.Describe)?.model
+            ask(Here.NOTHING)
+            assertEquals("${p.name}, nothing here", p.model, asked())
+            rule.onNodeWithText(app.getString(p.title)).assertExists()
+            ask(Here.FILES)
+            assertEquals("${p.name}, no engine", VlmEngineModel, asked())
+            rule.onNodeWithText(app.getString(p.engineTitle)).assertExists()
+            rule.onNodeWithText(app.getString(R.string.chat_engine_body, p.runs, size)).assertExists()
+            rule.onNodeWithText(app.getString(p.title)).assertDoesNotExist()
+            if (p.name == "Enhance") com.github.takahirom.roborazzi.captureScreenRoboImage(com.abrah.nightmare.goldenPath(this, "enhance-needs-its-engine"))
+            // ⚠ Enhance and Describe would go on to the model itself here: what they look at first.
+            rule.runOnIdle { put(Here.FILES_AND_ENGINE_4); vm.missingModel = null }
+            assertEquals("${p.name}, engine 4", true, if (p.model == PhoneChat) PhoneChat.isInstalled(app) else VisionDescriber.canEnhance(app) && VisionDescriber.canDescribe(app))
+            if (p.name == "the link" || p.model == PhoneChat) {
+                rule.runOnIdle { p.ask() }
+                assertNull("${p.name}, engine 4", vm.missingModel)
+            }
+        }
+        rule.runOnIdle { vm.missingModel = null }
+        app.getSharedPreferences("nightmare_agent", 0).edit().clear().commit()
+    }
+
+    /** ⭐ …and the local API's answer to a picture it cannot describe. */
+    @Test
+    fun theApiSaysWhichOfTheTwoIsMissing() {
+        fun said(here: Here): String? { put(here); return com.abrah.nightmare.api.AppVision(app).missing() }
+        val get = "Download it in the app first (Models, Tools)"
+        assertEquals("${VisionDescriber.label} is not installed. $get", said(Here.NOTHING))
+        assertEquals("${PromptSources.Kind.SHIPPED.label} is here. Only the engine that runs it is missing. $get", said(Here.FILES))
+        assertNull(said(Here.FILES_AND_ENGINE_4))
+    }
+
+    /** ⭐ …and so do the two cards on the Models tab, whose Repair fetches the engine and none of the model's gigabytes again. */
+    @Test
+    fun theCardsRepairIsTheEngineAlone() {
+        val vm = com.abrah.nightmare.HarnessViewModel(app)
+        for (m in listOf(VisionDescriber, PhoneChat)) {
+            fun row(here: Here) = run { put(here); vm.describeRow(app, m) }
+            row(Here.NOTHING).let { assertEquals("${m.id}, nothing", listOf(false, false, m.bytes), listOf(it.installed, it.partial, it.shownBytes)) }
+            row(Here.FILES).let { assertEquals("${m.id}, no engine", listOf(false, true, VlmEngine.BYTES), listOf(it.installed, it.partial, it.shownBytes)) }
+            row(Here.FILES_AND_ENGINE_4).let { assertEquals("${m.id}, engine 4", listOf(true, false), listOf(it.installed, it.partial)) }
+        }
+        put(Here.FILES)
+        val was = VisionDescriber.FILES.files.map { (p, _) -> VisionDescriber.FILES.file(app, p).lastModified() }
+        VisionDescriber.FILES.install(app, "x", { error("fetched again: $it") }, { true })
+        assertEquals(was, VisionDescriber.FILES.files.map { (p, _) -> VisionDescriber.FILES.file(app, p).lastModified() })
+    }
+
+    /** ⭐ An image model's encoder picked, Smart describe's files here, no engine: the window's link names the engine, not a download of the model. */
+    @Test
+    fun theLinkNamesTheEngineWhenTheFilesAreHere() {
+        val engine = app.getString(R.string.prompt_model_download, app.getString(R.string.prompt_engine_label))
+        val model = app.getString(R.string.prompt_model_download, app.getString(R.string.describe_vlm_label))
+        put(Here.FILES)
+        val nine = ModelCatalog.listers(PromptSources.QWEN35_9B).first { !it.isCustom }
+        sparseFile(File(root(), nine.id + "/llm.gguf"), PromptSources.QWEN35_9B.bytes)
+        sparkle(mutableListOf())
+        open()
+        rule.onNodeWithText(engine).assertExists()
+        rule.onNodeWithText(model).assertDoesNotExist()
+    }
+
     private fun engine() {
         val engine = VlmEngine.dir(app).apply { mkdirs() }
         for ((name, bytes) in VlmEngine.FILES) sparseFile(File(engine, name), bytes)
@@ -120,44 +221,42 @@ class PromptModelLineTest {
     private fun sparkle(writes: MutableList<Int>) = rule.setContent {
         NightmareTheme(darkTheme = true) {
             EnhanceToggle(
-                prompt = "a cat", onEnhance = { seed, _ -> writes += seed }, onWrite = {}, onGetPromptModel = {},
+                prompt = "a cat", onEnhance = { seed, _, _ -> writes += seed }, onWrite = {}, onGetPromptModel = {},
                 family = PromptEnhance.Instructions.MOSS,
             )
         }
     }
 
-    private fun hold() {
-        rule.onNodeWithContentDescription(app.getString(R.string.enhance_action)).performTouchInput { longClick() }
+    private fun open() {
+        rule.onNodeWithContentDescription(app.getString(R.string.enhance_action)).performClick()
         rule.waitForIdle()
     }
 
-    /** ⭐ The user, 2026-12-27: a hold opens the window and writes nothing; what is typed there is kept, and Reset takes it back. */
+    /** ⭐ The user, 2026-12-29: a tap opens the window and writes nothing; what is typed over the app's own is a prompt of one's own. */
     @Test
-    fun aHoldOpensTheInstructionsAndKeepsWhatIsTyped() {
+    fun aTapOpensTheWindowAndKeepsWhatIsTyped() {
         sparseFile(File(root(), "krea2_turbo/llm.gguf"), PromptSources.VL4B.bytes)
         engine()
         val writes = mutableListOf<Int>()
         sparkle(writes)
-        hold()
-        assertEquals("a hold writes nothing", 0, writes.size)
-        rule.onNodeWithText(app.getString(R.string.enhance_rules_moss)).assertExists()
-        rule.onNodeWithText(app.getString(R.string.enhance_default)).assertDoesNotExist()
+        open()
+        assertEquals("the tap writes nothing", 0, writes.size)
+        val field = rule.onNode(hasSetTextAction())
+        field.assertTextContains(PromptEnhance.builtIn(PromptEnhance.Instructions.MOSS))
+        rule.onNodeWithText(app.getString(R.string.prompts_moss)).assertExists()
         // One model on the phone: named, no choice.
         rule.onNodeWithText(app.getString(R.string.enhance_model)).assertDoesNotExist()
 
-        val field = rule.onNode(hasSetTextAction())
         field.performTextReplacement("Write a haiku.")
         rule.waitForIdle()
-        assertEquals("Write a haiku.", EnhanceSettings.own(app, PromptEnhance.Instructions.MOSS))
-        assertNull("one text per family", EnhanceSettings.own(app, PromptEnhance.Instructions.PROSE))
-        rule.onNodeWithText(app.getString(R.string.enhance_default)).performScrollTo().performClick()
-        rule.waitForIdle()
-        assertNull(EnhanceSettings.own(app, PromptEnhance.Instructions.MOSS))
+        assertEquals("Write a haiku.", PromptStore.own(app, PromptSlot(PromptKind.ENHANCE_MOSS)))
+        assertNull("one list per way of writing", PromptStore.own(app, PromptSlot(PromptKind.ENHANCE_PROSE)))
+        rule.onNodeWithText(app.getString(R.string.prompts_mine)).assertExists()
 
         rule.onNodeWithText(app.getString(R.string.enhance_write)).performClick()
         rule.waitForIdle()
         assertEquals("Write writes", 1, writes.size)
-        rule.onNodeWithText(app.getString(R.string.enhance_rules_moss)).assertDoesNotExist()
+        rule.onNode(hasSetTextAction()).assertDoesNotExist()
     }
 
     /** ⭐ More than one prompt model: a choice, remembered, and what a plain tap runs on. */
@@ -170,7 +269,7 @@ class PromptModelLineTest {
         engine()
         sparkle(mutableListOf())
         assertEquals(PromptSources.Kind.VL4B, VisionDescriber.source(app, picture = false)?.kind)
-        hold()
+        open()
         val first = app.getString(R.string.prompt_model_option, PromptSources.Kind.VL4B.label, ModelCatalog.byId("krea2_turbo")!!.label)
         rule.onNodeWithText(first).performClick()
         rule.waitForIdle()
@@ -192,7 +291,7 @@ class PromptModelLineTest {
     fun onOneSessionTheWindowOffersTheBigEncoder() {
         val use = app.getString(R.string.prompt_model_use, klein9b())
         sparkle(mutableListOf())
-        hold()
+        open()
         assertNull(VisionDescriber.source(app, picture = false))
         com.github.takahirom.roborazzi.captureScreenRoboImage(com.abrah.nightmare.goldenPath(this, "enhance-window-one-session"))
         rule.onNodeWithText(use).performClick()
@@ -203,7 +302,7 @@ class PromptModelLineTest {
         rule.onNodeWithText(app.getString(R.string.prompt_model_from, PromptSources.Kind.QWEN3_8B.label, from)).assertExists()
     }
 
-    /** ⭐ The popup with that offer: three buttons, stacked, none cut at 320 dp. */
+    /** ⭐ The popup with that offer: three buttons, stacked, none cut. */
     @Test
     fun thePopupOffersTheBigEncoder() {
         val use = app.getString(R.string.prompt_model_use, klein9b())
@@ -225,9 +324,10 @@ class PromptModelLineTest {
         klein9b()
         var answer: ((String?) -> Unit)? = null
         rule.setContent {
-            NightmareTheme(darkTheme = true) { EnhanceToggle(prompt = "a cat", onEnhance = { _, done -> answer = done }, onWrite = {}) }
+            NightmareTheme(darkTheme = true) { EnhanceToggle(prompt = "a cat", onEnhance = { _, _, done -> answer = done }, onWrite = {}) }
         }
-        rule.onNodeWithContentDescription(app.getString(R.string.enhance_action)).performClick()
+        open()
+        rule.onNodeWithText(app.getString(R.string.enhance_write)).performClick()
         rule.waitForIdle()
         val working = app.getString(R.string.enhance_working)
         rule.onNodeWithText(working).assertDoesNotExist()
@@ -243,19 +343,7 @@ class PromptModelLineTest {
         }
     }
 
-    /** ⭐ A screen reader has no hold: the window is a named action on the button. */
-    @Test
-    fun theHoldIsANamedAction() {
-        sparkle(mutableListOf())
-        val node = rule.onNodeWithContentDescription(app.getString(R.string.enhance_action)).fetchSemanticsNode()
-        val action = node.config[androidx.compose.ui.semantics.SemanticsActions.OnLongClick]
-        assertEquals(app.getString(R.string.enhance_window), action.label)
-        rule.runOnIdle { action.action!!.invoke() }
-        rule.waitForIdle()
-        rule.onNodeWithText(app.getString(R.string.enhance_rules_moss)).assertExists()
-    }
-
-    /** The window at 320 dp, changed instructions and a choice of models. */
+    /** The window, a prompt of one's own and a choice of models. */
     @Test
     fun theWindowIsDrawn() {
         VisionDescriber.devicesOverride = VisionDescriber.TWO_SESSIONS
@@ -263,9 +351,9 @@ class PromptModelLineTest {
         val nine = ModelCatalog.listers(PromptSources.QWEN35_9B).first { !it.isCustom }
         sparseFile(File(root(), nine.id + "/llm.gguf"), PromptSources.QWEN35_9B.bytes)
         engine()
-        EnhanceSettings.setOwn(app, PromptEnhance.Instructions.MOSS, PromptEnhance.builtIn(PromptEnhance.Instructions.MOSS) + "\nAlways at night.")
+        PromptStore.save(app, PromptSlot(PromptKind.ENHANCE_MOSS), null, "At night", "Rewrite the idea for MOSS-Image. Always at night.", default = true)
         sparkle(mutableListOf())
-        hold()
+        open()
         com.github.takahirom.roborazzi.captureScreenRoboImage(com.abrah.nightmare.goldenPath(this, "enhance-window"))
     }
 }

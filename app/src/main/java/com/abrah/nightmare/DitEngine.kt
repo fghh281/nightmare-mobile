@@ -243,7 +243,40 @@ object DitEngine {
     // `GGML_HEXAGON_HMX_I8ONLY` are set: the 8s Gen 3 / 8s Gen 4 route ([BackendProcess.hmxEnv]). CI 49223728850, branch
     // `dit-115-w8a8`, byte-identical to the S25 A/B kit, where with both unset MOSS and Anima rendered the anima113
     // pictures byte for byte (`docs/ENGINE-PERF.md` §5a). ABI 111; skels v69-v81 rebuilt (`../LocalDream/dit-engine-i8hmx115`).
-    // ⭐ Current: next10 = next7 + `dit/310` and `dit/310b` (Kandinsky ImageSR 2.0: [UpscalerSpec.decoder]), `dit/302` (one frame of a 3D convolution on the INT8 matrix
+    // ⭐ Current: next21, all three from one commit (cd3e4003) = next19 + `dit/324` and `330` (the Krea 2 edit LoRAs: the photo as they were trained on it; preset and boost come from the app,
+    // [BackendProcess.refArgs]), `326` (Anima works the prompt out once a picture, the same bytes), `328` (a GGUF's noted shapes, #242), `329` (the switch of [LoraRowRule]), and `254` and `327`, both off and asked
+    // for by nobody. The libraries are next18's, byte for byte, under a new archive name. S25, 2027-01-01, NPU engine: Anima Turbo 1.1 at 1024² and MOSS at 512² draw the picture of next17 and next18 byte for byte, Klein 4B
+    // at 768² next16's; Krea 2 with both edit LoRAs at 768², and 2048² without a photo. ⚠ Not run on it: Z-Image, Qwen Image, Wan, FLUX.3, Ideogram, a file for `328`. ⚠ The v82 engine: not run on a phone.
+    // CI: NPU 53040068455, GPU 53038831823, v82 53090756436, branches `engine-next21` and `engine-next21-gpu`.
+    // Before it: the two GPU engines were next19 (c5e7aee5) = next18 + `dit/325`: on the Adreno 660 and 642L the attention kernel of `dit/321` was built before its build options were set, refused, and
+    // never tried again. S21 FE (Snapdragon 888), 2026-12-31, Klein 4B Q4_0, 512x512, 4 steps: 417 s against next18's 862, the same picture (38.9 dB), one run each on the v82 engine. Nothing changes where
+    // `split_kernel_programs` is off (read, not run). ⚠ The NPU engine comes out of the same commit byte for byte as next18's, so it keeps next18's name and nobody fetches it again. ⚠ The other GPU engine: not run
+    // on a phone. ⚠ With it off, one more path asks for these options early: the 512-wide attention (`ensure_fa_f32_f16_prefill_512` in supports_op). Only the picture decoder is that wide, and it runs on the
+    // CPU here ([DitGpu.BACKEND], vae=CPU): if the decoder ever moves to the GPU, `dit/325` matters there too. CI: GPU 52947028343, v82 52947045188, NPU for the comparison 52947013533, branch `engine-next19`.
+    // ...and the NPU engine next18, all three from one commit (bd57be63) = next17 + `dit/323` (TG-097: a LoRA for Qwen Image 2.1 is applied in full whether its MLP's gate and projection are one
+    // tensor or two, on a model file of either kind; up to next17 an apart one lost 128 tensors on the joined Q4_0 files) and, in the GPU engines alone, `dit/321` (one OpenCL program per
+    // kernel where the driver cannot build several: the Adreno 660 starts). The libraries are next16's, byte for byte, under a new archive name. S25, 2026-12-31: base Qwen Q4_0 with an apart LoRA
+    // 454 of 454 tensors (next17: 326), with a joined one beside it 384 of 384; without a LoRA, on MOSS, on Anima and on Klein 4B on the GPU the picture is next17's, byte for byte.
+    // ⚠ Not run on a phone: our Turbo Q4_0 file (the same tensors), a joined LoRA on the FP8 file (PC only), the v82 engine. CI 52935785222, GPU 52935791043, v82 52935797318, branch `engine-next18`.
+    // Before it, not released: next17, all three from one commit (c3af6ef0) = next16 + `dit/314` (GitHub #202: a decode with static is run again and the clean parts of two or three decodes are joined; since `dit/159`
+    // the better of two whole pictures was kept). Host code alone: the libraries are next16's, byte for byte, under a new archive name. S25, 2026-12-31, Anima Turbo 1.1 at 1024²: next17 draws next16's picture byte for byte,
+    // and so does a test build with static put into two decodes at different places (2 passes joined) and at overlapping ones (3 passes); about 2 s a further decode. ⚠ The cause of the static is not found, and the S25 has never
+    // shown it by itself. CI: NPU 52871234695, GPU 52871280114 and 52871303785 (v82). ⚠ The GPU engines: not run on a phone.
+    // Before it: next16, all three from one commit (71a5b505) = next15 + `dit/318` (Ideogram 4 and 4.6 work the prompt's text out once a run, not at every step; `NM_IDEOGRAM_TEXT_CACHE` "0" is the old way).
+    // It changes `ideogram4.hpp` alone. S25, 2026-12-31, Ideogram 4 at 768²: the whole request 100.7 to 72.5 s in fp16 and 94.1 to 62.0 in INT8, both pictures as next15 drew them, byte for byte: that layer ran on
+    // the CPU, 4.6 s a step. 4.6's file has it in Q8_0, where it was 0.26 s. The libraries are next15's, byte for byte, under a new archive name. CI: NPU 52838397144, GPU 52838404084 and 52838410894 (v82), the kept
+    // text against every other prompt, LoRA, size and edit 52845162004. 4.6 on the S25 in INT8, a text picture and an edit: next15's, byte for byte, and no faster. ⚠ The GPU engines: not run on a phone.
+    // Before it: next15, all three from one commit (440bd7fa) = next14 + `dit/317` (Ideogram 4 and 4.6 from fused ops, off unless `NM_IDEOGRAM_FUSED` is "1": [BackendProcess.ideogramFusedEnv]).
+    // With it unset the S25 drew next14's text picture and edit byte for byte. It changes `ideogram4.hpp` alone. The libraries are next14's, byte for byte, under a new archive name.
+    // CI: NPU 52825597232, GPU 52825605243 and 52825613454 (v82), the tiny whole model 52825591322. ⚠ The GPU engines: not run on a phone.
+    // Before it: next14, all three = the engine before each + `dit/316` (Ideogram 4.6: [HAS_IDEOGRAM46]), nothing else: the NPU one on next13b, the GPU ones on next11. Ideogram 4 draws the
+    // same bytes with and without it, and every line it changes in shared code asks for 4.6 first. The libraries are next13b's, byte for byte, under a new archive name. CI: NPU 52806843534
+    // (f0880169), GPU 52804252113 and 52804259935 (v82, eb42fc5c), against upstream 52806984013. S25, 2026-12-31: 4.6 on the NPU engine, held to v75 and v73 too. ⚠ The GPU engines: never run on a phone with it.
+    // Before it: next13b, the NPU engine alone = next10 + `dit/312` (Anima's pose net and scene net, [AnimaControl]'s siblings; interface **114**, which also answers
+    // 112 and 113). CI 52510646021 and its picture test 52510571542, commit a152745e. Its libraries are next10's, byte for byte, v85 included. ⚠ The GPU engines stay next11: no 312, they answer 112.
+    // Never shipped: next12 (`dit/303`, an NPU silent for 300 s ends the run; `dit/304`, the INT8 convolution's weight bytes) and next13 on it: Kandinsky was slower with it than
+    // with next10 in both orders on the S25 (2026-12-30), the picture the same byte for byte.
+    // Before it, since 1.6.492: next10 = next7 + `dit/310` and `dit/310b` (Kandinsky ImageSR 2.0: [UpscalerSpec.decoder]), `dit/302` (one frame of a 3D convolution on the INT8 matrix
     // unit; ⚠ on by itself beside [BackendProcess.I8ONLY_KEY], so the app always says "0" there: [BackendProcess.I8_UNIT]) and `dit/311` (a matrix unit job counts as
     // done when its last stores have landed; one line from llama.cpp). NEW skels v69 to v85, each with 311; v85 has it for the first time from the same commit. ABI 113.
     // ⭐ The GPU engines are next11: next6's + 302 and 310, still 112 (no `dit/301`). They have Kandinsky too, since one model set to the GPU brings them in for every
@@ -303,7 +336,7 @@ object DitEngine {
     // wrapper only: the skels are 1.6.431's, byte for byte. CI 50613999498, branch `dit-190-snapref`; GPU 50614011240 and
     // 50614021137 (v82), branch `dit-190-gpu`. ABI 111.
     private const val NPU_URL =
-        "https://github.com/AbrahamPaulJ/nightmare-mobile/releases/download/dit-engine-abi113-next10/dit-engine-abi113-next10.zip"
+        "https://github.com/AbrahamPaulJ/nightmare-mobile/releases/download/dit-engine-abi114-next21/dit-engine-abi114-next21.zip"
 
     /**
      * ⭐⭐ The Hexagon skels that go with [NPU_URL] and both GPU engines, by sha256: the files `assets/ditlibs` must hold. A dev or
@@ -324,7 +357,7 @@ object DitEngine {
      * ⭐ The archive of [SKELS] on the engine's GitHub release, read by `tools/fetch_prebuilt_assets.sh`. ⚠ Skels that change while the
      * engine does not go up under a NEW name, never over the old file: every tag fetches the name it carries (v1.6.430: `ditlibs.zip`).
      */
-    internal const val SKELS_ZIP = "ditlibs-next10.zip"
+    internal const val SKELS_ZIP = "ditlibs-next21.zip"
 
     /**
      * ⭐⭐ The GPU variant ([DitGpu]): the same patch line + ggml's OpenCL backend with the Adreno kernels and `dit/067`
@@ -333,7 +366,7 @@ object DitEngine {
      * Still ABI 110. Its own tag and file name, so the stamp tells the two apart and a switch re-fetches.
      */
     private const val GPU_URL =
-        "https://github.com/AbrahamPaulJ/nightmare-mobile/releases/download/dit-engine-abi112-next11-gpu/dit-engine-abi112-next11-gpu.zip"
+        "https://github.com/AbrahamPaulJ/nightmare-mobile/releases/download/dit-engine-abi112-next21-gpu/dit-engine-abi112-next21-gpu.zip"
 
     /**
      * ⭐ The GPU variant built `-march=armv8.2-a+fp16+dotprod` (GitHub #147): the same patches, for cores without the int8
@@ -342,16 +375,33 @@ object DitEngine {
      * [GPU_URL]: a new GPU engine is built twice, the second time with that `cmake_args`.
      */
     private const val GPU_V82_URL =
-        "https://github.com/AbrahamPaulJ/nightmare-mobile/releases/download/dit-engine-abi112-next11-gpu-v82/dit-engine-abi112-next11-gpu-v82.zip"
-    private const val GPU_V82_BYTES = 24_228_203L
-    private const val GPU_V82_FILE_BYTES = 59_501_856L
-    private const val GPU_V82_SHA256 = "6e1d442e287b841c207af85eca1bd6bd6e9f9579c5e0766b6a11b91d13b86df0"
+        "https://github.com/AbrahamPaulJ/nightmare-mobile/releases/download/dit-engine-abi112-next21-gpu-v82/dit-engine-abi112-next21-gpu-v82.zip"
+    private const val GPU_V82_BYTES = 24_262_982L
+    private const val GPU_V82_FILE_BYTES = 59_570_320L
+    private const val GPU_V82_SHA256 = "a5739ca736d8a5a0ac0d12d43c8ec478a4ba460150b6593d41c82c6a9a8d36c5"
 
-    /** ⭐ Which of the two this phone runs: the GPU's wherever [DitGpu.wanted]. */
-    private val gpu: Boolean get() = DitGpu.wanted()
+    /**
+     * ⭐ Which of the two this phone runs: the GPU's wherever [DitGpu.wanted], and on every phone without i8mm: the NPU's is built with it alone, so
+     * a chip the app does not know, whose DiT is not sent to the GPU, got an engine that dies at its first product.
+     */
+    private val gpu: Boolean get() = DitGpu.wanted() || !CpuFeatures.hasI8mm
 
     /** ⭐ …and of the GPU's two, the ARMv8.2 build on cores without i8mm. Every phone with an NPU engine has them. */
-    private val v82: Boolean get() = gpu && !CpuFeatures.hasI8mm
+    private val v82: Boolean get() = !CpuFeatures.hasI8mm
+
+    /**
+     * ⭐ Whether any engine we build runs on this phone's cores: the ARMv8.2 one still needs dotprod, fp16 and atomics on every core
+     * ([CpuFeatures.runsV82]), which a Cortex-A73 or A53 has not; its first product there would be a SIGILL.
+     * ⚠ And the phone's OpenCL driver: that build is the GPU one, which links it and would not load without ([DitGpu.hasOpenCl]).
+     */
+    val startsHere: Boolean get() = CpuFeatures.hasI8mm || CpuFeatures.runsV82 && DitGpu.hasOpenCl
+
+    /** Said after the name of the model or engine that was asked for. */
+    internal const val OLD_CORES = "does not run on this phone: the image engine needs newer processor cores"
+
+    /** ⭐ Why [name] does not run where [startsHere] is false: its cores, or, on cores that would do, the missing OpenCL driver, in the words Run on has for it. */
+    internal fun whyNotHere(context: Context, name: String): String =
+        if (CpuFeatures.runsV82) "$name: ${context.getString(R.string.run_on_no_opencl)}" else "$name $OLD_CORES"
 
     /** ⭐ The pinned engine's name, as its release is tagged ("dit-engine-abi111-fuse173"): the full log's engine line. */
     val pin: String get() = URL.substringAfterLast('/').removeSuffix(".zip")
@@ -360,6 +410,16 @@ object DitEngine {
     val npuPin: String get() = NPU_URL.substringAfterLast('/').removeSuffix(".zip")
 
     val URL: String get() = if (v82) GPU_V82_URL else if (gpu) GPU_URL else NPU_URL
+
+    /**
+     * ⚠⚠ All three pinned engines (NPU, GPU, GPU v82) have `dit/316`, Ideogram 4.6. Set to true ONLY in the commit that pins all three under
+     * new names. An engine without it takes 4.6's file for Ideogram 4 and draws a wrong picture with no error, and one model set to the GPU gives
+     * EVERY model the GPU engine. `DitEngineSourcesTest` fails while the model stands in the catalogue and this is false.
+     */
+    internal const val HAS_IDEOGRAM46 = true
+
+    /** ⚠⚠ ...and `dit/324`, the Krea edits: an engine without it takes the photo for something else and draws a broken picture. The same rule as [HAS_IDEOGRAM46]. */
+    internal const val HAS_KREA2_EDIT = true
 
     /** ⭐ The interface (`DIT_ENGINE_ABI_VERSION`) the pinned engine speaks, read off its release's name, so it moves with the pin. */
     val INTERFACE: Int get() = interfaceOf(URL)
@@ -403,13 +463,13 @@ object DitEngine {
 
     /** ⚠ The ARCHIVE's size, measured off the file that was uploaded. */
     val BYTES: Long get() = current().bytes
-    private const val NPU_BYTES = 23_590_195L
-    private const val NPU_SHA256 = "26b79d067d4854cd196cc5ff5a1305b5e22870563b2f83cd16aae9acddcb442f"
+    private const val NPU_BYTES = 23_644_243L
+    private const val NPU_SHA256 = "cdcb58b41ae99cd8a7898d7a1846791dff342439e526143c7ea70743cbeedd7a"
 
     /** The unpacked `.so`, checked after extraction. */
     /** ⚠ Public so a test can build an engine fixture without the network. */
     val FILE_BYTES: Long get() = if (v82) GPU_V82_FILE_BYTES else if (gpu) GPU_FILE_BYTES else NPU_FILE_BYTES
-    private const val NPU_FILE_BYTES = 56_749_920L
+    private const val NPU_FILE_BYTES = 56_859_640L
 
     /**
      * ⭐ The GPU variant: CI 41781422175 (branch `gpu-110`), the NPU list + 067 + 080 + 081 + `085`, `opencl=true`.
@@ -431,9 +491,9 @@ object DitEngine {
     // (`dit/025`). The plain Adreno Q4_0 GEMM accumulates in half8, so every Z-Image-family model (NitroFusion 2) came out
     // a flat green frame on any GPU without the dense DP4A kernel (item 84, an 8s Gen 4; the S25 with it off).
     // CI 44389663044, branch `dit-099-engine`. Still ABI 111, the wrapper only; the NPU engine is unchanged.
-    private const val GPU_BYTES = 24_226_027L
-    private const val GPU_FILE_BYTES = 59_503_920L
-    private const val GPU_SHA256 = "610d09a243716c4ef413326ac948aacdc07ac61949024162a646cb56ad81706c"
+    private const val GPU_BYTES = 24_263_893L
+    private const val GPU_FILE_BYTES = 59_572_368L
+    private const val GPU_SHA256 = "997908c4ba9ea1e49d35c922a654de8bf5cab40b2d0bfd008582a3489ffe7299"
 
     /**
      * ⚠ A deviation from [com.abrah.nightmare.segment.Segmenter], which checks
@@ -462,6 +522,7 @@ object DitEngine {
      * left the other variant live, and `POST /run` refused "needs the DiT engine" with it on the phone (2026-11-15).
      */
     fun isInstalled(context: Context): Boolean {
+        if (!startsHere) return false  // ⚠ one an older app version fetched could only crash; [install] says why there is none
         if (liveIsWanted(context)) return true
         if (!synchronized(this) { liveIsWanted(context) || restoreSpare(context) }) return false
         Log.i(TAG, "switched to the kept ${variantOf(URL)} engine, nothing downloaded")
@@ -499,6 +560,7 @@ object DitEngine {
         onProgress: (ModelInstaller.Progress) -> Unit,
         isCancelled: () -> Boolean = { false },
     ) = synchronized(installLock) {
+        if (!startsHere) throw IOException(whyNotHere(context, "the $LABEL"))
         if (isInstalled(context)) {
             refresh(context)
             return@synchronized

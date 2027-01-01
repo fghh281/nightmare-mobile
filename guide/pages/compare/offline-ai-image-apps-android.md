@@ -31,7 +31,7 @@ SDAI can also use servers, so there it depends on the source you choose.
 
 | app | runs on | picture models | code licence |
 |---|---|---|---|
-| **Nightmare Mobile** | Android 12+, Snapdragon 888 or newer | SD 1.5, SDXL, Anima, FLUX.2 Klein, Z-Image, Qwen Image 2.1, Krea 2, MOSS-Image and more | CC BY-NC 4.0, non-commercial |
+| **Nightmare Mobile** | Android 12+, Snapdragon 888 or newer; SD 1.5 also on other chips, on the processor or graphics chip | SD 1.5, SDXL, Anima, FLUX.2 Klein, Z-Image, Qwen Image 2.1, Krea 2, MOSS-Image and more | CC BY-NC 4.0, non-commercial |
 | **Local Dream** | Snapdragon NPU, or processor and graphics chip on most recent Android phones | SD 1.5, SDXL. More in the 3.0 test versions | CC BY-NC 4.0, non-commercial |
 | **Off Grid AI Mobile** | Android and iPhone | SD 1.5 models, three SDXL models, FLUX.2 Klein 4B | MIT, open source |
 | **Local Diffusion** | Android | SD 1.x, 2.x, SDXL, SD 3 and 3.5, FLUX.1 | Apache 2.0, open source |
@@ -101,8 +101,8 @@ on the phone. *Eraser*: it removes things from a photo, but does not paint new o
 *Your own files* means ordinary `.safetensors` checkpoints that you do not have to convert first. Nightmare Mobile opens them for the newer families
 such as FLUX.2 Klein and Z-Image, but Stable Diffusion 1.5 and SDXL files have to be converted. Local Dream opens SD 1.5 files and can
 mix LoRAs in at that moment. Off Grid takes a zip that is already converted. SDAI allows own files only in some of its builds. HexAnima
-takes Anima files, and Box takes Stable Diffusion models in GGUF format. *Some models*: ControlNet in Nightmare Mobile works with its SD 1.5 Swap and
-SDXL Swap models.
+takes Anima files, and Box takes Stable Diffusion models in GGUF format. *Some models*: ControlNet in Nightmare Mobile works with its SD 1.5 Swap,
+SDXL Swap and Anima DiT models.
 
 ### More than pictures
 
@@ -123,8 +123,8 @@ SDXL Swap models.
 
 </div>
 
-*Paid*: video is in the Pro version of Off Grid. *Helper only*: Nightmare Mobile has no language model to chat with. Its chat builds picture flows for you, through an AI service or server that you
-connect. *Chat only*: Off Grid shares its chat model with your other devices, not its pictures.
+*Paid*: video is in the Pro version of Off Grid. *Helper only*: the chat in Nightmare Mobile builds picture flows for you and is not for general conversation. It uses an AI service or server that you
+connect, or, as an experiment, a small model on the phone (8 Gen 3 and newer with 12 GB of memory). *Chat only*: Off Grid shares its chat model with your other devices, not its pictures.
 
 ### Phones and licence
 
@@ -132,7 +132,7 @@ connect. *Chat only*: Off Grid shares its chat model with your other devices, no
 
 | app | NPU for pictures | Without Snap&shy;dragon | iPhone | On F&#8209;Droid | Open source licence |
 |---|---|---|---|---|---|
-| Nightmare Mobile | **yes** | very little | no | no | no |
+| Nightmare Mobile | **yes** | SD 1.5 | no | no | no |
 | Local Dream | **yes** | **yes** | no | no | no |
 | Off Grid AI Mobile | **yes** | **yes** | **yes** | no | **yes** |
 | Local Diffusion | no | **yes** | not yet | no | **yes** |
@@ -145,7 +145,7 @@ connect. *Chat only*: Off Grid shares its chat model with your other devices, no
 
 </div>
 
-This table is about pictures. *Very little*: without a Snapdragon, Nightmare Mobile only makes pictures with SDXL models that you import yourself. *Some chips*: by its
+This table is about pictures. *SD 1.5*: without a Snapdragon, Nightmare Mobile has five SD 1.5 models to download, and takes SD 1.5 and SDXL models in MNN format that you import. This is new and experimental. *Some chips*: by its
 public code, LLM Hub on Android makes pictures on the Google Tensor G5 and G6 and the MediaTek Dimensity 9400 and 9500. *Other editions*:
 Metheus has two separate test apps, for some MediaTek Dimensity devices and some Galaxy phones. A *no* under licence means that the
 source code is public, but only for non-commercial use. *Test version*: the iPhone app of Mine StableDiffusion is a beta.
@@ -162,7 +162,7 @@ songs.
   21 seconds, a 2 second Wan 2.2 clip in 1 minute.
 - **Good for:** choice. Over 110 picture, video and music models are ready to download, the longest list of the ten apps (counted in
   December 2026, models that run on the phone), and it imports checkpoints from CivitAI. Also editing, inpainting and ControlNet.
-- **Not good for:** phones without a Snapdragon, where it has no picture or video models to download. It also has more to learn than a simple app, and it is
+- **Not good for:** phones without a Snapdragon, where only SD 1.5 can be downloaded, it is slow, and there is no video. It also has more to learn than a simple app, and it is
   not for iPhone.
 - **Get it:** the APK on [GitHub](https://github.com/AbrahamPaulJ/nightmare-mobile/releases/latest).
 
@@ -171,7 +171,7 @@ songs.
 A Stable Diffusion app that uses the Snapdragon NPU, with the processor and graphics chip as the other way. Nightmare Mobile is
 built on its work, with thanks.
 
-- **Better than Nightmare Mobile at:** phones without a Snapdragon, because SD 1.5 runs there on the processor or graphics chip. It reads SD 1.5
+- **Better than Nightmare Mobile at:** phones without a Snapdragon, where it has offered SD 1.5 on the processor or graphics chip for longer. It reads SD 1.5
   `.safetensors` files directly in the app. One device can also use the models of another one on your network.
 - **Know before:** SDXL on the NPU needs a Snapdragon 8 Gen 2, 8s Gen 3 or newer, and most SDXL models the 8 Gen 3. The newer families (Z-Image, FLUX.2 Klein, Qwen Image 2.1, Krea 2) are in
   the 3.0 alpha versions, not in a finished release yet. New alphas keep coming, many of them with the work of contributors; the maker
@@ -270,7 +270,7 @@ counts. They cannot be put side by side, and the other apps were not tested agai
 
 ## How to choose in one minute
 
-1. **Look up your chip.** No Snapdragon: Local Dream, Off Grid or Local Diffusion. Snapdragon 8 Gen 1 or 8+ Gen 1: HexAnima too.
+1. **Look up your chip.** No Snapdragon: Local Dream, Off Grid or Local Diffusion. Nightmare Mobile runs SD 1.5 there too, as an experiment. Snapdragon 8 Gen 1 or 8+ Gen 1: HexAnima too.
    Snapdragon 8 Gen 2 or newer: Metheus too.
 2. **Look at your RAM.** With 8 GB, start with a Stable Diffusion 1.5 model.
 3. **Think of the job.** One quick picture: Off Grid or Local Dream. Editing, video, music or your own flows: Nightmare Mobile.

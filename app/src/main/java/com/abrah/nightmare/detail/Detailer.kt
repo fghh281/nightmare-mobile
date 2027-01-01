@@ -36,6 +36,9 @@ object Detailer {
      */
     const val FIX_SEED = "fix_seed"
 
+    /** ⭐ Beside where node [id] ran, kept with its picture: the fixes asked for that redrew nothing ([com.abrah.nightmare.RunFacts.fix]). */
+    fun leftMark(id: String): String = "$id#fixes left"
+
     /**
      * ⭐⭐ Every param that changes ONLY the fix pass, never the picture under it: what the sampler's base memo leaves
      * out of its key (`SdSampler.run`), so switching Fix faces on, or a new Fix strength or Fix seed, redraws the faces
@@ -189,6 +192,10 @@ object Detailer {
         return boxes.filter { minOf(it.w, it.h) >= min }.sortedByDescending { it.w * it.h }.take(MAX_PER_PART)
     }
 
+    /** ⚠ Pure: those of [chosen] that [fix] really redraws in a [patchW] x [patchH] patch: its own question, for the sheet to ask too. */
+    fun redrawn(chosen: List<YoloDecode.Box>, w: Int, h: Int, patchW: Int, patchH: Int, pad: Float): List<YoloDecode.Box> =
+        chosen.filter { zoomRect(grown(it, w, h, pad), w, h, patchW, patchH) != null }
+
     /** ⚠ Pure: [b] grown by [pad] (of its size) each side and kept on the picture, in whole pixels (l, t, r, b). */
     fun grown(b: YoloDecode.Box, w: Int, h: Int, pad: Float = GROW): IntArray {
         val gx = b.w * pad
@@ -215,10 +222,12 @@ object Detailer {
         settings: Settings = Settings(),
         /** ⭐ Told how many parts were left as they were ([zoomRect] returned null). */
         onSkipped: (Int) -> Unit = {},
+        /** ⭐ Told as each part's redraw begins: which, of how many. */
+        onPart: (Int, Int) -> Unit = { _, _ -> },
     ): Bitmap {
         var cur = img
         var skipped = 0
-        for (b in boxes) {
+        for ((i, b) in boxes.withIndex()) {
             val r = grown(b, cur.width, cur.height, settings.pad)
             val mask = Bitmap.createBitmap(cur.width, cur.height, Bitmap.Config.ARGB_8888)
             Canvas(mask).apply {
@@ -238,6 +247,7 @@ object Detailer {
                 continue
             }
             val cut = MaskCropNode.Cut(InpaintPixels.cut(cur, rect, patchW, patchH), InpaintPixels.cut(mask, rect, patchW, patchH), rect)
+            onPart(i + 1, boxes.size)
             val drawn = render(ImageStore.encodePng(cut.image), ImageStore.encodePng(cut.mask))
             debugSink?.let { it("cut", cut.image); it("mask", cut.mask); it("drawn", drawn) }
             // ⭐ The edge tone always (the user's call, 2026-10-17), after Match colours when that is on.

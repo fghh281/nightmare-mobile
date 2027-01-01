@@ -10,6 +10,8 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import com.abrah.nightmare.FastIdle
 import com.abrah.nightmare.Graph
@@ -32,6 +34,7 @@ import kotlinx.coroutines.job
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -54,6 +57,8 @@ class ViewerLooksTest {
 
     private fun picture(px: Int, color: Int) = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888).also { it.eraseColor(color) }
 
+    private val said = mutableListOf<String>()
+
     private inner class Phone : PostLooks.Host {
         override var canvas by mutableStateOf(
             CanvasState(
@@ -71,7 +76,7 @@ class ViewerLooksTest {
         val memory = HashMap(disk)
         var gate: CompletableDeferred<Unit>? = null
         override fun model(upscaler: String) = upscaler
-        override fun ready(params: Map<String, String>) = true
+        override fun ready(params: Map<String, String>, original: com.abrah.nightmare.Look) = true
         override fun ranWith(imageId: String, nodeId: String): Map<String, String>? = null
         override fun show(nodeId: String, looks: Looks) {
             canvas = canvas.showing(nodeId, looks)
@@ -84,7 +89,7 @@ class ViewerLooksTest {
             gate?.await()
             return picture(src.width * (if (params[MediaOutputNode.SCALE] == "4") 4 else 2), android.graphics.Color.rgb(40, 160, 90))
         }
-        override fun failed(why: Throwable) = throw why
+        override fun failed(why: Throwable) { if (why !is PostLooks.Failed) throw why }
     }
 
     private val phone = Phone()
@@ -92,7 +97,7 @@ class ViewerLooksTest {
 
     private fun upscaled(scale: String) = rule.runOnUiThread {
         phone.canvas = phone.canvas.setParams("out", mapOf(MediaOutputNode.UPSCALE to "true", MediaOutputNode.SCALE to scale))
-        post.sync("out")
+        post.enlarge("out")
     }
 
     /**
@@ -107,10 +112,9 @@ class ViewerLooksTest {
             NightmareTheme(darkTheme = true) {
                 CanvasScreen(
                     // ⚠ Fixed: the bar behind the viewer shows it faintly, and every release changed both pictures.
-                    version = "0.0.0",
                     state = phone.canvas, types = NODE_TYPES, status = emptyMap(), busy = false, image = null,
                     imageFor = { phone.memory[it]?.asImageBitmap() }, onGesture = {}, onRun = {}, onBack = {},
-                    onEdit = { f -> phone.canvas = f(phone.canvas) }, postLooks = post,
+                    onEdit = { f -> phone.canvas = f(phone.canvas) }, postLooks = post, onUpscaleNode = {}, onDisabledAction = { said += it },
                 )
             }
         }
@@ -167,6 +171,100 @@ class ViewerLooksTest {
         looks(3)
         rule.waitForIdle()
         on(2, 256)
+    }
+
+    /**
+     * What is kept round the picture: its place on the screen follows from it ([ViewerBands.room]). ⚠ The strip's height and top, not its
+     * width: sideways it is empty while the enlargement runs, and an empty one is 0 wide.
+     */
+    private fun place(): List<Float> = listOf("viewer-bottom", "viewer-actions").flatMap { tag ->
+        rule.onAllNodes(androidx.compose.ui.test.hasTestTag(tag), useUnmergedTree = true).fetchSemanticsNodes().flatMap { n ->
+            assertTrue("$tag has room", n.size.height > 0)
+            listOf(n.positionInRoot.y, n.size.height.toFloat()) + if (tag == "viewer-actions") listOf(n.positionInRoot.x, n.size.width.toFloat()) else emptyList()
+        }
+    }.also { assertTrue("something was measured", it.isNotEmpty()) }
+    private fun text(id: Int) = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>().getString(id)
+
+    /** ⭐ Opened while it is being enlarged (Abraham, 2026-12-31): it stays open and in its place, and the enlarged one comes in by itself. */
+    @Test
+    fun openedDuringTheUpscaleTheEnlargedPictureComesIn() {
+        phone.gate = CompletableDeferred()
+        upscaled("4")
+        open()
+        val was = place()
+        for (name in listOf(com.abrah.nightmare.R.string.picture_cd_clear_picture, com.abrah.nightmare.R.string.results_cd_upscale_picture))
+            rule.onNode(androidx.compose.ui.test.hasContentDescription(text(name))).assertDoesNotExist()
+        val refused = rule.onAllNodes(androidx.compose.ui.test.hasContentDescription(text(com.abrah.nightmare.R.string.run_already_running)))
+        for (i in 0..1) refused[i].performClick()
+        assertEquals("the bin and Upscale say why", List(2) { text(com.abrah.nightmare.R.string.run_already_running) }, said)
+        rule.runOnUiThread { phone.gate!!.complete(Unit) }
+        looks(2)
+        rule.waitForIdle()
+        on(1, 256)
+        assertEquals(was, place())
+    }
+
+    /** ⚠ …and when it fails or is stopped, the picture that was there stays, open and in its place. */
+    @Test
+    fun anUpscaleThatEndsWithoutAPictureLeavesTheViewerAlone() {
+        for (why in listOf(PostLooks.Failed("no memory"), PostLooks.Cancelled())) {
+            phone.gate = CompletableDeferred()
+            upscaled("4")
+            if (phone.canvas.viewing == null) open()
+            val was = place()
+            rule.runOnUiThread { phone.gate!!.completeExceptionally(why) }
+            rule.waitUntil(5_000) { scope.coroutineContext.job.children.none() }
+            rule.waitForIdle()
+            assertNull(post.upscalingNode)
+            assertEquals("base", phone.canvas.viewing)
+            assertEquals(was, place())
+        }
+    }
+
+    /** ⭐ …and with the phone on its side, where the strip stands between the two columns: its place tells their widths too. */
+    @Test @Config(qualifiers = "w891dp-h411dp-land-xhdpi")
+    fun openedDuringTheUpscaleSideways() = openedDuringTheUpscaleTheEnlargedPictureComesIn()
+
+    @Test @Config(qualifiers = "w891dp-h411dp-land-xhdpi")
+    fun anUpscaleThatEndsWithoutAPictureSideways() = anUpscaleThatEndsWithoutAPictureLeavesTheViewerAlone()
+
+    /** ⭐ The save icon works on the page too while the picture is being enlarged, on the picture that is there; the rest of its row waits. */
+    @Test
+    fun theSaveIconOnThePageWorksDuringTheUpscale() {
+        val kept = androidx.compose.runtime.mutableStateListOf<String>()
+        var run by mutableStateOf(RunLogState())
+        rule.setContent {
+            NightmareTheme(darkTheme = true) {
+                CanvasScreen(
+                    state = phone.canvas, types = NODE_TYPES, status = emptyMap(), busy = run.running, image = null, imageFor = { phone.memory[it]?.asImageBitmap() },
+                    onGesture = {}, onRun = {}, onBack = {}, onEdit = { f -> phone.canvas = f(phone.canvas) }, postLooks = post, onUpscaleNode = {},
+                    onKeepImage = { kept += it }, isKept = { it in kept }, runLog = run, mainView = com.abrah.nightmare.MainView.NODES, nodesVertical = true,
+                )
+            }
+        }
+        rule.waitForIdle()
+        fun icon(id: Int) = rule.onAllNodes(androidx.compose.ui.test.hasContentDescription(text(id)))
+        val save = com.abrah.nightmare.R.string.picture_cd_keep_picture
+        val others = listOf(com.abrah.nightmare.R.string.picture_cd_clear_picture, com.abrah.nightmare.R.string.picture_cd_share_picture, com.abrah.nightmare.R.string.picture_cd_save_picture)
+        icon(save)[0].performScrollTo()
+        val was = icon(save)[0].fetchSemanticsNode().boundsInRoot
+        for (o in others) assertEquals(1, icon(o).fetchSemanticsNodes().size)
+        phone.gate = CompletableDeferred()
+        rule.runOnUiThread { run = RunLogState(startedAtMs = android.os.SystemClock.elapsedRealtime().coerceAtLeast(1), now = "RealESRGAN") }
+        upscaled("4")
+        rule.waitForIdle()
+        assertEquals("out", post.upscalingNode)
+        for (o in others) assertEquals("at rest", 0, icon(o).fetchSemanticsNodes().size)
+        assertEquals("nothing moved", was, icon(save)[0].fetchSemanticsNode().boundsInRoot)
+        icon(save)[0].performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("base"), kept.toList())
+        assertEquals("its tick, at once", 1, icon(com.abrah.nightmare.R.string.picture_cd_kept).fetchSemanticsNodes().size)
+        rule.runOnUiThread { phone.gate!!.complete(Unit); run = RunLogState() }
+        looks(2)
+        rule.waitForIdle()
+        assertEquals("the enlarged one is another picture, not kept yet", 1, icon(save).fetchSemanticsNodes().size)
+        assertEquals(listOf("base"), kept.toList())
     }
 
     /** One picture and nothing tried on it: the whole picture closes, as ever. */

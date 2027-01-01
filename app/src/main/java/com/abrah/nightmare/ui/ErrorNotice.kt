@@ -13,7 +13,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -76,8 +75,11 @@ fun ErrorNotice(
     reportable: Boolean = false,
     /** ⭐ A ✕ after the share icon (the user, 2026-10-09) — only where the error can be cleared. */
     onClose: (() -> Unit)? = null,
+    /** ⭐ The failure's own report, in place of the app's general one: the same icon. */
+    log: (() -> String)? = null,
 ) {
-    val report = LocalErrorReport.current.takeIf { reportable }
+    val general = LocalErrorReport.current.takeIf { reportable }
+    val report: ((String) -> String)? = log?.let { l -> { _ -> l() } } ?: general
     var shown by remember { mutableStateOf<String?>(null) }
     Row(
         modifier
@@ -124,6 +126,42 @@ fun ErrorNotice(
     }
 }
 
+/** ⭐ The newest failure that no screen shows by itself ([com.abrah.nightmare.HarnessViewModel.failed]). [of]: the action; [log]: its own report, else the general one. */
+class Failure(val of: String, val text: String, val log: String? = null) {
+    companion object {
+        /** [of] a download or an import, which Models says in its own box too. */
+        const val MODELS = "models"
+    }
+}
+
+/** The [Failure] [now], and its ✕. */
+class FailureNow(
+    val now: Failure?,
+    /** ⭐ For what a screen does by itself: the action, its words, the reason ([com.abrah.nightmare.HarnessViewModel.failed]). */
+    val failed: (of: String, text: String, why: Throwable) -> Unit = { _, _, _ -> },
+    /** ⭐ That action worked: what it said before goes. */
+    val worked: (of: String) -> Unit = {},
+    val dismiss: () -> Unit,
+)
+
+val LocalFailure = androidx.compose.runtime.compositionLocalOf<FailureNow?> { null }
+
+/** ⭐ That failure where the person is, with the share icon (Abraham, 2026-12-31: "Why error but no log share?"): a toast cannot hold one. [of]: only that action's. */
+@Composable
+fun FailureNotice(modifier: Modifier = Modifier, of: String? = null) {
+    val here = LocalFailure.current ?: return
+    val f = here.now?.takeIf { of == null || it.of == of } ?: return
+    ErrorNotice(f.text, modifier, reportable = true, onClose = here.dismiss, log = f.log?.let { l -> { l } })
+}
+
+/** ⭐ Hands a report on: this window's Share and the Run bar's own ([com.abrah.nightmare.canvas.RunBar]). */
+internal fun shareReport(ctx: android.content.Context, text: String, kind: com.abrah.nightmare.ErrorReport.Kind) {
+    runCatching { com.abrah.nightmare.Share.report(ctx, text, kind) }
+}
+
+/** ⭐ A report with [more] under it, as its window shows it and as it is shared. */
+internal fun withMore(text: String, more: String?): String = if (more == null) text else text.trimEnd() + "\n\n" + more
+
 /**
  * ⭐⭐ The report, in full, BEFORE it leaves the phone — the user's call: it is
  * shown, then Copy or Share. Same shape as [CrashNotice]'s trace: monospaced,
@@ -132,7 +170,7 @@ fun ErrorNotice(
  */
 @Composable
 fun ErrorDetails(
-    text: String,
+    report: String,
     /** ⭐ Names the shared file, and the window unless [title] does. No default: a good run's log was shared as an error (1.6.489). */
     kind: com.abrah.nightmare.ErrorReport.Kind,
     onDismiss: () -> Unit,
@@ -140,10 +178,16 @@ fun ErrorDetails(
     onDiagnose: (() -> Unit)? = null,
     /** ⭐ "Full log" for a run that did not fail (the user, 2026-12-19: "Error details" on a good run misleads). */
     title: Int = if (kind == com.abrah.nightmare.ErrorReport.Kind.LOG) R.string.full_log else R.string.err_details,
+    /** ⭐ Lines a tick, on by default, puts under [report] ([moreLabel]): what is seen is what Share and Copy hand on. */
+    more: String? = null,
+    moreLabel: Int = 0,
 ) {
+    var added by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(true) }
+    val text = withMore(report, more?.takeIf { added })
     val ctx = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    AlertDialog(
+    StudioDialog(
+        ownScroll = true,
         onDismissRequest = onDismiss,
         title = { Text(stringResource(title)) },
         text = {
@@ -163,6 +207,7 @@ fun ErrorDetails(
                         Text(stringResource(R.string.diagnose))
                     }
                 }
+                if (more != null) TickRow(stringResource(moreLabel), added) { added = it }
                 Text(
                     text,
                     style = NoteTextStyle,
@@ -179,7 +224,7 @@ fun ErrorDetails(
             DialogButtonStack {
                 val wide = Modifier.fillMaxWidth()
                 StudioButton(onClick = {
-                    runCatching { com.abrah.nightmare.Share.report(ctx, text, kind) }
+                    shareReport(ctx, text, kind)
                     onDismiss()
                 }, modifier = wide) { Text(stringResource(R.string.err_share)) }
                 StudioOutlinedButton(onClick = { clipboard.setText(AnnotatedString(text)) }, modifier = wide) {

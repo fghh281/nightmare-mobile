@@ -10,10 +10,10 @@ Beyond the catalogue, you can use models you converted or downloaded yourself.
 **Mr.J's models:** the **Mr.J** tab in Models lists the checkpoints Mr.J (the author of Fancy AI) publishes for phone
 NPUs on [his Hugging Face](https://huggingface.co/Mr-J-369): DiT models as Q4_0 GGUF (FLUX.2 Klein, Krea 2, Z-Image,
 MOSS-Image, Anima, FLUX.1), SD 1.5 and SDXL builds and upscalers. The list is read from his account once and kept;
-**Refresh** fetches it again, and his new uploads then sort to the top of **Newest**. Search by name, pick a kind
-(a DiT family, SD 1.5, SDXL, Upscalers), show only installed or not installed ones, and sort by newest, name, kind or
-size. **Fits this phone** (on by default) hides only builds sure not to run on your chip; a model that may not run on
-your phone says so, and you can still install it. Each model gets the build made for your chip; his SDXL builds for
+**Refresh** fetches it again, and his new uploads then come first. Search by name, or pick a **Family**
+(a DiT family, SD 1.5, SDXL, Upscalers), and sort by newest, name or smallest first beside the first heading.
+**Not for this phone**, folded away at the bottom, holds the builds that are not made for your chip and the ones that probably will not run on your phone.
+You can still download those, after a question. A model the app cannot judge stays in the list and says so. Each model gets the build made for your chip; his SDXL builds for
 the 8s Gen 3 class run on every Snapdragon from the 8 Gen 2 and the 8s Gen 3 on, and a repository holding several
 models lists each one. **Download** installs one as an import, and it then shows in its family. Models with adult names are listed only with **Show mature content** on.
 
@@ -22,6 +22,7 @@ models lists each one. **Download** installs one as an import, and it then shows
 `.zip`, a checkpoint `.safetensors` or `.gguf` (and which model it is for), an upscaler `.bin`, an
 ESRGAN upscaler `.pth` or `.safetensors` (it lands under Upscalers), or a music model (an ACE-Step 1.5 or YuE2 `.gguf`, it lands under Music).
 **Find a model on CivitAI** in the same window searches for Anima, FLUX.2 Klein, Z-Image and Krea 2 checkpoints, then downloads and imports the one you pick.
+While it imports, a line on Models names the file, with **Cancel**, and a message says when it is done or why it was refused.
 It asks only when a checkpoint does not say which model it was made for. A LoRA or an embedding
 picked by mistake is named, with where to add it instead.
 
@@ -42,7 +43,8 @@ cannot be used directly. It has to be converted first. Two ways:
   **512 x 768** or **768 x 512** ticked offers those sizes; one with **231-token prompts** ticked
   (npuforge 1.0.13) reads prompts up to 231 tokens at 512 x 512, where the counter beside the prompt
   shows `/231`. That longer graph is about 0.7 s slower per picture; the other sizes read 77 tokens.
-- **A zip made for LocalDream**: converted models shared for LocalDream import unchanged.
+- **A zip made for LocalDream**: converted models shared for LocalDream import unchanged. Its SD 1.5 models for the CPU and GPU
+  (`unet.mnn` in the zip) import too, on every phone, and draw up to 512 x 512.
 
 Import the `.zip` with **+** (above). The app reads which family it is from the files inside.
 
@@ -75,8 +77,10 @@ Anima file from CivitAI), then the ones converted for the NPU (zip).
 - **MOSS-Image** uses the text encoder, VAE and tokenizer of the MOSS-Image you have installed, so
   an import costs only its own weights (without one, it downloads its own 5.6 GB). An import gets
   the built-in's **speed-up** too (the same LoRA, read from the installed MOSS-Image: 4 steps, or 8
-  with the 6 to 8 steps one, at CFG 1), shown as a badge on its card. Switch it off with **⋮ → Speed-up**
-  for a fine-tune that wants its own steps: it then starts at 25 steps and CFG 3. A "Turbo" or
+  with the 6 to 8 steps one, at CFG 1), shown as a badge on its card. Switch it off with **Speed-up** under the Image node's LoRAs, or **⋮ → Speed-up** on its card,
+  for a fine-tune that wants its own steps: it then starts at 25 steps and CFG 3. The speed-up also stays out by itself
+  while you use a speed-up LoRA of your own (told by its name: DMD, Turbo, or a number of steps) or set CFG above 1; the line under the
+  switch says so. A "Turbo" or
   "8 step" file has the speed-up built in, so it never takes it twice (the app reads that from the
   file's name) and starts at 8 steps and CFG 1. A 16-bit file that stops importing part way says
   how much of it arrived: it is usually still downloading. A Q4_0 `.gguf` such as molbal's *MOSS Image Turbo GGUF* has the 8-step speed-up
@@ -86,6 +90,10 @@ Anima file from CivitAI), then the ones converted for the NPU (zip).
   and CFG 1, as the distilled Klein does.
 - **Qwen Image 2.1** gets its own copy of Qwen's text encoder, vision encoder and VAE (6.6 GB), copied from the
   built-in if you have it. An original Qwen-Image or Qwen-Image-Edit file is a different model and is refused.
+
+**Your own starting settings:** set the steps, CFG, scheduler and prompts you like for an imported model, then tap **Save as this
+model's defaults** under **Scheduler, seed and CFG** on the Image node. Choosing that model offers them from then on, also with the
+MOSS-Image speed-up on.
 
 !!! example "Example: Moody Moss Mix (25 steps)"
     On its CivitAI page pick the **fp8** file (*V1.0 25 STEPS CFG3*, about 4.8 GB); the int8 one imports too.

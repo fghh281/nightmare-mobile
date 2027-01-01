@@ -38,7 +38,7 @@ object PoseDetector {
      * export — linked, not re-hosted. ⚠⚠ Never the 5.3 MB int8 sibling: it runs
      * and returns zero detections on every photo (DreamUI, measured).
      */
-    const val URL = "https://huggingface.co/Xenova/movenet-multipose-lightning/resolve/main/onnx/model.onnx"
+    const val URL = "https://huggingface.co/Xenova/movenet-multipose-lightning/resolve/8506174df310cf154b97352afa98d1ea4b1e4b47/onnx/model.onnx"
 
     /** ⚠ Exact, as DreamUI checked it: an upstream change fails loudly. */
     const val BYTES = 19_049_169L
@@ -103,6 +103,7 @@ object PoseDetector {
 
     @Synchronized
     private fun model(context: Context): PoseModel? {
+        com.abrah.nightmare.LastUse.mark(context, ID)
         model?.let { return it }
         return PoseModel.open(context).also { model = it }
     }

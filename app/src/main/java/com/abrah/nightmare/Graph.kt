@@ -122,6 +122,18 @@ sealed interface Value {
     }
 
     /**
+     * ⭐⭐ A 3D object: a GLB on disk, plus one picture to look at. ⚠ As [Video], a file and never its numbers in memory:
+     * [path] is what is turned, saved, shared and kept, and [posterId] stands for it wherever a picture is drawn.
+     */
+    data class Object(val path: String, val triangles: Int, val w: Int, val h: Int, val posterId: String) : Value {
+        override fun address() = path.substringAfterLast('/')
+        override fun describe() = "3D object, $triangles triangles"
+
+        /** ⚠ Valid only while the store still holds it, like any [Image]. */
+        val poster get() = Image(posterId, w, h)
+    }
+
+    /**
      * ⭐⭐ What a person typed: positive and negative, as TEXT.
      *
      * ⚠⚠ **Not a conditioning, and that is the whole point**
@@ -198,6 +210,14 @@ sealed interface Value {
 fun Value.previewImage(): Value.Image? = when (this) {
     is Value.Image -> this
     is Value.Video -> poster
+    is Value.Object -> poster
+    else -> null
+}
+
+/** ⭐ The file behind [previewImage] that is played or turned, saved and shared in its place; null for a picture, a one-frame clip included. */
+fun Value.fileBehind(): String? = when (this) {
+    is Value.Video -> path.takeIf { !isStill }
+    is Value.Object -> path
     else -> null
 }
 
@@ -287,6 +307,10 @@ data class ContextKey(
     val ownEngine: Boolean = false,
     /** ⭐ This render is steered by a depth picture ([AnimaControl]): the engine takes the weights for it at launch. */
     val control: Boolean = false,
+    /** ⭐ …or by Anima's small nets ([AnimaNets]: which are in the file it is launched with, 0 for none). Never both at one launch. */
+    val nets: Int = 0,
+    /** ⭐ Klein 9B below the 16 GB class, text to image up to 1024x1024 or a small edit ([memoryBudget] tells them apart), and the Krea edits: the runs that may use smaller parts ([DitMemoryPlan.smallParts]). */
+    val smallParts: Boolean = false,
 ) {
     /**
      * ⭐ The clip this launch is for: a Wan clip streams when little memory is free AT LAUNCH ([DitMemoryPlan.footprint]).
@@ -299,7 +323,8 @@ data class ContextKey(
         (if (npu) " (NPU)" else "") + (flowShift?.let { " (shift $it)" } ?: "") + (if (plainStart) " (image to image)" else "") +
         (when (snapRef) { 0 -> ""; 1 -> if (snapRefStyle) " (SnapRef, style)" else " (SnapRef)"; else -> " (SnapRef, $snapRef characters)" }) +
         (snapRefStrength?.let { " (reference strength $it)" } ?: "") +
-        (if (ownEngine) " (own engine)" else "") + (if (control) " (ControlNet)" else "")
+        (if (ownEngine) " (own engine)" else "") + (if (control) " (ControlNet)" else "") + (when (nets) { 0 -> ""; AnimaNets.SCENE -> " (Inpaint fix)"; AnimaNets.POSE -> " (Pose)"; else -> " (Inpaint fix, Pose)" }) +
+        (if (smallParts) " (small parts)" else "")
 }
 
 /**
@@ -670,7 +695,7 @@ fun nodeNameOf(node: Node, types: Map<String, NodeType> = NODE_TYPES): NodeName 
         // ([SdSampler.jobFor]). The family is the half a person can also read
         // off the checkpoint field, so it is the half that gives way.
         NodeName(sampler.jobFor(node), sampler.family.label)
-    } else if (type != null && node.type in VIDEO_SAMPLER_TYPES && isAutoNodeId(node.id, types)) {
+    } else if (type != null && node.type in FILE_MAKER_TYPES && isAutoNodeId(node.id, types)) {
         // ⭐ The video, H3 and Music nodes the same: "Text to video", not "video" (2026-12-29). Their titles carry no family.
         NodeName(title, null)
     } else {
@@ -724,6 +749,9 @@ val SAMPLER_TYPES = IMAGE_SAMPLER_TYPES + setOf("nd.sample") + WAN_TYPES
 // picture post-processing either (the user, 2026-12-09: "dont show post process step for music").
 val VIDEO_SAMPLER_TYPES = setOf("nd.sample", "music.sample") + WAN_TYPES
 
+/** ⭐ [VIDEO_SAMPLER_TYPES] and Image to 3D ([com.abrah.nightmare.three.ObjectNode]): what is made is a file, no picture to enlarge or colour. */
+val FILE_MAKER_TYPES = VIDEO_SAMPLER_TYPES + "object.sample"
+
 /**
  * ⭐ Every node that FRAMES a picture it was given — every image sampler and
  * the video one.
@@ -772,7 +800,7 @@ fun isSampler(type: String): Boolean = type in SAMPLER_TYPES
  * its 0 stayed 0 and the executor's cache handed back the last song at once, "repeats like a locked seed" (Telegram
  * Saved #8970, #9035).
  */
-val ROLLED_SEED_TYPES: Set<String> = SAMPLER_TYPES + "music.sample"
+val ROLLED_SEED_TYPES: Set<String> = SAMPLER_TYPES + "music.sample" + "object.sample"
 
 /**
  * ⭐⭐ The seed a sampler sends for the text on its node. ⚠⚠ Audit A03-6 + A07-5: read with `toIntOrNull`, a seed of
@@ -935,11 +963,6 @@ data class Graph(val nodes: List<Node>) {
         if (drop.isEmpty()) n else n.copy(params = n.params - drop.toSet())
     })
 
-    /** ⭐ The crop a side picture wired into [port] carries on its node: the ControlNet four, or a reference's. */
-    private fun sideCropParams(port: String): List<String> =
-        if (port == SdSampler.CONTROL) listOf(SdSampler.CTL_X, SdSampler.CTL_Y, SdSampler.CTL_W, SdSampler.CTL_H)
-        else SnapRef.cropParams(port)
-
     /**
      * ⭐⭐ The ONE place a framing and a painting are forgotten — for every node
      * [which] selects that holds one.
@@ -949,22 +972,8 @@ data class Graph(val nodes: List<Node>) {
      * inpaint rewired from a photo to a generate node kept the mask painted on the
      * photo — it looked inherited from the new source (reported 2026-09-17).
      */
-    private fun forgettingPictureWork(which: (String) -> Boolean): Graph {
-        val framing = setOf("x", "y", "w", "h", CropNode.LOCKED, FITTED_TO)
-        return copy(nodes = nodes.map { n ->
-            if (!which(n.id)) n else {
-                var drop = emptySet<String>()
-                if (n.type in FRAMES_PICTURE_TYPES) drop = drop + framing
-                // ⚠ …and the placed OBJECTS: they sat on the old picture
-                // (reported 2026-09-23 — a new photo kept the old objects).
-                // ⚠ Review canvas-and-mask-1: the mask PICTURE too (GitHub #179): it was picked for the old photo, and Run
-                // stretched it over the new one with nothing on the Mask tile to say so (the owner's call, 2026-12-24).
-                if (n.type in PAINTS_PICTURE_TYPES) drop = drop + MaskNode.OPS + MaskNode.PAINTED_ON + AddObjects.PARAM + AddObjects.ORIGINAL +
-                    SdSampler.MASK_IMAGE
-                if (drop.isEmpty()) n else n.copy(params = n.params - drop)
-            }
-        })
-    }
+    private fun forgettingPictureWork(which: (String) -> Boolean): Graph =
+        copy(nodes = nodes.map { n -> if (which(n.id)) n.withoutPictureWork() else n })
 
     /**
      * Remove a node, and every wire that pointed at it.
@@ -1196,3 +1205,31 @@ fun topoSort(graph: Graph): Order {
     }
     return Order.Ok(out)
 }
+
+/** ⭐ The framing and the painting made on THIS node's picture, gone ([Graph.forgettingPictureWork] says when). */
+private fun Node.withoutPictureWork(): Node {
+    var drop = emptySet<String>()
+    if (type in FRAMES_PICTURE_TYPES) drop = drop + setOf("x", "y", "w", "h", CropNode.LOCKED, FITTED_TO)
+    // ⚠ …and the placed OBJECTS: they sat on the old picture
+    // (reported 2026-09-23 — a new photo kept the old objects).
+    // ⚠ Review canvas-and-mask-1: the mask PICTURE too (GitHub #179): it was picked for the old photo, and Run
+    // stretched it over the new one with nothing on the Mask tile to say so (the owner's call, 2026-12-24).
+    if (type in PAINTS_PICTURE_TYPES) drop = drop + MaskNode.OPS + MaskNode.PAINTED_ON + AddObjects.PARAM + AddObjects.ORIGINAL +
+        SdSampler.MASK_IMAGE
+    return if (params.keys.none { it in drop }) this else copy(params = params - drop)
+}
+
+/**
+ * ⭐ This node's copy, wired to nothing: its settings, and nothing that belongs to the pictures it read, the ControlNet's and the
+ * references' crops included. ⚠ The first wire into an empty port forgets nothing ([Graph.connected]), so the copy of a painted Inpaint
+ * repainted the first photo's place on whatever photo was wired next (walk 2026-12-30).
+ */
+internal fun Node.unwiredCopy(id: String): Node = withoutPictureWork().let { n ->
+    val crops = (SnapRef.PORTS + SdSampler.CONTROL).flatMap(::sideCropParams)
+    n.copy(id = id, inputs = emptyMap(), params = n.params - crops.toSet())
+}
+
+/** ⭐ The crop a side picture wired into [port] carries on its node: the ControlNet four, or a reference's. */
+private fun sideCropParams(port: String): List<String> =
+    if (port == SdSampler.CONTROL) listOf(SdSampler.CTL_X, SdSampler.CTL_Y, SdSampler.CTL_W, SdSampler.CTL_H)
+    else SnapRef.cropParams(port)

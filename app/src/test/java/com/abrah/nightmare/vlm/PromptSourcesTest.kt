@@ -50,6 +50,7 @@ class PromptSourcesTest {
         assertTrue("qwen_image_2_1" in ids(PromptSources.VL8B))
         assertTrue("qwen_image_2_1" in ids(PromptSources.VL8B_VISION))
         assertTrue("ideogram_4_turbo" in ids(PromptSources.VL8B_UNSLOTH))
+        assertTrue("ideogram_46_dev" in ids(PromptSources.VL8B_UNSLOTH))
         assertTrue("flux2_klein_9b" in ids(PromptSources.QWEN3_8B))
         assertTrue(ids(PromptSources.QWEN35_9B).containsAll(setOf("moss_image", "moss_image_4step", "moss_image_4step_fast", "moss_image_base", "moss_image_turbo")))
     }
@@ -368,6 +369,8 @@ class PromptSourcesTest {
     @Test
     fun aLargerContextAsksForMoreMemory() {
         assertEquals(PromptSources.needFree(shipped, true), PromptSources.needFree(shipped, true, PromptSources.CTX))
+        // ⭐ …and what the engine keeps of the Chat's beginning.
+        assertEquals(200L shl 20, PromptSources.needFree(shipped, true, keep = true) - PromptSources.needFree(shipped, true))
         // 4096 tokens of 147,456 bytes each.
         assertEquals(603_979_776L, PromptSources.needFree(shipped, true, 2 * PromptSources.CTX) - PromptSources.needFree(shipped, true))
     }

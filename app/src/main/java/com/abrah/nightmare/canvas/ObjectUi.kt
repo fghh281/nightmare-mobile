@@ -99,8 +99,7 @@ internal fun ObjectPlacer(
     val current by rememberUpdatedState(placing.obj)
     val change by rememberUpdatedState(onChange)
     val cutImage = remember(placing.cut) { placing.cut.asImageBitmap() }
-    val screenH = LocalConfiguration.current.screenHeightDp.dp
-    val cap = (screenH * HEIGHT_SHARE).coerceAtLeast(MIN_FRAME)
+    val cap = editorCap()
     BoxWithConstraints(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         val frameW = minOf(maxWidth, cap * aspect)
         Box(
@@ -186,7 +185,7 @@ internal fun ObjectChooser(
     var source by remember(uri) { mutableStateOf<Bitmap?>(null) }
     var failed by remember(uri) { mutableStateOf(false) }
     LaunchedEffect(uri) {
-        val b = withContext(Dispatchers.IO) { AddObjects.load(context, uri) }
+        val b = withContext(Dispatchers.IO) { AddObjects.loadOrRecord(context, uri) }
         if (b == null) failed = true else source = b
     }
     var mask by remember { mutableStateOf(MaskState()) }
@@ -199,6 +198,10 @@ internal fun ObjectChooser(
     // re-resolves (the resolve below reads the caches only).
     var warmed by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
+    // ⭐ Why a tap or a chip took nothing, as the Mask window says it.
+    var note by remember(uri) { mutableStateOf<String?>(null) }
+    // ⭐ …and why it broke, with its share.
+    var broke by remember(uri) { mutableStateOf<String?>(null) }
     val canTap = tapEnabled && Segmenter.installed
     val canPick = pickEnabled && Parser.installed
 
@@ -209,23 +212,29 @@ internal fun ObjectChooser(
             // with Auto mask on its chips pushed them off the bottom — where a
             // drag could not reach them, because the picture takes every drag for
             // the brush. Reported 2026-09-24.
-            Column(Modifier.fillMaxSize().padding(com.abrah.nightmare.ui.fullScreenDialogPadding()).padding(16.dp)) {
-                Column(
-                    Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            val sideways = com.abrah.nightmare.ui.shortWindow()
+            Column(Modifier.fillMaxSize().padding(com.abrah.nightmare.ui.fullScreenDialogPadding()).padding(horizontal = 16.dp, vertical = if (sideways) 8.dp else 16.dp)) {
+                SideRoom { seen -> Column(
+                    Modifier.weight(1f).then(seen).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text(stringResource(R.string.objects_choose), style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        stringResource(R.string.objects_choose_hint),
-                        style = NoteTextStyle,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    val head: @Composable () -> Unit = {
+                        Text(stringResource(R.string.objects_choose), style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            stringResource(R.string.objects_choose_hint),
+                            style = NoteTextStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     val src = source
+                    if (!sideways || src == null) head()
                     when {
-                        failed -> com.abrah.nightmare.ui.ErrorNotice(stringResource(R.string.objects_this_unreadable))
+                        failed -> com.abrah.nightmare.ui.ErrorNotice(stringResource(R.string.objects_this_unreadable), reportable = true)
                         src == null -> Text(stringResource(R.string.objects_opening_photo), style = NoteTextStyle)
-                        else -> {
+                        // ⭐ Sideways the photo left, its tools right ([SideBySide]); [chrome]: the padding and the pinned buttons.
+                        else -> SideBySide(12.dp, stacked = false, chrome = 88.dp) {
                             val image = remember(src) { src.asImageBitmap() }
+                            if (sideways) head()
                             val shown = remember(mask, warmed, src) {
                                 MaskTaps.resolve(mask, pick = { t -> Parser.cachedPick(src, t) }, subject = { com.abrah.nightmare.segment.SubjectMatte.cached(null, src) }) { x, y ->
                                     Segmenter.cached(src, x, y)?.candidates
@@ -239,14 +248,18 @@ internal fun ObjectChooser(
                                 onStroke = { s ->
                                     mask = mask.plus(if (tool == MaskTool.ERASE) MaskOp.Erase(s) else MaskOp.Stroke(s))
                                 },
+                                modifier = Modifier.sideFrame(),
                                 onTap = { x, y ->
                                     if (!busy) {
                                         busy = true
+                                        note = null
+                                        val before = mask.ops
                                         scope.launch {
-                                            val found = withContext(Dispatchers.Default) {
-                                                runCatching { Segmenter.segment(context, src, x, y) }.getOrNull()
+                                            val tapped = withContext(Dispatchers.Default) {
+                                                runCatching { MaskTaps.tapped(before, x, y) { u, v -> Segmenter.segment(context, src, u, v) } }
                                             }
-                                            if (found != null) mask = mask.plus(MaskOp.Tap(x, y, 0))
+                                            tapped.onFailure { note = context.getString(R.string.mask_pick_failed, it.message ?: it.javaClass.simpleName) }
+                                                .onSuccess { t -> if (t == null) note = context.getString(R.string.mask_tap_nothing) else mask = mask.copy(ops = t.on(mask.ops)) }
                                             busy = false
                                             warmed++
                                         }
@@ -295,15 +308,24 @@ internal fun ObjectChooser(
                                             selected = t.id in picked,
                                             enabled = !busy,
                                             onClick = {
+                                                note = null
+                                                broke = null
                                                 if (t.id in picked) {
                                                     mask = mask.copy(ops = mask.ops.filterNot { it is MaskOp.Pick && it.target == t.id })
                                                 } else {
                                                     busy = true
                                                     scope.launch {
-                                                        withContext(Dispatchers.Default) {
+                                                        val found = withContext(Dispatchers.Default) {
                                                             runCatching { Parser.pick(context, src, t.id) }
                                                         }
-                                                        mask = mask.plus(MaskOp.Pick(t.id))
+                                                        found.onFailure {
+                                                            com.abrah.nightmare.ErrorReport.record(it)
+                                                            broke = context.getString(R.string.mask_pick_failed, it.message ?: it.javaClass.simpleName)
+                                                        }
+                                                            .onSuccess {
+                                                                if (it == null) note = context.getString(R.string.mask_target_not_found, context.getString(t.labelRes))
+                                                                else mask = mask.plus(MaskOp.Pick(t.id))
+                                                            }
                                                         busy = false
                                                         warmed++
                                                     }
@@ -315,9 +337,11 @@ internal fun ObjectChooser(
                                 }
                             }
                             if (busy) Text(stringResource(R.string.objects_reading_photo), style = NoteTextStyle)
+                            else broke?.let { com.abrah.nightmare.ui.ErrorNotice(it, reportable = true) }
+                                ?: note?.let { Text(it, style = NoteTextStyle, color = MaterialTheme.colorScheme.error) }
                         }
                     }
-                }
+                } }
                 Row(
                     Modifier.fillMaxWidth().padding(top = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),

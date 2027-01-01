@@ -119,7 +119,7 @@ object ContentFilter {
      */
     fun screen(context: Context, images: ImageStore, v: Value): String? {
         if (!Prefs.contentFilter) return null
-        if (v !is Value.Image && v !is Value.Video) return null
+        if (v.previewImage() == null) return null
         if (!isInstalled(context)) {
             throw NeedsDownload(NeedsDownload.FILTER, "the content filter is on and needs its model ($LABEL)")
         }
@@ -129,18 +129,16 @@ object ContentFilter {
         val score = when (v) {
             is Value.Image -> scoreId(context, images, v.id)
             is Value.Video -> scoreClip(context, images, v)
+            is Value.Object -> scoreId(context, images, v.posterId)
             else -> null
-        } ?: return COULD_NOT_CHECK
-        return if (score > THRESHOLD) "the content filter hid this result (score %.2f)".format(score) else null
+        } ?: return context.getString(R.string.filter_could_not_check)
+        return if (score > THRESHOLD) context.getString(R.string.filter_hid, score) else null
     }
 
     /** ⭐ Scores by content address ([ImageStore]'s ids), so a picture the cache serves again is not scored twice. */
     private val scores = object : LinkedHashMap<String, Float>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Float>?) = size > 128
     }
-
-    /** ⚠ What [screen] answers when it could not look: the result is not shown, and nothing is cached as clean. */
-    internal const val COULD_NOT_CHECK = "the content filter could not check this result, so it is not shown"
 
     /** ⚠ Tests only: the model ([score]) and the clip reader ([readFrames]). */
     internal var scoreFn: (Context, Bitmap) -> Float? = { c, b -> score(c, b) }
@@ -210,6 +208,7 @@ object ContentFilter {
 
     @Synchronized
     private fun session(context: Context): OrtSession? {
+        com.abrah.nightmare.LastUse.mark(context, ID)
         session?.let { return it }
         if (!isInstalled(context)) return null
         return try {

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
@@ -42,7 +43,9 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.contentDescription
@@ -52,6 +55,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.unit.dp
 import com.abrah.nightmare.AppLanguage
 import com.abrah.nightmare.Prefs
+import kotlin.math.roundToInt
 
 /**
  * ⭐⭐ **Settings — a single page, on purpose.**
@@ -146,6 +150,8 @@ fun SettingsScreen(
     onApi: (Boolean) -> Unit = {},
     onRegenerateApiToken: () -> Unit = {},
     onApiCors: (Boolean) -> Unit = {},
+    /** ⭐ Reads the API's state again while its page is shown: its notification's Stop and a new Wi-Fi address change it behind this. */
+    onApiLook: (() -> Unit)? = null,
     /** ⭐ Allow access on the API's "Android is blocking the local network" notice. */
     onAllowLan: () -> Unit = {},
     /** ⭐ The view the app opens on, and the Nodes view's direction (the user's three views). */
@@ -155,6 +161,12 @@ fun SettingsScreen(
     onNodesVertical: (Boolean) -> Unit = {},
     hideChat: Boolean = false,
     onHideChat: (Boolean) -> Unit = {},
+    /** ⭐ The Default view's size, and its zoom mode; [onAdjustZoom] is told how far down the page's window the row stands, and [zoomRowAt] puts it back there. */
+    zoom: DefaultZoom = DefaultZoom.NORMAL,
+    onAdjustZoom: (rowAt: Int) -> Unit = {},
+    zoomRowAt: Int = 0,
+    /** ⭐ The same for the Advanced view's text size. */
+    onAdjustTextSize: (rowAt: Int) -> Unit = {},
     /** ⭐ The header's ☰ — the sidebar, from inside the sheet, as on Models / Flows / Results. */
     onMenu: (() -> Unit)? = null,
     onDownloadBase: (String) -> Unit = {},
@@ -273,21 +285,28 @@ fun SettingsScreen(
         // button was the last thing on the page and sat under the gesture bar.
         // ⚠ `fillMaxSize` is also the FIXED height a tabbed sheet needs
         // (`docs/UI.md` §8.11): each page scrolls, the sheet does not resize.
-        modifier.fillMaxSize().navigationBarsPadding().padding(16.dp),
+        // ⚠ No room of its own at the foot: each page pads its end by [LocalSheetTail], as the Models and Results lists do.
+        modifier.fillMaxSize().navigationBarsPadding().padding(start = 16.dp, top = if (shortWindow()) 4.dp else 16.dp, end = 16.dp),
     ) {
         // ⚠ No ✕: Settings is a pull-down sheet since 2026-09-26 ([PullDownSheet]).
         // ⭐ No ☰ of its own — the main bar's, in the sheet's gap, is the one (2026-10-10).
-        ScreenHeader(stringResource(R.string.settings), onClose = null, onMenu = null)
+        // ⭐ Sideways the title is on the tabs' line: two lines of heads took half the window (2026-12-29).
+        val sideways = shortWindow()
+        if (!sideways) ScreenHeader(stringResource(R.string.settings), onClose = null, onMenu = null)
         SwipeTabs(
             labels = pages.map { stringResource(it.label) },
-            modifier = Modifier.weight(1f).padding(top = 8.dp),
+            modifier = Modifier.weight(1f).padding(top = if (sideways) 0.dp else 8.dp),
             fillHeight = true,
+            head = if (!sideways) null else SheetHead(lead = {
+                Text(stringResource(R.string.settings), style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface)
+            }),
             initialPage = focus?.let { f -> pages.indexOf(f.page).takeIf { it >= 0 } } ?: initialPage,
         ) { index ->
         // ⭐ Named so a deep link ([SettingsFocus]) can scroll its section to the top.
         val pageScroll = rememberScrollState()
+        val window = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
         Column(
-            Modifier.fillMaxSize().verticalScroll(pageScroll).padding(top = 6.dp, bottom = 16.dp),
+            Modifier.fillMaxSize().onPlaced { window[0] = it }.verticalScroll(pageScroll).padding(top = 6.dp, bottom = maxOf(16.dp, LocalSheetTail.current)),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
         when (pages[index]) {
@@ -327,7 +346,7 @@ fun SettingsScreen(
                 AppLanguageCard()
                 StudioCard {
                     SectionHeading(stringResource(R.string.accent_title), stringResource(R.string.accent_note))
-                    AccentSwatches(accent, onAccent)
+                    AccentSwatches(accent, onAccent, byWallpaper = material3 && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S)
                     SwitchRow(
                         label = stringResource(R.string.material3_label),
                         hint = stringResource(R.string.material3_hint),
@@ -339,10 +358,13 @@ fun SettingsScreen(
                 // ⚠ Agent is not offered as the default — it needs a key first.
                 StudioCard {
                     SectionHeading(stringResource(R.string.views_title), stringResource(R.string.views_note))
-                    Row(Modifier.fillMaxWidth()) {
+                    // ⚠ Half the line each, and under each other where a name needs more: the Russian ones broke inside a word at 360dp.
+                    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val half = with(androidx.compose.ui.platform.LocalDensity.current) { (constraints.maxWidth / 2).toDp() }
+                    androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth()) {
                         for (v in listOf(com.abrah.nightmare.MainView.NODES, com.abrah.nightmare.MainView.GRAPH)) {
                             Row(
-                                Modifier.weight(1f).clickable { onDefaultView(v) },
+                                Modifier.widthIn(min = half).clickable { onDefaultView(v) },
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 RadioButton(selected = defaultView == v, onClick = { onDefaultView(v) })
@@ -353,11 +375,35 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    }
                     androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                     com.abrah.nightmare.canvas.BoolKnobRow(
                         stringResource(R.string.views_nodes_vertical), stringResource(R.string.views_nodes_vertical_hint),
                         nodesVertical, onNodesVertical,
                     )
+                    androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                    @Composable
+                    fun AdjustRow(name: Int, at: String, mine: SettingsFocus, onAdjust: (Int) -> Unit) {
+                        // ⭐ Its place in the page and its height, once laid out. ⚠ By the row, not the scroll: the phone may have been turned meanwhile.
+                        var row by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+                        if (focus == mine) androidx.compose.runtime.LaunchedEffect(row) {
+                            val (y, height) = row ?: return@LaunchedEffect
+                            val room = window[0]?.size?.height ?: return@LaunchedEffect
+                            pageScroll.scrollTo(y - if (zoomRowAt < room) zoomRowAt else room - height)
+                            onFocusShown()
+                        }
+                        ChooseRow(
+                            stringResource(name), at, stringResource(R.string.flows_open),
+                            Modifier.onGloballyPositioned { c ->
+                                val top = window[0]?.takeIf { it.isAttached }?.localPositionOf(c, androidx.compose.ui.geometry.Offset.Zero) ?: return@onGloballyPositioned
+                                row = top.y.roundToInt() + pageScroll.value to c.size.height
+                            },
+                            main = true,
+                        ) { onAdjust((row?.first ?: 0) - pageScroll.value) }
+                    }
+                    AdjustRow(R.string.zoom_adjust, com.abrah.nightmare.canvas.zoomName(zoom.among(zoomSteps(withColumns = nodesVertical && columnsFit()))), SettingsFocus.ZOOM, onAdjustZoom)
+                    androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                    AdjustRow(R.string.text_size_adjust, com.abrah.nightmare.canvas.textSizeName(com.abrah.nightmare.canvas.CanvasText.size), SettingsFocus.TEXT_SIZE, onAdjustTextSize)
                     androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                     com.abrah.nightmare.canvas.BoolKnobRow(
                         stringResource(R.string.views_hide_chat), stringResource(R.string.views_hide_chat_hint),
@@ -373,7 +419,7 @@ fun SettingsScreen(
                     }
                 }
         }
-        Page.PROMPTS -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Page.PROMPTS -> Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (tags != null) {
                 TagDictionaryCard(tags, tagProgress, onTagsEnabled, onDownloadTags, onCancelTags, onImportTags) { deletingTags = it }
             }
@@ -382,12 +428,9 @@ fun SettingsScreen(
                 // button (`docs/TRANSLATE.md`) — the SAME [ToolCard] the Models
                 // tab's Tools page draws, so a download here has its size, bar and
                 // Cancel (`docs/UI.md` §8.2).
-                Column(Modifier.fillMaxWidth().padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SettingsCard {
                     // ⚠ The two cards say nothing of their own: what they are is here, once.
-                    NameWithInfo(
-                        stringResource(R.string.translation_title), stringResource(R.string.translation_note) + " " + stringResource(R.string.translate_about),
-                        style = MaterialTheme.typography.labelLarge,
-                    )
+                    SectionHeading(stringResource(R.string.translation_title), stringResource(R.string.translation_note) + " " + stringResource(R.string.translate_about))
                     for ((source, row) in translateRows.orEmpty()) {
                         ToolCard(
                             row, installing, { onInstallTranslation(source) }, onCancelInstall,
@@ -399,7 +442,7 @@ fun SettingsScreen(
             // ⭐⭐ Embeddings — import / list / delete. ⚠ Null hides the
             // section, same convention as every optional slot on this page.
             if (onImportEmbedding != null) {
-                Column(Modifier.fillMaxWidth().padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     ImportCallout(
                         title = stringResource(R.string.embeddings_title),
                         body = stringResource(R.string.embeddings_body),
@@ -420,7 +463,7 @@ fun SettingsScreen(
                                 Column(Modifier.weight(1f)) {
                                     Text(row.name, style = MaterialTheme.typography.titleSmall)
                                     Text(
-                                        stringResource(R.string.installed_mb, row.bytes shr 20),
+                                        installedText(row.bytes),
                                         style = NoteTextStyle,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -436,18 +479,15 @@ fun SettingsScreen(
                 }
             }
         }
-        Page.MODELS -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Page.MODELS -> Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             // ⭐⭐⭐ **Where models live** ([com.abrah.nightmare.ModelStorage]) —
             // the user's ask, 2026-09-26: a folder a file picker can reach.
             // ⚠ Radios, the SAME [SourceRow] the download source below uses:
             // two places, one of them chosen.
             // ⚠⚠ All files access is asked only when `Download/` is PICKED,
             // never on opening this page — *"some users would be wary"*.
-            Column(
-                Modifier.fillMaxWidth().padding(top = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                NameWithInfo(stringResource(R.string.models_folder), stringResource(R.string.models_folder_note), style = MaterialTheme.typography.labelLarge)
+            SettingsCard {
+                SectionHeading(stringResource(R.string.models_folder), stringResource(R.string.models_folder_note))
                 val inDownload = modelsPlace == com.abrah.nightmare.ModelStorage.Place.DOWNLOAD
                 SourceRow(
                     label = stringResource(R.string.models_folder_app),
@@ -517,18 +557,15 @@ fun SettingsScreen(
             // checkpoint, the upscalers, the segmenter and the video weights at
             // once, and deliberately does NOT cover the DiT engine, which comes
             // from a GitHub release.
-            Column(
-                Modifier.fillMaxWidth().padding(top = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                NameWithInfo(stringResource(R.string.download_source), stringResource(R.string.download_source_note), style = MaterialTheme.typography.labelLarge)
+            SettingsCard {
+                SectionHeading(stringResource(R.string.download_source), stringResource(R.string.download_source_note))
                 // ⚠ Radios, not chips: the custom row owns a text field, which
                 // no chip can hold. Same three-way shape as the theme above.
                 val base = downloadBase
                 val isOrigin = base == Prefs.HF_ORIGIN
                 val isMirror = base == Prefs.HF_MIRROR
                 var custom by remember(base) {
-                    mutableStateOf(if (isOrigin || isMirror) "" else base)
+                    mutableStateOf(caretAtEnd(if (isOrigin || isMirror) "" else base))
                 }
                 // ⭐⭐ Custom is SELECTED on the tap, before any URL exists — Local Dream's way (the
                 // user, 2026-10-10: the radio "cant be selected"). It used to select only once a
@@ -540,7 +577,7 @@ fun SettingsScreen(
                 val focus = remember { androidx.compose.ui.focus.FocusRequester() }
                 val askLan = rememberLanAsk()
                 val commit = {
-                    val url = custom.trim()
+                    val url = Prefs.withScheme(custom.text)
                     if (url != base && com.abrah.nightmare.LocalNetwork.isLan(url)) askLan()
                     if (url.removePrefix("https://").removePrefix("http://").isNotBlank() && url != base) onDownloadBase(url)
                 }
@@ -562,7 +599,7 @@ fun SettingsScreen(
                     selected = customOn,
                     onSelect = {
                         customPicked = true
-                        if (custom.isBlank()) custom = "https://"
+                        if (custom.text.isBlank()) custom = caretAtEnd("https://")
                     },
                 ) {
                     androidx.compose.runtime.LaunchedEffect(customPicked) {
@@ -601,13 +638,11 @@ fun SettingsScreen(
                     pageScroll.scrollTo(y)
                     onFocusShown()
                 }
-                Column(
-                    Modifier.fillMaxWidth().padding(top = 16.dp)
-                        // The Models column starts at the scroll content's top, so its y is the scroll offset.
-                        .onGloballyPositioned { civitaiY = it.positionInParent().y.toInt() },
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                SettingsCard(
+                    // The Models column starts at the scroll content's top, so its y is the scroll offset.
+                    Modifier.onGloballyPositioned { civitaiY = it.positionInParent().y.toInt() },
                 ) {
-                    NameWithInfo(stringResource(R.string.lb_civitai_title), stringResource(R.string.lb_civitai_note), style = MaterialTheme.typography.labelLarge)
+                    SectionHeading(stringResource(R.string.lb_civitai_title), stringResource(R.string.lb_civitai_note))
                     CivitaiKeyField(civitaiKey, onCivitaiKey)
                     com.abrah.nightmare.canvas.BoolKnobRow(
                         stringResource(R.string.lb_mature), stringResource(R.string.lb_mature_hint),
@@ -624,7 +659,7 @@ fun SettingsScreen(
             // comes here for: it is picked on a node, so the picker sends them
             // here by name. An embedding is named in a prompt and needs no trip.
             if (onImportLora != null) {
-                Column(Modifier.fillMaxWidth().padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     ImportCallout(
                         title = stringResource(R.string.loras_title),
                         body = stringResource(R.string.loras_body),
@@ -665,7 +700,7 @@ fun SettingsScreen(
                     )
                 }
                 // ⭐ TG-046: the picture forming on the Output while a DiT model renders ([Prefs.ditLivePreview]).
-                LivePreviewCard()
+                LivePreviewCard(contentFilter)
                 // ⭐ What goes out with a shared picture (the user, 2026-11-14): the credit strip (on by default, a name
                 // optional) and its Info as the message text (off by default).
                 StudioCard {
@@ -729,7 +764,8 @@ fun SettingsScreen(
                             lowRam.heatPause, { onLowRam(Prefs.KEY_HEAT_PAUSE, it) },
                         )
                         // ⭐ Where it pauses: 40, 45 or 50 °C (the user, 2026-11-21), the inspector's own slider.
-                        if (lowRam.heatPause) {
+                        // ⚠ With the switch off too: a timed run of pictures always waits there ([com.abrah.nightmare.TimedRun]).
+                        run {
                             val ctx = androidx.compose.ui.platform.LocalContext.current
                             var at by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(Prefs.heatPauseAt) }
                             com.abrah.nightmare.canvas.SliderRow(
@@ -792,21 +828,26 @@ fun SettingsScreen(
                     }
                 }
         }
-        Page.ADVANCED -> Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Page.ADVANCED -> Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            // ⚠ Pulling down the notifications is no pause for the app, so nothing else tells this page.
+            if (api != null && onApiLook != null) {
+                val owner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+                androidx.compose.runtime.LaunchedEffect(owner) {
+                    while (true) {
+                        kotlinx.coroutines.delay(API_LOOK_MS)
+                        // ⚠ Not behind another app: the return to this one reads it anyway.
+                        if (owner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) onApiLook()
+                    }
+                }
+            }
             if (api != null) ApiSection(api, onApi, onRegenerateApiToken, onApiCors, onAllowLan)
             // ⭐⭐ **Clean temp files** — ported from upstream at the user's ask,
             // 2026-09-20. ⚠⚠ It SCANS first and shows the total, because the
             // honest question is "delete 3.4 GB?" and not "delete some files?".
             // ⚠ What it will and will not touch is [TempCleaner]'s whole
             // doc comment; the short version is in the confirm.
-            Column(
-                Modifier.fillMaxWidth().padding(top = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    stringResource(R.string.clean_temp_title),
-                    style = MaterialTheme.typography.labelLarge,
-                )
+            SettingsCard {
+                SectionHeading(stringResource(R.string.clean_temp_title))
                 Text(
                     stringResource(R.string.clean_temp_body),
                     style = NoteTextStyle,
@@ -836,7 +877,7 @@ fun SettingsScreen(
                 }
             }
             // ⭐⭐ **Free space** (`docs/ALPHA.md` §2, TG-023): the one place it is ([FreeSpaceSection]).
-            FreeSpaceSection(busy = installing, onFree = onCleanDuplicates, modifier = Modifier.padding(top = 16.dp))
+            FreeSpaceSection(busy = installing, onFree = onCleanDuplicates)
         }
         }
         }
@@ -868,7 +909,7 @@ fun SettingsScreen(
     }
 
     movePlan?.let { plan ->
-        androidx.compose.material3.AlertDialog(
+        StudioDialog(
             onDismissRequest = onDismissMove,
             title = { Text(stringResource(R.string.models_move_title)) },
             text = {
@@ -972,10 +1013,26 @@ private fun SourceRow(
     if (selected) content?.invoke()
 }
 
+/**
+ * ⭐ A group of settings on a [StudioCard], its words in the page's own colour. ⚠ The card's Surface makes everything in it
+ * [androidx.compose.material3.ColorScheme.onSurfaceVariant], so the names turned as grey as the notes under them.
+ */
+@Composable
+internal fun SettingsCard(modifier: Modifier = Modifier, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+    val ink = MaterialTheme.colorScheme.onSurface
+    StudioCard(modifier) {
+        androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides ink) { content() }
+    }
+}
+
 /** ⭐ A Settings section another screen links to: Settings opens on its [page], scrolled to it. */
 enum class SettingsFocus(internal val page: Page) {
     /** The CivitAI key, from the checkpoint browser (1.6.407). */
     CIVITAI_KEY(Page.MODELS),
+    /** The Default view's zoom, back from its mode. */
+    ZOOM(Page.APPEARANCE),
+    /** The Advanced view's text size, the same. */
+    TEXT_SIZE(Page.APPEARANCE),
 }
 
 /** ⭐ Settings' pages, in pill order — the five groups (2026-10-10). */
@@ -1007,32 +1064,35 @@ private fun RunSoundRow(label: String, key: String) {
         Prefs.setRunSoundUri(ctx, key, s)
         chosen = s
     }
-    Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f).padding(end = 8.dp)) {
-            Text(label, style = MaterialTheme.typography.labelLarge)
-            Text(
-                com.abrah.nightmare.RunAlert.nameOf(ctx, chosen),
-                style = NoteTextStyle,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        StudioTextButton(onClick = {
-            pick.launch(
-                android.content.Intent(android.media.RingtoneManager.ACTION_RINGTONE_PICKER)
-                    .putExtra(
-                        android.media.RingtoneManager.EXTRA_RINGTONE_TYPE,
-                        android.media.RingtoneManager.TYPE_NOTIFICATION or android.media.RingtoneManager.TYPE_ALARM,
-                    )
-                    .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
-                    .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
-                    .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TITLE, label)
-                    .putExtra(
-                        android.media.RingtoneManager.EXTRA_RINGTONE_EXISTING_URI,
-                        com.abrah.nightmare.RunAlert.soundFor(chosen),
-                    ),
-            )
-        }) { Text(stringResource(R.string.run_sound_choose)) }
+    ChooseRow(label, com.abrah.nightmare.RunAlert.nameOf(ctx, chosen), stringResource(R.string.run_sound_choose)) {
+        pick.launch(
+            android.content.Intent(android.media.RingtoneManager.ACTION_RINGTONE_PICKER)
+                .putExtra(
+                    android.media.RingtoneManager.EXTRA_RINGTONE_TYPE,
+                    android.media.RingtoneManager.TYPE_NOTIFICATION or android.media.RingtoneManager.TYPE_ALARM,
+                )
+                .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+                .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TITLE, label)
+                .putExtra(
+                    android.media.RingtoneManager.EXTRA_RINGTONE_EXISTING_URI,
+                    com.abrah.nightmare.RunAlert.soundFor(chosen),
+                ),
+        )
     }
+}
+
+/** ⭐ A setting that is chosen somewhere else: its name over what is chosen now, and the button that goes there. [main]: a row of its own among switches, its name as theirs ([SwitchRow]). */
+@Composable
+private fun ChooseRow(
+    label: String, now: String, button: String, modifier: Modifier = Modifier,
+    main: Boolean = false, onClick: () -> Unit,
+) = Row(modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.weight(1f).padding(end = 8.dp)) {
+        if (main) NameWithInfo(label, null) else Text(label, style = MaterialTheme.typography.labelLarge)
+        Text(now, style = NoteTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    StudioTextButton(onClick = onClick) { Text(button) }
 }
 
 /** ⚠ MB below a gigabyte, one decimal of GB above — the unit the Models tab uses. */
@@ -1114,7 +1174,7 @@ private fun ApiSection(
         )
     }
     if (rotating) {
-        androidx.compose.material3.AlertDialog(
+        StudioDialog(
             onDismissRequest = { rotating = false },
             title = { Text(stringResource(R.string.api_rotate_title)) },
             text = { Text(stringResource(R.string.api_rotate_body)) },
@@ -1230,8 +1290,8 @@ internal fun UpscalerChoiceSection(
     rows: List<UpscalerRow>,
     onChoose: (com.abrah.nightmare.UpscaleSlot, String) -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth().padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        NameWithInfo(stringResource(R.string.upscaler_choice_title), stringResource(R.string.upscaler_choice_note), style = MaterialTheme.typography.labelLarge)
+    SettingsCard {
+        SectionHeading(stringResource(R.string.upscaler_choice_title), stringResource(R.string.upscaler_choice_note))
         // ⭐ Realistic first, as the user names them ("Realistic and Anime").
         for (slot in listOf(com.abrah.nightmare.UpscaleSlot.REALISTIC, com.abrah.nightmare.UpscaleSlot.ANIME)) {
             val options = upscalerChoiceOptions(slot, rows)
@@ -1280,19 +1340,35 @@ private fun AppLanguageCard() {
     }
 }
 
+/** ⭐ "installed · 24 KB": most embeddings are under 1 MB and read "0 MB" ([com.abrah.nightmare.ModelInstaller.sizeText]'s rule). */
+@Composable
+internal fun installedText(bytes: Long): String =
+    if (bytes < 1L shl 20) stringResource(R.string.installed_kb, bytes shr 10) else stringResource(R.string.installed_mb, bytes shr 20)
+
+private const val API_LOOK_MS = 2_000L
+
+/** ⚠ With a plain text the caret stands at 0 once the app sets the focus: the address was typed in FRONT of "https://" (the prompt's and Save's fields had it too). */
+private fun caretAtEnd(text: String) =
+    androidx.compose.ui.text.input.TextFieldValue(text, androidx.compose.ui.text.TextRange(text.length))
+
 /** ⚠ Each language named in itself, never translated; null = the phone's ([R.string.language_system]). */
 private val APP_LANGUAGES =
     listOf("" to null, "en" to "English", "ru" to "Русский", "zh" to "中文", "ja" to "日本語", "ko" to "한국어")
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun AccentSwatches(accent: Prefs.Accent, onAccent: (Prefs.Accent) -> Unit) {
+private fun AccentSwatches(
+    accent: Prefs.Accent, onAccent: (Prefs.Accent) -> Unit,
+    /** ⭐ Material 3 style takes the wallpaper's colours whatever is picked here: dimmed, no tap. The pick is kept for when it is off. */
+    byWallpaper: Boolean = false,
+) {
+    val shown = if (byWallpaper) Prefs.Accent.WALLPAPER else accent
     val context = LocalContext.current
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val choices = Prefs.Accent.entries.filter {
         it != Prefs.Accent.WALLPAPER || android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
     }
-    androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth()) {
+    androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth().alpha(if (byWallpaper) 0.38f else 1f)) {
         for (a in choices) {
             // ⭐ The wallpaper swatch is its three colours swept round the circle, so it reads as "from the
             // wallpaper" rather than as one more colour.
@@ -1303,22 +1379,22 @@ private fun AccentSwatches(accent: Prefs.Accent, onAccent: (Prefs.Accent) -> Uni
             val name = stringResource(accentName(a))
             androidx.compose.foundation.layout.Box(
                 Modifier.size(48.dp)
-                    .selectable(selected = accent == a, role = androidx.compose.ui.semantics.Role.RadioButton, onClick = { onAccent(a) })
+                    .selectable(selected = shown == a, enabled = !byWallpaper, role = androidx.compose.ui.semantics.Role.RadioButton, onClick = { onAccent(a) })
                     .semantics { contentDescription = name },
                 contentAlignment = Alignment.Center,
             ) {
                 androidx.compose.foundation.layout.Box(
                     Modifier.size(36.dp)
                         .then(
-                            if (accent == a) Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, androidx.compose.foundation.shape.CircleShape)
+                            if (shown == a) Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, androidx.compose.foundation.shape.CircleShape)
                             else Modifier,
                         )
-                        .padding(if (accent == a) 4.dp else 0.dp)
+                        .padding(if (shown == a) 4.dp else 0.dp)
                         .clip(androidx.compose.foundation.shape.CircleShape)
                         .background(fill, androidx.compose.foundation.shape.CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (accent == a) {
+                    if (shown == a) {
                         androidx.compose.material3.Icon(
                             androidx.compose.material.icons.Icons.Filled.Check, contentDescription = null,
                             tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(18.dp),
@@ -1328,7 +1404,7 @@ private fun AccentSwatches(accent: Prefs.Accent, onAccent: (Prefs.Accent) -> Uni
             }
         }
     }
-    Text(stringResource(accentName(accent)), style = MaterialTheme.typography.bodyLarge)
+    Text(stringResource(accentName(shown)), style = MaterialTheme.typography.bodyLarge)
 }
 
 private fun accentName(a: Prefs.Accent): Int = when (a) {
@@ -1363,7 +1439,7 @@ private fun ShareNameField(name: String, onSave: (String) -> Unit) {
 
 /** ⭐ TG-046: show the picture forming while a DiT model renders ([Prefs.ditLivePreview]), on by default. */
 @Composable
-private fun LivePreviewCard() {
+private fun LivePreviewCard(contentFilter: Boolean) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var on by remember { mutableStateOf(Prefs.ditLivePreview) }
     StudioCard {
@@ -1371,8 +1447,11 @@ private fun LivePreviewCard() {
         SwitchRow(
             label = stringResource(R.string.live_preview_label),
             hint = stringResource(R.string.live_preview_note),
-            checked = on,
+            // ⚠ Unfinished frames are not checked, so the filter shows none: said here, and the pick is kept.
+            checked = on && !contentFilter,
             onChange = { v -> on = v; Prefs.setDitLivePreview(ctx, v) },
+            enabled = !contentFilter,
+            note = stringResource(R.string.live_preview_filtered).takeIf { contentFilter },
         )
     }
 }

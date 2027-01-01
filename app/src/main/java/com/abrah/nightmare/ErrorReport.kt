@@ -350,6 +350,7 @@ object ErrorReport {
                     "  decode check: " + listOfNotNull(f.run.decodeCheck, f.run.flatClip).joinToString("; ").ifEmpty { "nothing to redo" },
                 )
                 f.run.pictureTimes.forEach { appendLine("  picture times: $it") }
+                f.run.lowestFreeMb?.let { appendLine("  " + RunFacts.lowestWords(it)) }
                 appendLine()
             }
             appendLine("model: ${f.model ?: "none"}")
@@ -403,8 +404,66 @@ object ErrorReport {
         }
     }
 
+    /**
+     * ⭐⭐ The report of a prompt model that failed: the Chat, Enhance, Describe, the character swap ([com.abrah.nightmare.vlm.PromptModelLog],
+     * Abraham, 2026-12-31). [facts]: what it ran on; without them [e]'s own trace. [words]: the person's texts; [hidden]: a key, a server's name.
+     * ⚠⚠ None of these, nor an address or a folder, is ever in it: a provider's refusal may quote any of them.
+     */
+    fun ofPromptModel(context: Context, what: String, message: String, facts: String?, e: Throwable?, words: Collection<String> = emptyList(), hidden: Collection<String> = emptyList()): String {
+        val text = buildString {
+            appendLine(ERROR_HEADER)
+            appendLine("time: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())}")
+            appendLine()
+            appendLine("error: $message")
+            appendLine()
+            appendLine("app: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · ${storeName()}")
+            appendLine("phone: ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+            appendLine("chip: ${runCatching { chipName(DeviceProbe.caps()) }.getOrDefault("unknown")}")
+            appendLine("RAM: ${gb(DeviceProbe.totalRamBytes())} total, ${gb(availableRamBytes())} available now")
+            appendLine("storage free: ${gb(runCatching { context.filesDir.usableSpace }.getOrDefault(0L))}")
+            appendLine()
+            appendLine("asked by: $what")
+            facts?.let { appendLine(it) }
+            if (facts == null && e != null) {
+                appendLine()
+                appendLine(e.stackTraceToString().take(TRACE_MAX / 2))
+            }
+        }
+        return text.trimEnd().lines().joinToString("\n") { redact(withoutPrivate(it, hidden), words) }
+    }
+
+    private const val HIDDEN = "[removed]"
+    private val PRIVATE = listOf(
+        Regex("""\b\w+://\S+"""), Regex("""\b\d{1,3}(\.\d{1,3}){3}(:\d+)?\b"""), Regex("""\S+@\S+\.\w+"""),
+        // A key, whole or shortened as a provider quotes it ("sk-ab***yz").
+        Regex("""\b(sk|org|user|proj|key|gsk|xai)[-_][\w*.…-]{4,}"""), Regex("""[\w-]*\*{3,}[\w-]*"""),
+    )
+    /** ⚠ The file's name stays: which file it was is the evidence. */
+    private val FOLDERS = Regex("""/(storage|data|sdcard|mnt)/(\S*/)?""")
+
+    internal fun withoutPrivate(line: String, hidden: Collection<String>): String {
+        var out = line
+        hidden.filter { it.length >= 3 }.sortedByDescending { it.length }.forEach { out = out.replace(it, HIDDEN) }
+        PRIVATE.forEach { out = it.replace(out, HIDDEN) }
+        return FOLDERS.replace(out, "")
+    }
+
+    /** ⭐ The chip and its NPU, as the report and the Chat's log name them. */
+    internal fun chipName(caps: DeviceProbe.Caps): String =
+        if (!caps.qualcomm) "${caps.soc.ifBlank { Build.HARDWARE }} · not a Snapdragon, no Hexagon NPU" else "${caps.soc.ifBlank { Build.HARDWARE }} · HTP v${caps.arch}" +
+            when {
+                caps.measured -> " (measured)"
+                // ⭐ [DeviceProbe.learnPackFallback]: the guessed v85 runtime would not load here.
+                DeviceProbe.packFallback != null -> " (the v85 runtime would not load; running as v${caps.arch})"
+                caps.known -> " (from the chip table)"
+                else -> " (unknown chip, the floor)"
+            } + " · VTCM ${caps.vtcmMb} MB"
+
+    @androidx.annotation.VisibleForTesting
+    internal var availableForTest: Long? = null
+
     /** `MemAvailable` from `/proc/meminfo`; 0 when unreadable. */
-    internal fun availableRamBytes(): Long = runCatching {
+    internal fun availableRamBytes(): Long = availableForTest ?: runCatching {
         File("/proc/meminfo").useLines { lines ->
             lines.first { it.startsWith("MemAvailable:") }.filter { it.isDigit() }.toLong() * 1024L
         }
@@ -445,14 +504,7 @@ object ErrorReport {
             device = "${Build.MANUFACTURER} ${Build.MODEL}",
             android = "${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
             // ⚠ Not "HTP v68 (from the chip table)" on a chip with no Hexagon at all (GitHub #92).
-            chip = if (!caps.qualcomm) "${caps.soc.ifBlank { Build.HARDWARE }} · not a Snapdragon, no Hexagon NPU" else "${caps.soc.ifBlank { Build.HARDWARE }} · HTP v${caps.arch}" +
-                when {
-                    caps.measured -> " (measured)"
-                    // ⭐ [DeviceProbe.learnPackFallback]: the guessed v85 runtime would not load here.
-                    DeviceProbe.packFallback != null -> " (the v85 runtime would not load; running as v${caps.arch})"
-                    caps.known -> " (from the chip table)"
-                    else -> " (unknown chip, the floor)"
-                } + " · VTCM ${caps.vtcmMb} MB" +
+            chip = if (!caps.qualcomm) chipName(caps) else chipName(caps) +
                 // ⭐ The engine's own reading of the NPU, when a DiT launch has printed it ([BackendProcess.engineNpu]).
                 BackendProcess.engineNpu.let { e ->
                     if (e.isEmpty()) "" else " · engine says ${listOfNotNull(e["arch"], e["hwinfo"], e["hmx"], e["hmx8"]).joinToString(", ")}"

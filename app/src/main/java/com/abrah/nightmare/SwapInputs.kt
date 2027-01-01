@@ -48,11 +48,11 @@ object SwapInputs {
 
     /**
      * ⭐ …of those, what [node]'s tile lets a person choose. Anima reads depth, so a photo goes there through depth alone, in one
-     * step; its pose is for the ready poses, which are text to image's (the user, 2026-12-28: a pose found in a photo and then
+     * step; its pose is for the ready poses, which are text to image's, and in Inpaint for whoever stands in the mask ([AnimaPose]) (the user, 2026-12-28: a pose found in a photo and then
      * drawn as a grey figure stacked two sets of errors). ⚠ A flow or an API call that holds openpose with a photo still draws.
      */
     fun offeredFor(family: Family?, node: Node): List<String> =
-        if (family == Family.ANIMA_DIT && !com.abrah.nightmare.canvas.readyPosesFor(node)) kindsFor(family) - OPENPOSE else kindsFor(family)
+        if (family == Family.ANIMA_DIT && !com.abrah.nightmare.canvas.readyPosesFor(node) && !AnimaPose.offered(node)) kindsFor(family) - OPENPOSE else kindsFor(family)
 
     /**
      * ⭐ What reads the pose out of a photo (GitHub #214): [POSE_BODY] is MoveNet, the body's joints; [POSE_WHOLE] is DWPose,
@@ -262,6 +262,16 @@ object SwapInputs {
     }
 
     /**
+     * ⭐ A [hint] without the bars that are cut from the result ([SdSampler.photoOnly]), for a preview: what is left lies on what
+     * comes back. A Swap hint is a square with the render's [aspect] in its middle, so that comes off first. [hint] itself without bars.
+     */
+    fun keptPart(hint: Bitmap, type: String, p: Map<String, String>, aspect: Float): Bitmap {
+        if (SdSampler.keptOf(type, p) == null) return hint
+        val (w, h) = if (SdSampler.isSwapType(type)) aspectBox(hint.width, aspect) else hint.width to hint.height
+        return SdSampler.photoOnly(com.abrah.nightmare.cropCenter(hint, w, h), type, p)
+    }
+
+    /**
      * ⭐ The node's photo as the base will see it — its crop window, with its own pad
      * fill, at the render's [aspect]. The underlay a ControlNet / IP-Adapter picture is
      * lined up against, in a crop window of the same shape.
@@ -339,7 +349,7 @@ object SwapInputs {
     fun packDir(
         modelDir: File,
         loras: List<Pair<File, Double>>,
-        say: (String) -> Unit = {},
+        packing: () -> Unit = {},
     ): Pair<File, Double> {
         val targetsFile = File(modelDir, TemplateLora.TARGETS_FILE)
         val single = loras.size == 1 && loras[0].second >= 0
@@ -354,7 +364,7 @@ object SwapInputs {
         val dir = File(root, key)
         val done = File(dir, ".done")
         if (!done.isFile) {
-            say("packing ${if (loras.size == 1) "the LoRA" else "${loras.size} LoRAs"}")
+            packing()
             val t0 = System.nanoTime()
             val targets = TemplateLora.readTargets(targetsFile.readText())
             val packed = TemplateLora.packMerged(
@@ -392,7 +402,8 @@ object SwapInputs {
         strength: Double,
         control: Bitmap?,
         frame: Frame?,
-        say: (String) -> Unit = {},
+        stage: (String) -> Unit = {},
+        note: (String) -> Unit = {},
         /** ⭐ The render's shape, width / height ([SdSampler.swapAspect]) — the hint's box. */
         aspect: Float = 1f,
         /** ⭐ IP-Adapter's reference picture ([IpAdapter]); null = none. */
@@ -403,7 +414,7 @@ object SwapInputs {
     ): Ops.TemplateInputs {
         val modelDir = spec.dir(context)
         val (loraDir, loraStrength) = if (loras.isEmpty()) null to 1.0 else {
-            val (dir, s) = packDir(modelDir, loras.map { File(it.first) to it.second }, say)
+            val (dir, s) = packDir(modelDir, loras.map { File(it.first) to it.second }) { stage(context.getString(R.string.run_packing_lora)) }
             dir.absolutePath to s
         }
         val ipDir = reference?.let { ref ->
@@ -421,7 +432,8 @@ object SwapInputs {
             if (!IpAdapter.isInstalled(context, ipAdapter)) {
                 throw NeedsDownload(IpAdapter.rowKey(ipAdapter), context.getString(R.string.run_ip_download))
             }
-            IpAdapter.ipDir(context, modelDir, ref, ipAdapter, ipScale, say).absolutePath
+            LastUse.mark(context, IpAdapter.rowKey(ipAdapter))
+            IpAdapter.ipDir(context, modelDir, ref, ipAdapter, ipScale, stage).absolutePath
         }
         if (type == NONE || type.isBlank()) {
             return Ops.TemplateInputs(loraDir = loraDir, loraStrength = loraStrength, ipDir = ipDir)
@@ -439,10 +451,11 @@ object SwapInputs {
             }
             throw NeedsDownload(id, context.getString(R.string.run_cn_download, type))
         }
+        LastUse.mark(context, id)
         control ?: throw noPicture(type, context)
-        say(saying(context, type, isReady(type, control)))
+        stage(saying(context, type, isReady(type, control)))
         val made = hint(context, control, type, frame, sizeFor(spec.family), aspect, poseDetector)
-        if (made.nobody) say(context.getString(R.string.cn_nobody))
+        if (made.nobody) note(context.getString(R.string.cn_nobody))
         val bitmap = pictureOf(made, context)
         val png = ImageStore.encodePng(bitmap)
         return Ops.TemplateInputs(

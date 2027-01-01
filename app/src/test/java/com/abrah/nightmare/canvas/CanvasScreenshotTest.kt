@@ -1,5 +1,6 @@
 package com.abrah.nightmare.canvas
 
+import com.abrah.nightmare.AlsoNarrow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -44,7 +45,8 @@ import org.robolectric.annotation.GraphicsMode
 @Config(qualifiers = "w411dp-h891dp-xxhdpi")
 open class CanvasScreenshotTest {
 
-    private val GOLDEN_VERSION = "0.0.0"
+    @org.junit.Before
+    fun firstModel() = com.abrah.nightmare.FastIdle.firstModel()
 
     private fun shoot(name: String, body: @Composable () -> Unit) {
         drawGolden(filePath = com.abrah.nightmare.goldenPath(this, name)) {
@@ -122,27 +124,6 @@ open class CanvasScreenshotTest {
         ),
     )
 
-    @Test
-    fun emptyCanvas() = shoot("canvas-empty") {
-        GraphCanvas(
-            workflow = Workflow(Graph(emptyList()), emptyMap()),
-            types = NODE_TYPES,
-            viewport = Viewport(Pt(0f, 0f), 1f),
-            modifier = Modifier.fillMaxSize(),
-        )
-    }
-
-    /** ⚠ Zoomed out, because that is how a six-node graph fits on a phone at all. */
-    @Test
-    fun aRealGraph() = shoot("canvas-graph") {
-        GraphCanvas(
-            workflow = realGraph,
-            types = pluginTypes,
-            viewport = Viewport(Pt(10f, 10f), 0.55f),
-            modifier = Modifier.fillMaxSize(),
-        )
-    }
-
     /**
      * ⭐⭐ **The whole graph at once, and every node still says what it is.**
      *
@@ -193,7 +174,7 @@ open class CanvasScreenshotTest {
      * contextual one, but the bar is `CanvasScreen`'s, so what this pins is that
      * the CANVAS can show more than one node selected at a time.
      */
-    @Test
+    @Test @AlsoNarrow
     fun severalNodesSelectedAtOnce() = shoot("canvas-multi-select") {
         GraphCanvas(
             workflow = realGraph,
@@ -278,12 +259,9 @@ open class CanvasScreenshotTest {
      * says decides whether the app feels modern, so it is the one most worth
      * pinning.
      */
-    @Test
+    @Test @AlsoNarrow
     fun theScreenMidRender() = shoot("screen-running") {
         CanvasScreen(
-            // ⚠ FIXED, so a release does not break this golden — see
-            // `CanvasScreen.version`.
-            version = GOLDEN_VERSION,
             state = opened(),
             types = NODE_TYPES,
             status = mapOf("sample" to NodeStatus(progress = 7 to 20)),
@@ -303,6 +281,7 @@ open class CanvasScreenshotTest {
                 now = "decode",
                 totalMs = 26_532,
             ),
+            runStatus = RunStatus(RunStatus.Kind.COUNTED, "Step 7/20 · 33% · 40 s left", "7/20 · 33%", 0.33f),
             onGesture = {}, onRun = {}, onBack = {},
         )
     }
@@ -327,9 +306,9 @@ open class CanvasScreenshotTest {
     fun theNodesView() = shoot("screen-nodes") {
         androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
             CanvasScreen(
-                // ⭐ SD 1.5: the NPU's card and no mode card ([RunCards]).
-                runCards = RunCards(S25_CAPS),
-                version = GOLDEN_VERSION, state = opened(), types = NODE_TYPES, status = emptyMap(),
+                // ⭐ SD 1.5: nothing to choose, so no mode card ([RunCards]).
+                runCards = RunCards(),
+                state = opened(), types = NODE_TYPES, status = emptyMap(),
                 busy = false, image = null, onGesture = {}, onRun = {}, onBack = {},
                 mainView = com.abrah.nightmare.MainView.NODES,
             )
@@ -340,11 +319,11 @@ open class CanvasScreenshotTest {
      * ⭐ Reference to video in the Default view: the picture to pick, then the MiniMax H3 node it feeds as a reference.
      * ⚠ 1.6.280 shipped H3 Reference with no flow, reachable only through the Advanced view's hidden port (the user, 2026-11-05).
      */
-    @Test
+    @Test @AlsoNarrow
     fun theReferenceFlowInTheNodesView() = shoot("screen-nodes-h3ref") {
         androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
             CanvasScreen(
-                version = GOLDEN_VERSION, state = opened(h3ReferenceWorkflow()).copy(editing = "image"), types = NODE_TYPES, status = emptyMap(),
+                state = opened(h3ReferenceWorkflow()).copy(editing = "image"), types = NODE_TYPES, status = emptyMap(),
                 busy = false, image = null, onGesture = {}, onRun = {}, onBack = {},
                 mainView = com.abrah.nightmare.MainView.NODES, nodesVertical = true,
             )
@@ -352,11 +331,11 @@ open class CanvasScreenshotTest {
     }
 
     /** ⭐ Character from one picture ([snapRefWorkflow]) in the Default view as it opens: the prompt, then the picture. */
-    @Test
+    @Test @AlsoNarrow
     fun theCharacterFlowInTheNodesView() = shoot("screen-nodes-snapref") {
         androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
             CanvasScreen(
-                version = GOLDEN_VERSION, state = opened(snapRefWorkflow()), types = NODE_TYPES, status = emptyMap(),
+                state = opened(snapRefWorkflow()), types = NODE_TYPES, status = emptyMap(),
                 busy = false, image = null, onGesture = {}, onRun = {}, onBack = {},
                 mainView = com.abrah.nightmare.MainView.NODES, nodesVertical = true,
             )
@@ -368,18 +347,7 @@ open class CanvasScreenshotTest {
     fun theCharacterFlowOnTheCanvas() = shoot("screen-snapref") {
         androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
             CanvasScreen(
-                version = GOLDEN_VERSION, state = opened(snapRefWorkflow()), types = NODE_TYPES, status = emptyMap(),
-                busy = false, image = null, onGesture = {}, onRun = {}, onBack = {},
-            )
-        }
-    }
-
-    /** ⭐ …with Two chosen on it: the second picture's node, wired to the port that showed up. */
-    @Test
-    fun theCharacterFlowWithTwoOnTheCanvas() = shoot("screen-snapref-two") {
-        androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
-            CanvasScreen(
-                version = GOLDEN_VERSION, state = opened(snapRefWorkflow()).addReference("character", "", NODE_TYPES), types = NODE_TYPES, status = emptyMap(),
+                state = opened(snapRefWorkflow()), types = NODE_TYPES, status = emptyMap(),
                 busy = false, image = null, onGesture = {}, onRun = {}, onBack = {},
             )
         }
@@ -399,17 +367,17 @@ open class CanvasScreenshotTest {
         val (st, images) = twoPictures()
         androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
             CanvasScreen(
-                version = GOLDEN_VERSION, state = st, types = NODE_TYPES, status = emptyMap(),
+                state = st, types = NODE_TYPES, status = emptyMap(),
                 busy = false, image = null, imageFor = images, onGesture = {}, onRun = {}, onBack = {},
             )
         }
     }
 
-    @Test
+    @Test @AlsoNarrow
     fun theNodesViewTopToBottom() = shoot("screen-nodes-vertical") {
         androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
             CanvasScreen(
-                version = GOLDEN_VERSION, state = opened(), types = NODE_TYPES, status = emptyMap(),
+                state = opened(), types = NODE_TYPES, status = emptyMap(),
                 busy = false, image = null, onGesture = {}, onRun = {}, onBack = {},
                 mainView = com.abrah.nightmare.MainView.NODES, nodesVertical = true,
             )
@@ -419,9 +387,6 @@ open class CanvasScreenshotTest {
     @Test
     fun theScreenWithBothLocks() = shoot("screen-locked") {
         CanvasScreen(
-            // ⚠ FIXED, so a release does not break this golden — see
-            // `CanvasScreen.version`.
-            version = GOLDEN_VERSION,
             state = opened().copy(zoomLocked = true, panLocked = true),
             types = NODE_TYPES,
             status = emptyMap(),
@@ -432,12 +397,9 @@ open class CanvasScreenshotTest {
     }
 
     /** ⚠ And the refusal, which stays on screen rather than flashing past. */
-    @Test
+    @Test @AlsoNarrow
     fun theScreenShowingARefusal() = shoot("screen-refused") {
         CanvasScreen(
-            // ⚠ FIXED, so a release does not break this golden — see
-            // `CanvasScreen.version`.
-            version = GOLDEN_VERSION,
             state = opened().copy(
                 // ⚠ No selection: `selection.isNotEmpty()` implies multi-select
                 // now, and this golden is about the refusal strip over an
@@ -466,9 +428,6 @@ open class CanvasScreenshotTest {
     @Test
     fun theFirstScreen() = shoot("screen-first-run") {
         CanvasScreen(
-            // ⚠ FIXED, so a release does not break this golden — see
-            // `CanvasScreen.version`.
-            version = GOLDEN_VERSION,
             state = opened(),
             types = NODE_TYPES,
             status = emptyMap(),
@@ -493,9 +452,6 @@ open class CanvasScreenshotTest {
     @Test
     fun aFlowWithAPhotoAndAPrompt() = shoot("screen-img2img") {
         CanvasScreen(
-            // ⚠ FIXED, so a release does not break this golden — see
-            // `CanvasScreen.version`.
-            version = GOLDEN_VERSION,
             state = opened(img2imgWorkflow()),
             types = NODE_TYPES,
             status = emptyMap(),
@@ -517,12 +473,9 @@ open class CanvasScreenshotTest {
      * phone through exactly that gap. ⚠ A video flow, with an SDXL-length
      * label, because that is the case the readout got wrong twice.
      */
-    @Test
+    @Test @AlsoNarrow
     fun theTopBarNamesTheFlowAndTheLoad() = shoot("screen-top-bar") {
         CanvasScreen(
-            // ⚠ FIXED, so a release does not break this golden — see
-            // `CanvasScreen.version`.
-            version = GOLDEN_VERSION,
             state = opened(textToVideoWorkflow()),
             types = NODE_TYPES,
             status = emptyMap(),
@@ -532,17 +485,13 @@ open class CanvasScreenshotTest {
             backendUp = true,
             flowName = "Text to video",
             flowDirty = true,
-            ram = "RAM 6.1 / 11.4 GB free",
         )
     }
 
     /** ⚠ A run that failed says so ON the canvas — it used to reach only the log. */
-    @Test
+    @Test @AlsoNarrow
     fun theScreenShowingWhyARunFailed() = shoot("screen-run-error") {
         CanvasScreen(
-            // ⚠ FIXED, so a release does not break this golden — see
-            // `CanvasScreen.version`.
-            version = GOLDEN_VERSION,
             state = opened(),
             types = NODE_TYPES,
             status = emptyMap(),
@@ -614,18 +563,6 @@ open class CanvasScreenshotTest {
     }
 
     /**
-     * ⭐ The Output node's Post-processing open (the user's mock, 2026-10-23): three cards, each an icon tile, its name
-     * and what it does, then After every Run beside its Upscale / Correct / Adjust button, the sliders under Adjust.
-     */
-    @Test
-    fun theOutputsPostProcessingCards() {
-        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
-        // ⚠ The fold's open state is an app pref: put back after, or every later sheet golden draws its fold open.
-        com.abrah.nightmare.Prefs.setPostOpen(ctx, true)
-        try { outputPost() } finally { com.abrah.nightmare.Prefs.setPostOpen(ctx, false) }
-    }
-
-    /**
      * ⭐ The Music node on each model (the owner, 2026-12-19: every model's knobs are the same controls, `docs/MUSIC.md`
      * §11). ⚠ Look at the three SIDE BY SIDE when one changes: Model, Lyrics, Seconds (a dropdown), Seed, Steps and
      * Also save as MP3 are the same on all; ACE-Step adds Tempo, Key and Planner, YuE2 the Planner, Score and Cover, both
@@ -636,7 +573,7 @@ open class CanvasScreenshotTest {
     @Config(qualifiers = "+h1700dp")
     fun musicNodeOnAceStep() = musicNode("inspector-music-acestep", com.abrah.nightmare.music.MusicNode.TURBO)
 
-    @Test
+    @Test @AlsoNarrow
     @Config(qualifiers = "+h1700dp")
     fun musicNodeOnYue2() = musicNode("inspector-music-yue2", com.abrah.nightmare.music.MusicNode.YUE)
 
@@ -663,19 +600,6 @@ open class CanvasScreenshotTest {
         }
     }
 
-    private fun outputPost() = shoot("inspector-output-post") {
-        Surface(Modifier.fillMaxSize()) {
-            NodeInspectorBody(
-                nodeId = "out",
-                node = Node("out", com.abrah.nightmare.MediaOutputNode.name, params = mapOf("auto_colour" to "true")),
-                type = NODE_TYPES[com.abrah.nightmare.MediaOutputNode.name],
-                onSetParam = { _, _, _ -> },
-                onDelete = {},
-                onReset = {},
-            )
-        }
-    }
-
     /**
      * ⭐⭐⭐ **The auto-upscaling output — Received above Made, both with a
      * full row of icons above the picture they act on.**
@@ -694,7 +618,7 @@ open class CanvasScreenshotTest {
      *   • the upscale icon is DIMMED, not missing;
      *   • Keep is live on Received even with autosave on.
      */
-    @Test
+    @Test @AlsoNarrow
     fun theAutoUpscalingOutputShowsBothPictures() = shoot("inspector-auto-upscale") {
         Surface(Modifier.fillMaxSize()) {
             NodeInspectorBody(
@@ -723,9 +647,6 @@ open class CanvasScreenshotTest {
                 // ⚠ The state the button is dimmed in — the node already
                 // enlarges every render.
                 upscaleDisabledReason = "this output already enlarges every render",
-                // ⚠ Autosave is on, which is what used to disable Keep on BOTH
-                // pictures. It must disable it on Made only.
-                keepDisabledReason = "autosave already keeps every Run",
                 onDisabledAction = {},
                 onInfo = { listOf("Time · whole flow" to "24.6 s") },
                 beforeActions = {
@@ -741,7 +662,6 @@ open class CanvasScreenshotTest {
                         onStar = {},
                         kept = false,
                         favourite = false,
-                        keepDisabledReason = null,
                         starKeptTint = com.abrah.nightmare.ui.StarKept,
                         starIdleTint = com.abrah.nightmare.ui.StarIdle,
                         onInfo = {},
@@ -762,7 +682,7 @@ open class CanvasScreenshotTest {
      * ⭐ GitHub #137: a prompt node armed with a prompt batch shows the prompts it will run, numbered and cut to a
      * line each ([com.abrah.nightmare.BatchParams.shown]), in place of the prompt box, with the toggle to change them.
      */
-    @Test
+    @Test @AlsoNarrow
     fun anArmedPromptBatchListsItsPrompts() = shoot("inspector-prompt-batch") {
         Surface(Modifier.fillMaxSize()) {
             NodeInspectorBody(
@@ -801,7 +721,7 @@ open class CanvasScreenshotTest {
      * than a magnitude, declares no range on purpose, and a slider over
      * 0..2^31 would be useless. `model`/`width`/`height` stay locked.
      */
-    @Test
+    @Test @AlsoNarrow
     fun theSamplerDrawsSlidersAndADropdown() = shoot("inspector-sampler") {
         Surface(Modifier.fillMaxSize()) {
             NodeInspectorBody(
@@ -862,7 +782,7 @@ open class CanvasScreenshotTest {
      * ⭐ A MOSS node's Layout is one row in More options, above the after-render switches (the user, 2026-12-19: its tile
      * under Height took a third of the page). Open here, with two boxes drawn.
      */
-    @Test
+    @Test @AlsoNarrow
     fun theLayoutRowInMoreOptions() {
         val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
         com.abrah.nightmare.Prefs.setMoreOptionsOpen(ctx, true)
@@ -874,7 +794,7 @@ open class CanvasScreenshotTest {
     }
 
     /** ⭐ …and closed, the fold's header names it once it has boxes. */
-    @Test
+    @Test @AlsoNarrow
     fun theClosedFoldNamesTheLayout() = shoot("inspector-moss-layout-closed") { mossSampler() }
 
     @Composable
@@ -940,7 +860,7 @@ open class CanvasScreenshotTest {
      * ⭐ The video sampler: its seed hint must read like `sd.sample`'s, and its
      * knobs carry readable labels — both settled by the design review.
      */
-    @Test
+    @Test @AlsoNarrow
     fun theVideoSamplerReadsLikeTheSdOne() = shoot("inspector-video-sample") {
         Surface(Modifier.fillMaxSize()) {
             NodeInspectorBody(
@@ -969,7 +889,7 @@ open class CanvasScreenshotTest {
      *
      * ⚠ `width`/`height` must NOT also appear as two number fields below it.
      */
-    @Test
+    @Test @AlsoNarrow
     fun theSamplerOffersTheRenderSize() = shoot("inspector-resolution") {
         Surface(Modifier.fillMaxSize()) {
             NodeInspectorBody(
@@ -1033,7 +953,7 @@ open class CanvasScreenshotTest {
      * window of its own and Roborazzi cannot reach inside one. Same split, for
      * the same reason, as `NodePaletteContent`.
      */
-    @Test
+    @Test @AlsoNarrow
     fun theLoraPickerShowsWhatIsThereAndWhatIsNot() = shoot("lora-picker") {
         Surface {
             LoraPickerContent(
@@ -1051,7 +971,7 @@ open class CanvasScreenshotTest {
      * ⭐ The library view (2026-10-09): the sort menu and base chips, a base under each name, a
      * favourite's star lit — and the chosen one still first whatever the sort.
      */
-    @Test
+    @Test @AlsoNarrow
     fun theLoraPickerSortsAndFilters() = shoot("lora-picker-library") {
         Surface {
             LoraPickerContent(
@@ -1074,7 +994,7 @@ open class CanvasScreenshotTest {
         Surface { LoraPickerContent(installed = emptyList(), spec = "", onSet = {}) }
     }
 
-    @Test
+    @Test @AlsoNarrow
     fun theFluxNodeReadsLikeAnSdOne() = shoot("inspector-dit-size") {
         Surface(Modifier.fillMaxSize()) {
             NodeInspectorBody(
@@ -1205,7 +1125,7 @@ open class CanvasScreenshotTest {
         return bmp.asImageBitmap()
     }
 
-    @Test
+    @Test @AlsoNarrow
     fun theCropFrame() = shoot("crop-editor") {
         Surface(Modifier.fillMaxSize()) {
             CropEditor(
@@ -1296,11 +1216,10 @@ open class CanvasScreenshotTest {
     @Config(qualifiers = "w780dp-h360dp-xxhdpi")
     fun theGraphSideways() = shoot("screen-landscape") {
         CanvasScreen(
-            version = GOLDEN_VERSION, state = opened(), types = NODE_TYPES, status = emptyMap(),
+            state = opened(), types = NODE_TYPES, status = emptyMap(),
             busy = false, image = null, onGesture = {}, onRun = {}, onBack = {},
             modelLabel = "MOSS-Image Turbo (8 steps)",
-            runCards = RunCards(S25_CAPS, com.abrah.nightmare.ModelCatalog.byId("moss_image_4step"), "NPU INT8"),
-            ram = "RAM 2.8 / 11.6 GB free · CPU 40° GPU 40° NPU 38° · Battery 31°",
+            runCards = RunCards(com.abrah.nightmare.ModelCatalog.byId("moss_image_4step"), "NPU INT8"),
         )
     }
 
@@ -1309,13 +1228,13 @@ open class CanvasScreenshotTest {
     @Config(qualifiers = "w780dp-h360dp-xxhdpi")
     fun theGraphSidewaysMidRender() = shoot("screen-landscape-running") {
         CanvasScreen(
-            version = GOLDEN_VERSION, state = opened(), types = NODE_TYPES, status = mapOf("sample" to NodeStatus(progress = 3 to 9)),
+            state = opened(), types = NODE_TYPES, status = mapOf("sample" to NodeStatus(progress = 3 to 9)),
             busy = true, image = null, onGesture = {}, onRun = {}, onBack = {},
             modelLabel = "MOSS-Image Turbo (8 steps)",
-            ram = "RAM 2.8 / 11.6 GB free",
             runLog = RunLogState(
                 lines = listOf(RunLine("text", "ran 76ms")), now = "sample", step = 3 to 9, askedSteps = 8, totalMs = null,
             ),
+            runStatus = RunStatus(RunStatus.Kind.COUNTED, "Step 3/8 · 33% · 40 s left", "3/8 · 33%", 0.33f, beside = "↓ 64%"),
         )
     }
 
@@ -1325,12 +1244,11 @@ open class CanvasScreenshotTest {
     fun theNodesViewSideways() = shoot("screen-landscape-nodes") {
         androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
             CanvasScreen(
-                version = GOLDEN_VERSION, state = opened(), types = NODE_TYPES, status = emptyMap(),
+                state = opened(), types = NODE_TYPES, status = emptyMap(),
                 busy = false, image = null, onGesture = {}, onRun = {}, onBack = {},
                 mainView = com.abrah.nightmare.MainView.NODES,
                 modelLabel = "MOSS-Image Turbo (8 steps)",
-                runCards = RunCards(S25_CAPS, com.abrah.nightmare.ModelCatalog.byId("moss_image_4step"), "NPU INT8"),
-                ram = "RAM 2.8 / 11.6 GB free",
+                runCards = RunCards(com.abrah.nightmare.ModelCatalog.byId("moss_image_4step"), "NPU INT8"),
             )
         }
     }
@@ -1508,7 +1426,7 @@ open class ReferenceInspectorScreenshotTest {
     @Test fun bothPicturesAreTiles() = shoot("inspector-flux-reference", null)
     /** ⚠ The two tabs, and the picture must sit in the same place in both. */
     @Test fun popupCropTab() = shoot("flux-popup-crop", 0)
-    @Test fun popupReferenceTab() = shoot("flux-popup-reference", 1)
+    @Test @AlsoNarrow fun popupReferenceTab() = shoot("flux-popup-reference", 1)
 
     /** ⭐ Anima's character picture ([com.abrah.nightmare.SnapRef]): the same Reference tab, without FLUX.2's size and denoise lines. */
     @Test fun animaReferenceTab() = drawGolden(filePath = com.abrah.nightmare.goldenPath(this, "anima-popup-reference")) {
@@ -1534,13 +1452,13 @@ open class ReferenceInspectorScreenshotTest {
 
     /** ⭐ One character or two on the node itself ([com.abrah.nightmare.SnapRef.characters]): the choice and what Two asks of the prompt. */
     @Test fun animaOneCharacter() = characters("anima-characters-one", "reference" to "image")
-    @Test fun animaTwoCharacters() = characters("anima-characters-two", "reference" to "image", "reference_2" to "image_2")
+    @Test @AlsoNarrow fun animaTwoCharacters() = characters("anima-characters-two", "reference" to "image", "reference_2" to "image_2")
     /** ⚠ …and the second not chosen yet: a + in its place. */
     @Test fun animaSecondNotChosen() = characters("anima-characters-two-empty", "reference" to "image", "reference_2" to "image_2", second = false)
 
     /** ⭐ The art style of one picture: no Characters choice, and what the prompt has to say. A strength of its own. */
     @Test fun animaArtStyle() = characters("anima-reference-style", "reference" to "image", params = mapOf("ref_takes" to "style", "ref_strength" to "0.6"))
-    @Test @Config(qualifiers = "+ru") fun animaArtStyleInRussian() = characters("anima-reference-style-ru", "reference" to "image", params = mapOf("ref_takes" to "style"))
+    @Test @AlsoNarrow @Config(qualifiers = "+ru") fun animaArtStyleInRussian() = characters("anima-reference-style-ru", "reference" to "image", params = mapOf("ref_takes" to "style"))
 
     /** ⭐ Each has the editor the one reference has, on a tab of its own; the second shows its own crop. */
     @Test @Config(qualifiers = "+h1750dp") fun animaSecondReferenceTab() = characters("anima-popup-reference-two", "reference" to "image", "reference_2" to "image_2", tab = 1)
@@ -1634,8 +1552,6 @@ open class SwapInspectorScreenshotTest {
      * tab says why there is no hint and offers the download ([ToolCard]).
      */
     @Test fun popupOpenposeNeedsTheDetector() = shoot("swap-popup-openpose-download", 1, pose = true)
-    /** ⭐ The same photo read by DWPose (GitHub #214): the choice says what it reads, and offers its own download. */
-    @Test fun popupOpenposeWholeBody() = shoot("swap-popup-openpose-whole-body", 1, pose = true, whole = true)
     /**
      * ⚠ The Swap INPAINT node has the tile too — it had none until 2026-09-30
      * (a type-name check), and its `control` wire was silently ignored.
@@ -1657,7 +1573,7 @@ open class SwapInspectorScreenshotTest {
     /** ⭐ …and the dimmed tile opens on its reason, not on controls that would do nothing. */
     @Test fun sdxlDimmedTileSaysWhy() = shoot("sdxlswap-popup-no-controlnet", 1, sdxl = true)
 
-    private fun shoot(name: String, tab: Int?, pose: Boolean = false, inpaint: Boolean = false, sdxl: Boolean = false, whole: Boolean = false) =
+    private fun shoot(name: String, tab: Int?, pose: Boolean = false, inpaint: Boolean = false, sdxl: Boolean = false) =
         drawGolden(filePath = com.abrah.nightmare.goldenPath(this, name)) {
             NightmareTheme(darkTheme = true) {
                 Surface(Modifier.fillMaxSize()) {
@@ -1672,7 +1588,7 @@ open class SwapInspectorScreenshotTest {
                                 "x" to "0.1", "y" to "0.1", "w" to "0.8", "h" to "0.8",
                                 SdSampler.CONTROLNET to if (pose) "openpose" else "canny",
                                 SdSampler.CONTROL_STRENGTH to "0.8",
-                                SdSampler.POSE_DETECTOR to if (whole) com.abrah.nightmare.SwapInputs.POSE_WHOLE else com.abrah.nightmare.SwapInputs.POSE_BODY,
+                                SdSampler.POSE_DETECTOR to com.abrah.nightmare.SwapInputs.POSE_BODY,
                             ),
                             inputs = if (pose) sources("image" to "photo", "prompt" to "prompt")
                             else sources(
@@ -1690,13 +1606,6 @@ open class SwapInspectorScreenshotTest {
                             label = com.abrah.nightmare.pose.PoseDetector.LABEL,
                             bytes = com.abrah.nightmare.pose.PoseDetector.BYTES,
                             installed = false,
-                        ) else null,
-                        wholeBody = if (whole) ToolHandle(
-                            com.abrah.nightmare.ui.ToolRow(
-                                label = com.abrah.nightmare.pose.WholeBodyPose.LABEL,
-                                bytes = com.abrah.nightmare.pose.WholeBodyPose.BYTES,
-                                installed = false,
-                            ), {}, {},
                         ) else null,
                         inlinePopupTab = tab,
                     )
@@ -1741,39 +1650,6 @@ private class FakeType(
 }
 
 /**
- * ⭐⭐ A Russian prompt shows the translate button on its border, and an
- * English negative beside it does not (`docs/TRANSLATE.md`).
- */
-@RunWith(RobolectricTestRunner::class)
-@GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(qualifiers = "w411dp-h891dp-xxhdpi")
-open class TranslateScreenshotTest {
-    @Test
-    fun aRussianPromptOffersTranslation() =
-        drawGolden(filePath = com.abrah.nightmare.goldenPath(this, "inspector-prompt-translate")) {
-            NightmareTheme(darkTheme = true) {
-                Surface(Modifier.fillMaxSize()) {
-                    NodeInspectorBody(
-                        nodeId = "prompt",
-                        node = Node(
-                            "prompt", "core.prompt",
-                            params = mapOf(
-                                "prompt" to "красивая девушка в красном платье, (длинные волосы:1.2), 8k",
-                                "negative" to "blurry, lowres",
-                            ),
-                        ),
-                        type = NODE_TYPES["core.prompt"],
-                        onSetParam = { _, _, _ -> },
-                        onDelete = {},
-                        onReset = {},
-                        onTranslate = { _, _, _ -> },
-                    )
-                }
-            }
-        }
-}
-
-/**
  * ⭐⭐ The describe button on the prompt's border, LEFT of Translate when both
  * show (`docs/FLORENCE.md`); the negative has neither.
  */
@@ -1800,7 +1676,7 @@ open class DescribeScreenshotTest {
                         onDelete = {},
                         onReset = {},
                         onTranslate = { _, _, _ -> },
-                        onDescribe = { _, _, _ -> },
+                        onDescribe = { _, _, _, _ -> },
                     )
                 }
             }

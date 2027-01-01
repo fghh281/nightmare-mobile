@@ -13,6 +13,7 @@ import com.abrah.nightmare.NegativePrompt
 import com.abrah.nightmare.ImageStore
 import com.abrah.nightmare.MediaOutputNode
 import com.abrah.nightmare.ModelCatalog
+import com.abrah.nightmare.ModelFeatures
 import com.abrah.nightmare.NodeType
 import com.abrah.nightmare.Outcome
 import com.abrah.nightmare.RunLock
@@ -57,6 +58,9 @@ class ApiCore(internal val ctx: Context, val ops: HarnessOps, private val holder
     private val store get() = WorkflowStore(File(ctx.filesDir, "workflows"))
     @Volatile private var runJob: Job? = null
 
+    /** ⚠ A test's own, as [com.abrah.nightmare.HarnessViewModel.stopsEngine]. */
+    internal var stopsEngine: () -> Unit = { com.abrah.nightmare.BackendProcess.stop() }
+
     fun models(): JSONObject {
         val arr = JSONArray()
         // ⭐ Wan too (Turbo, Fun Control): they are not checkpoints, but a flow names them all the same.
@@ -69,7 +73,7 @@ class ApiCore(internal val ctx: Context, val ops: HarnessOps, private val holder
                     .put("dit", s.isDit)
                     .put("native", "${s.native.width}x${s.native.height}")
                     .put("steps", s.steps).put("cfg", s.cfg).put("scheduler", s.scheduler)
-                    .put("features", JSONArray(s.featureSet.sorted())),
+                    .put("features", JSONArray(ModelFeatures.told(s).sorted())),
             )
         }
         return JSONObject().put("models", arr)
@@ -255,6 +259,8 @@ class ApiCore(internal val ctx: Context, val ops: HarnessOps, private val holder
                 null -> answer.put("error", "the backend did not start for this flow")
                 "cancelled" -> answer.put("error", "cancelled")
                 is GraphRun -> {
+                    // ⚠ As after a Run in the app, and before the lock goes: the next run waited behind an engine that hangs.
+                    if (com.abrah.nightmare.ENGINE_SILENT in outcome.error.orEmpty()) stopsEngine()
                     answer.put("ms", outcome.totalMs).put("warnings", warnings)
                     outcome.error?.let { answer.put("error", it) }
                     outcome.waiting?.let { (node, why) -> answer.put("error", "$node: $why") }
@@ -300,6 +306,9 @@ class ApiCore(internal val ctx: Context, val ops: HarnessOps, private val holder
             }
             if (com.abrah.nightmare.AnimaControl.asks(t.family, n, DeviceProbe.caps(), ControlNetCatalog.isInstalled(ctx, com.abrah.nightmare.AnimaControl.ID))) {
                 return "node \"${n.id}\" is steered by Anima's ControlNet, which is not installed. Run the flow once in the app to download it, or set its controlnet to none"
+            }
+            if (com.abrah.nightmare.AnimaPose.asks(t.family, t.inpaint, n, DeviceProbe.caps(), ControlNetCatalog.isInstalled(ctx, com.abrah.nightmare.AnimaPose.ID))) {
+                return "node \"${n.id}\" keeps the pose of the person in its mask, which needs Anima Pose, and it is not installed. Download it in the app (Models, Tools) or set its controlnet to none"
             }
             if (com.abrah.nightmare.OwnBody.asks(t.family, t.inpaint, graph, n) && com.abrah.nightmare.OwnBody.missing(ctx) != null) {
                 return "node \"${n.id}\" has ${com.abrah.nightmare.OwnBody.PARAM} on, which measures the person with DWPose, the Auto Segmenter and Segment Anything 2.1, and not all of them are installed. Download them in the app (Models, Tools) or turn it off"
@@ -369,6 +378,11 @@ class ApiCore(internal val ctx: Context, val ops: HarnessOps, private val holder
                     File(v.path).copyTo(f, overwrite = true)
                     out.put(JSONObject().put("node", node).put("kind", "video").put("w", v.w).put("h", v.h)
                         .put("url", "/results/$runId/${f.name}"))
+                }
+                is Value.Object -> {
+                    val f = File(dir, fileStem(node) + ".glb")
+                    File(v.path).copyTo(f, overwrite = true)
+                    out.put(JSONObject().put("node", node).put("kind", "object").put("triangles", v.triangles).put("url", "/results/$runId/${f.name}"))
                 }
                 else -> {
                     val img = v as? Value.Image ?: continue
@@ -446,6 +460,7 @@ class ApiCore(internal val ctx: Context, val ops: HarnessOps, private val holder
         val bytes = if (image.startsWith("/results/")) {
             val f = resultFileOf(image)
             if (f.name.endsWith(".mp4")) throw ApiError(400, "that result is a clip. Send one of its frames as a picture")
+            if (f.name.endsWith(".glb")) throw ApiError(400, "that result is a 3D object, not a picture")
             f.readBytes()
         } else try {
             Base64.decode(image.substringAfter("base64,"), Base64.DEFAULT)

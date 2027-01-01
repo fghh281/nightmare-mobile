@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
@@ -85,7 +84,8 @@ internal fun RunOnDialog(
     onDecoder: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
+    StudioDialog(
+        ownScroll = true,
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.run_on_title, spec.label)) },
         text = {
@@ -128,7 +128,8 @@ internal fun RunOnContent(
                 RunOn.AUTO -> stringResource(if (!autoInt8) R.string.run_on_auto_detail else R.string.run_on_auto_int8_detail, autoRoute)
                 RunOn.NPU -> stringResource(if (!autoInt8) R.string.run_on_npu_detail else R.string.run_on_npu_16bit_detail)
                 RunOn.NPU_INT8 -> stringResource(if (video) R.string.run_on_int8_video_detail else R.string.run_on_int8_detail)
-                RunOn.GPU -> stringResource(R.string.run_on_gpu_detail)
+                // ⭐ An MNN model's GPU is any phone's, and brings no other engine ([com.abrah.nightmare.MnnRoute]).
+                RunOn.GPU -> stringResource(if (com.abrah.nightmare.MnnRoute.takes(spec)) R.string.run_on_gpu_mnn_detail else R.string.run_on_gpu_detail)
                 RunOn.CPU -> stringResource(R.string.run_on_cpu_detail)
             }
             val enabled = no == null
@@ -156,7 +157,7 @@ internal const val MUSIC_AUTO = "NPU INT8"
 /** ⭐ **Run on** for an ACE-Step model: [RunOnDialog]'s two rows that differ there, Auto and CPU. */
 @Composable
 internal fun MusicRunOnDialog(label: String, current: RunOn, onPick: (RunOn) -> Unit, onDismiss: () -> Unit) {
-    AlertDialog(
+    StudioDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.run_on_title, label)) },
         text = { MusicRunOnContent(current) { onDismiss(); onPick(it) } },

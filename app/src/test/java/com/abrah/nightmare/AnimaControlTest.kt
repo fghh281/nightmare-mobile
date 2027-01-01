@@ -141,6 +141,90 @@ class AnimaControlTest {
         }
     }
 
+    /** [b] at [scale] of its size, each pixel the mean of what it covers, as a picture made smaller is. */
+    private fun smaller(b: android.graphics.Bitmap, scale: Float): Triple<IntArray, Int, Int> {
+        val px = IntArray(b.width * b.height); b.getPixels(px, 0, b.width, 0, 0, b.width, b.height)
+        val w = (b.width * scale).toInt(); val h = (b.height * scale).toInt()
+        val fx = b.width.toFloat() / w; val fy = b.height.toFloat() / h
+        return Triple(IntArray(w * h) { i ->
+            val x0 = i % w * fx; val y0 = i / w * fy
+            val sum = FloatArray(4)
+            for (y in y0.toInt()..minOf(b.height - 1, (y0 + fy).toInt())) for (x in x0.toInt()..minOf(b.width - 1, (x0 + fx).toInt())) {
+                val part = (minOf(x + 1f, x0 + fx) - maxOf(x.toFloat(), x0)) * (minOf(y + 1f, y0 + fy) - maxOf(y.toFloat(), y0))
+                if (part <= 0) continue
+                val p = px[y * b.width + x]
+                for (c in 0..2) sum[c] += part * (p shr (16 - 8 * c) and 0xFF)
+                sum[3] += part
+            }
+            (0..2).fold(0xFF) { a, c -> a shl 8 or (sum[c] / sum[3] + .5f).toInt() }
+        }, w, h)
+    }
+
+    @Test
+    fun `a skeleton made much smaller keeps its body, whose dots are a few soft pixels`() {
+        for (scale in listOf(.75f, .5f, .4f, .33f)) for (p in ReadyPose.entries) {
+            val want = p.pose(832f / 1216)
+            val (px, w, h) = smaller(OpenPoseRender.render(listOf(want), 832, 1216), scale)
+            val got = SkeletonReader.people(px, w, h)
+            assertEquals("$p at $scale: people", 1, got.size)
+            for (i in 0..13) {
+                assertTrue("$p at $scale, joint $i", got[0].present[i])
+                assertEquals("$p at $scale, joint $i x", want.x[i] * 832, got[0].x[i] * 832, 10f)
+                assertEquals("$p at $scale, joint $i y", want.y[i] * 1216, got[0].y[i] * 1216, 10f)
+            }
+        }
+    }
+
+    @Test
+    fun `two small people stay two, and a face whose nose is painted over stays on its body`() {
+        val two = listOf(ReadyPose.WAVING, ReadyPose.HANDS_ON_HIPS).mapIndexed { i, p -> p.pose(1.2f).transformed(.8f, if (i == 0) -.18f else .18f, 0f) }
+        val (px, w, h) = smaller(OpenPoseRender.render(two, 1216, 1024), .4f)
+        val got = SkeletonReader.people(px, w, h).sortedBy { it.x[1] }
+        assertEquals(2, got.size)
+        for (k in 0..1) for (i in 0..13) assertEquals("person $k joint $i", two[k].x[i], got[k].x[i], .012f)
+        val b = OpenPoseRender.render(listOf(ReadyPose.STANDING.pose(1f)), 1024, 1024)
+        val all = IntArray(1024 * 1024); b.getPixels(all, 0, 1024, 0, 0, 1024, 1024)
+        val nose = OpenPoseRender.jointColour(0) or (0xFF shl 24)
+        val one = SkeletonReader.people(IntArray(all.size) { if (all[it] == nose) 0xFF shl 24 else all[it] }, 1024, 1024).single()
+        assertTrue(!one.present[0] && (1..17).all { one.present[it] })
+    }
+
+    /** [b] at twice its size, each pixel four: dots of about 17 px. */
+    private fun doubled(b: android.graphics.Bitmap): Triple<IntArray, Int, Int> {
+        val px = IntArray(b.width * b.height); b.getPixels(px, 0, b.width, 0, 0, b.width, b.height)
+        val w = b.width * 2
+        return Triple(IntArray(px.size * 4) { px[it / w / 2 * b.width + it % w / 2] }, w, b.height * 2)
+    }
+
+    @Test
+    fun `one arm in large dots is still that arm`() {
+        val whole = ReadyPose.STANDING.pose(1f)
+        val arm = OpenPoseRender.Pose().also { for (i in 2..4) it.set(i, whole.x[i], whole.y[i]) }
+        val (px, w, h) = doubled(OpenPoseRender.render(listOf(arm), 512, 512))
+        val got = SkeletonReader.people(px, w, h).single()
+        assertEquals(listOf(2, 3, 4), (0 until OpenPoseRender.JOINTS).filter { got.present[it] })
+        for (i in 2..4) assertEquals("joint $i", arm.x[i], got.x[i], .01f)
+    }
+
+    @Test
+    fun `a person in large dots stays beside one in small soft dots`() {
+        // The large one without a right forearm: a whole body would end the reading before the soft one.
+        val large = ReadyPose.STANDING.pose(1f).also { it.present[4] = false }
+        val (a, w, h) = doubled(OpenPoseRender.render(listOf(large), 512, 512))
+        val small = ReadyPose.STANDING.pose(832f / 1216)
+        val (b, bw, bh) = smaller(OpenPoseRender.render(listOf(small), 832, 1216), .4f)
+        val wide = w + bw
+        val px = IntArray(wide * h) { val x = it % wide; val y = it / wide; if (x < w) a[y * w + x] else if (y < bh) b[y * bw + x - w] else 0xFF shl 24 }
+        val got = SkeletonReader.people(px, wide, h).sortedBy { it.x[1] }
+        assertEquals("people", 2, got.size)
+        for (i in 0..13) {
+            assertEquals("large, joint $i", i != 4, got[0].present[i])
+            assertTrue("small, joint $i", got[1].present[i])
+        }
+        assertEquals(large.x[1] * w / wide, got[0].x[1], .01f)
+        assertEquals((w + small.x[1] * bw) / wide, got[1].x[1], .01f)
+    }
+
     @Test
     fun `two people stay two, and a photo's worth of nothing is nobody`() {
         val two = listOf(ReadyPose.WAVING, ReadyPose.HANDS_ON_HIPS).mapIndexed { i, p -> p.pose(1.2f).transformed(.8f, if (i == 0) -.18f else .18f, 0f) }
@@ -222,13 +306,16 @@ class AnimaControlTest {
 
     @Test
     fun `the engine gets the figure's depth, at the picture's own size`() = runBlocking {
+        LastUse.forget()
         install()
         val host = WholeRenderHost()
         val uri = readyPosePicture(app, ReadyPose.STANDING, 832, 1216)
         Executor(host, android = app).run(graph(uri, SdSampler.CONTROLNET to "openpose", SdSampler.CONTROL_STRENGTH to "0.6"))
         val c = host.control!!
         assertEquals(0.6, c.strength, 1e-9); assertEquals(0.5, c.end, 1e-9)
-        val b = BitmapFactory.decodeByteArray(c.png, 0, c.png.size)
+        // ⭐ …and the run is written down for "Recently used first" in Models: the model and its ControlNet.
+        assertTrue(LastUse.all(app).keys.toString(), LastUse.all(app).keys.containsAll(listOf(AnimaControl.ID, graph(uri).nodes.last().params.getValue("model"))))
+        val b = BitmapFactory.decodeByteArray(c.png, 0, c.png!!.size)
         assertEquals(832 to 1216, b.width to b.height)
         val chest = b.getPixel(416, 400)
         assertTrue("grey and near", (chest and 0xFF) > 180 && (chest shr 16 and 0xFF) == (chest and 0xFF))
@@ -252,7 +339,7 @@ class AnimaControlTest {
         )
         val run = Executor(host, android = app).run(inpaint)
         assertNotNull("no depth picture was sent: $run", host.control)
-        val b = host.control!!.let { BitmapFactory.decodeByteArray(it.png, 0, it.png.size) }
+        val b = host.control!!.let { BitmapFactory.decodeByteArray(it.png!!, 0, it.png!!.size) }
         assertNotNull(host.mask)
         val sent = BitmapFactory.decodeByteArray(host.image!!, 0, host.image!!.size)
         assertEquals(sent.width to sent.height, b.width to b.height)

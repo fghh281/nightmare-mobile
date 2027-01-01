@@ -592,6 +592,9 @@ object UpscaleNode : NodeType {
      * upstream does it (`performUpscale`) — it caps the SIZE, not the time.
      */
     const val SCALE = "scale"
+
+    /** How long an upscale waits for LivePortrait at work; a test waits less. */
+    internal var portraitWaitMs = 15_000L
     const val NATIVE_SCALE = 4
     val SCALES = listOf("2x", "3x", "4x")
 
@@ -679,6 +682,8 @@ object UpscaleNode : NodeType {
         scale: Int = NATIVE_SCALE,
         /** ⭐ Inside a render: never the diffusion upscaler ([UpscalerChoice.resolve]). */
         quick: Boolean = false,
+        /** ⭐ GitHub #235: 0 to 8, read by the diffusion upscaler alone ([UpscalerChoice.takesCreativity]). */
+        creativity: Int = UpscalerChoice.CREATIVITY,
     ): Value.Image {
         val src = ctx.images.get(image.id)
             ?: throw IllegalStateException(
@@ -688,6 +693,15 @@ object UpscaleNode : NodeType {
             ?: throw IllegalStateException(
                 "node \"$nodeId\": upscaling needs a platform context to find the weights"
             )
+        // ⚠⚠ As every picture render does: LivePortrait runs in the app's own process and holds the NPU's memory (TG-092, an 8s Gen 3
+        // whose upscalers all failed after one). ⚠ At work it cannot be closed: a face edit is over in a moment, and the upscale at a
+        // long render's end waits for it; a clip is not, so then it says so. One inside a render ([quick]) goes on, as the render did.
+        if (!quick) kotlinx.coroutines.withTimeoutOrNull(portraitWaitMs) {
+            while (com.abrah.nightmare.portrait.LivePortrait.atWork) kotlinx.coroutines.delay(100)
+        } ?: run {
+            throw IllegalStateException(ctx.text(R.string.run_upscale_liveportrait_busy, "LivePortrait is still at work. Upscale again when it has finished"))
+        }
+        PictureModels.releaseAll()
         // ⭐⭐ THE resolve (#189): a button id runs the model Settings chose for it, falling back to its built-in.
         val spec = UpscalerChoice.resolve(android, upscalerId, quick)
         val id = spec?.id ?: upscalerId
@@ -697,6 +711,7 @@ object UpscaleNode : NodeType {
                     (spec?.label ?: id) +
                     "\" is not installed. Open Models and download it"
             )
+        LastUse.mark(android, id)
         // ⭐ An ESRGAN with no engine at all fetches it here ([UpscalerCatalog.ensureEngine]); the failure is a sentence.
         val job = currentCoroutineContext()[kotlinx.coroutines.Job]
         try {
@@ -709,7 +724,9 @@ object UpscaleNode : NodeType {
         }
         // ⚠ RAW RGB, not a PNG: /upscale takes 3*w*h uncompressed bytes.
         val rgb = rgbBytes(src)
-        ctx.say(RunFacts.add(RunFacts.Part(
+        // ⚠ Not inside a render ([quick]): that one has said what it does.
+        if (!quick) ctx.stage(ctx.text(R.string.upscale_with, "Upscaling with %1\$s…", spec?.label ?: id).removeSuffix("…"))
+        ctx.log(RunFacts.add(RunFacts.Part(
             model = spec?.label ?: id,
             params = listOf("${src.width}x${src.height} to ${src.width * scale}x${src.height * scale}"),
             engine = if (path.endsWith(".bin")) QnnPack.SDK else DitEngine.pin, backend = true,
@@ -721,7 +738,7 @@ object UpscaleNode : NodeType {
                 )
             }
             // ⭐ 2x is a quarter of the work; 3x is the 4x picture made smaller, as with the others.
-            ctx.host.restore(rgb, src.width, src.height, path, if (scale == 2) 2 else NATIVE_SCALE, ctx.onProgress)
+            ctx.host.restore(rgb, src.width, src.height, path, if (scale == 2) 2 else NATIVE_SCALE, creativity, ctx.onProgress)
         } else ctx.host.upscale(rgb, src.width, src.height, path)
         return when (r) {
             is Ops.Result.Ok -> {

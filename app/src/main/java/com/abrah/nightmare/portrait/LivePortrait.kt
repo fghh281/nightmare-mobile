@@ -109,6 +109,8 @@ object LivePortrait {
 
     // ---- the Models, Faces row: [com.abrah.nightmare.detail.PartDetector]'s shape exactly
 
+    /** ⭐ Its key in [com.abrah.nightmare.LastUse]. */
+    const val ID = "liveportrait"
     const val LABEL = "Face editor (LivePortrait)"
 
     /** This phone's tier, whole. */
@@ -188,6 +190,9 @@ object LivePortrait {
         Log.i(TAG, "released (idle, low memory or a render)")
     }
 
+    /** ⭐ A clip or a face edit is being made with it: it cannot be closed. */
+    val atWork: Boolean get() = idle.inUse
+
     /** ⭐ Let the graphs go now if nothing is using them. */
     fun trim() = idle.releaseNow()
 
@@ -196,6 +201,7 @@ object LivePortrait {
         idle.begin()
         try {
             open(context)
+            com.abrah.nightmare.LastUse.mark(context, ID)
             return block()
         } finally {
             idle.end()

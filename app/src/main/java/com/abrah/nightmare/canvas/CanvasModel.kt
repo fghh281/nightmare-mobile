@@ -1,10 +1,13 @@
 package com.abrah.nightmare.canvas
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import com.abrah.nightmare.Graph
 import com.abrah.nightmare.Node
 import com.abrah.nightmare.NodeType
 import com.abrah.nightmare.Port
 import com.abrah.nightmare.Source
+import com.abrah.nightmare.fileBehind
 
 /**
  * Where the nodes are, and where a finger lands.
@@ -56,6 +59,9 @@ data class Workflow(
      */
     val proseLines: Map<String, Int> = emptyMap(),
 ) {
+    /** ⭐ Whether the nodes lie, and are as large, as in [other]: only the person's hand changes that on an open flow. */
+    fun laidOutAs(other: Workflow): Boolean = positions == other.positions && sizes == other.sizes && proseLines == other.proseLines
+
     fun moved(id: String, to: Pt) = copy(positions = positions + (id to to))
 
     /**
@@ -280,6 +286,25 @@ object Sizes {
             PORT_RADIUS + BODY_PADDING
 }
 
+/**
+ * ⭐ "Advanced view text size" in Settings, Appearance (the user, 2026-12-31: "the default text size in advanced view is too small"). [scale]
+ * is a multiple of the sizes the canvas was drawn at until then, which is still the smallest one offered. ⚠ Largest first, as [com.abrah.nightmare.ui.DefaultZoom].
+ */
+enum class CanvasTextSize(val scale: Float) {
+    LARGE(1.6f),
+    NORMAL(1.4f),
+    SMALL(1.2f),
+    SMALLEST(1f),
+}
+
+/**
+ * ⭐ The size chosen ([com.abrah.nightmare.Prefs] keeps it). ⚠ One for the app and Compose state, as [CanvasColors.light]: the drawing and every hit
+ * test go through [layout], which reads it here, so neither can have another size than the other.
+ */
+object CanvasText {
+    var size by androidx.compose.runtime.mutableStateOf(CanvasTextSize.NORMAL)
+}
+
 /** A node laid out: where it is, how big, and where its ports are. */
 data class NodeBox(
     val id: String,
@@ -318,6 +343,11 @@ data class NodeBox(
     val refSecond: Preview? = null,
     /** ⭐ Text drawn in the body — a prompt node's prompts. Null for every other node. */
     val prose: Prose? = null,
+    /** ⭐ How large its texts are drawn ([CanvasTextSize.scale]). */
+    val text: Float = 1f,
+    /** ⭐ Its height at the smallest text, and there with nothing typed either: what [slid] goes by. */
+    val plainHeight: Float = height,
+    val emptyHeight: Float = plainHeight,
 ) {
     /** The area a preview occupies, and the drag target that resizes it. */
     data class Preview(
@@ -425,9 +455,9 @@ data class NodeBox(
      * ⚠⚠ **One definition, two consumers.** The renderer draws these boxes and
      * the canvas hit-tests them to decide which field a tap landed on; if the
      * two computed the rect separately they would drift, and a tap would edit
-     * the field next to the one under the finger. The renderer measures its
-     * text and so is exact to the pixel, but it agrees with this because both
-     * are driven by [Prose.maxLines].
+     * the field next to the one under the finger. ⚠ Zoomed out the renderer may
+     * start a box lower than here, to make room for its caption, and never
+     * draws outside it ([proseField]).
      */
     fun proseRects(): List<Triple<String, Float, Float>> {
         val p = prose ?: return emptyList()
@@ -435,13 +465,15 @@ data class NodeBox(
         // ⚠ Each box is its OWN text's height. Still plain arithmetic, and
         // still the single definition both the renderer and the hit test use.
         return p.fields.mapIndexed { i, (field, _) ->
-            val boxH = (p.lines.getOrElse(i) { p.maxLines }) * Sizes.PROSE_LINE_HEIGHT +
-                2 * Sizes.PROSE_BOX_PAD
-            val top = y + Sizes.PROSE_LINE_HEIGHT
+            val boxH = (p.lines.getOrElse(i) { p.maxLines }) * proseLine + 2 * Sizes.PROSE_BOX_PAD
+            val top = y + proseLine
             y = top + boxH + Sizes.PROSE_BOX_PAD
             Triple(field, top, top + boxH)
         }
     }
+
+    /** ⭐ One line of its prose, world units: the box, the tap, the vertical drag and the drawing all count with it. */
+    val proseLine get() = Sizes.PROSE_LINE_HEIGHT * text
 
     val right get() = topLeft.x + width
     val bottom get() = topLeft.y + height
@@ -636,8 +668,14 @@ fun layout(
     beforePreviews: Map<String, Pair<String, Float>> = emptyMap(),
     /** ⭐ Swap sampler id -> its ControlNet hint ([CanvasState.controlHints]). */
     controlHints: Map<String, Pair<String, Float>> = emptyMap(),
+    /** ⭐ How large the texts are; a prompt box grows with it, and nothing else. ⚠ Every box carries it on ([NodeBox.text]). */
+    text: Float = CanvasText.size.scale,
+    /** ⭐ The cards dragged at this text size ([CanvasState.held]). */
+    held: Map<String, HeldCard> = emptyMap(),
+    /** ⭐ A model's fixed prompt by its id: the count on a Prompt node holds it, as the page's does. */
+    prefixOf: (String) -> String = { "" },
 ): List<NodeBox> =
-    workflow.graph.nodes.map { n ->
+    slid(workflow.graph.nodes.map { n ->
         val type = types[n.type]
         val pos = workflow.positions[n.id] ?: Pt(0f, 0f)
         val width = workflow.widthOf(n.id, type)
@@ -672,22 +710,21 @@ fun layout(
         // character count implies.
         val usable = (width - 2 * Sizes.BODY_PADDING - 2 * Sizes.PROSE_BOX_PAD)
             .coerceAtLeast(1f)
-        val perChar = Sizes.PROSE_FONT_SP * 0.6f
-        val charsPerLine = (usable / perChar).toInt().coerceAtLeast(8)
+        fun charsPerLine(size: Float) = (usable / (Sizes.PROSE_FONT_SP * size * 0.6f)).toInt().coerceAtLeast(8)
         // ⭐ How many lines one field's text actually needs, at this node's
         // width. ⚠ One extra, because the wrap breaks on WORDS: a long word
         // pushed to the next line makes the true count one more than the
         // character count implies.
-        fun linesFor(text: String): Int =
+        fun linesFor(value: String, size: Float = text): Int =
             // ⚠⚠ Never ONE, even empty. A one-line box is a thin strip to aim a
             // finger at, and a TAP is what opens the field for editing — which
             // is the constraint the uniform-height rule was protecting before
             // "hug the text" replaced it. Hugging wins for a box with text in
             // it; an empty one keeps a target.
-            if (text.isBlank()) Sizes.PROSE_MIN_LINES
+            if (value.isBlank()) Sizes.PROSE_MIN_LINES
             else maxOf(
                 workflow.proseLinesOf(n.id),
-                wrappedLines(text, charsPerLine),
+                wrappedLines(value, charsPerLine(size)),
             )
         val perFieldLines = (type?.prose.orEmpty())
             .maxOfOrNull { linesFor(n.params[it].orEmpty()) }
@@ -793,12 +830,24 @@ fun layout(
                 val budget = com.abrah.nightmare.PromptTokens.budgetFor(workflow.graph, n.id)
                 NodeBox.Prose(
                     fields,
-                    lines * Sizes.PROSE_LINE_HEIGHT + fields.size * Sizes.PROSE_BOX_PAD * 2,
+                    lines * Sizes.PROSE_LINE_HEIGHT * text + fields.size * Sizes.PROSE_BOX_PAD * 2,
                     perFieldLines,
                     per,
-                    fields.map { (_, value) -> com.abrah.nightmare.PromptTokens.count(value, budget) },
+                    prefixModelFor(workflow.graph, n.id)?.let { prefixOf(it.id) }.orEmpty().let { prefix ->
+                        fields.map { (name, value) -> com.abrah.nightmare.PromptTokens.countBox(name, value, budget, prefix) }
+                    },
                 )
             }
+        val height = (if (prose != null) Sizes.portsExtent(nIn, nOut)
+            else Sizes.nodeHeight(nIn, nOut)) +
+            (preview?.let { it.height + Sizes.BODY_PADDING } ?: 0f) +
+            (beforePreview?.let { it.height + Sizes.BODY_PADDING } ?: 0f) +
+            (refPreview?.let { maxOf(it.height, pair?.last()?.height ?: 0f) + Sizes.BODY_PADDING } ?: 0f) +
+            (prose?.let { it.height + Sizes.BODY_PADDING } ?: 0f)
+        // ⚠ Only the lines differ: captions and boxes, each field with one line for its caption.
+        fun tall(lines: (String) -> Int) =
+            if (prose == null) height
+            else height - prose.height + prose.fields.sumOf { 1 + lines(it.second) } * Sizes.PROSE_LINE_HEIGHT + prose.fields.size * Sizes.PROSE_BOX_PAD * 2
         NodeBox(
             id = n.id,
             type = type,
@@ -808,19 +857,17 @@ fun layout(
             // ⚠ A node with a BODY anchors it just under the last port
             // ([Sizes.portsExtent]); one without keeps [Sizes.nodeHeight]'s
             // minimum, so an empty node is still a comfortable box.
-            height = (if (prose != null) Sizes.portsExtent(nIn, nOut)
-                else Sizes.nodeHeight(nIn, nOut)) +
-                (preview?.let { it.height + Sizes.BODY_PADDING } ?: 0f) +
-                (beforePreview?.let { it.height + Sizes.BODY_PADDING } ?: 0f) +
-                (refPreview?.let { maxOf(it.height, pair?.last()?.height ?: 0f) + Sizes.BODY_PADDING } ?: 0f) +
-                (prose?.let { it.height + Sizes.BODY_PADDING } ?: 0f),
+            height = height,
             preview = preview,
             beforePreview = beforePreview,
             refPreview = refPreview,
             refSecond = pair?.last(),
             prose = prose,
+            text = text,
+            plainHeight = if (text == 1f) height else tall { linesFor(it, 1f) },
+            emptyHeight = tall { Sizes.PROSE_MIN_LINES },
         )
-    }
+    }, held)
 
 /**
  * The port nearest [worldPoint] within the touch radius, or null.
@@ -901,7 +948,7 @@ fun connectionError(from: PortRef, to: PortRef): String? = when {
  * both without every image node learning what a video is.
  */
 private fun typeFits(from: String, to: String): Boolean =
-    from == to || (to == "MEDIA" && (from == "IMAGE" || from == "VIDEO"))
+    from == to || (to == "MEDIA" && (from == "IMAGE" || from == "VIDEO" || from == "OBJECT"))
 
 /**
  * A failure, short enough to sit on a node.
@@ -955,8 +1002,7 @@ private fun dist2(a: Pt, b: Pt): Float {
 
 /**
  * ⭐⭐ The seed lock on [nodeId]'s picture: the sampler behind it, whether its
- * seed is PINNED, and the value — the typed seed when pinned, the one it last
- * rolled when not. Null when there is no sampler, or nothing has rolled yet.
+ * seed is PINNED, and the value — the seed the picture shows ([seedFor]). Null when there is no sampler, or nothing has rolled yet.
  *
  * ⚠⚠⚠ **A TOGGLE, always shown while there is a seed.** Reported 2026-09-23:
  * *"when i click it it just disappears"*. The first version answered "is there
@@ -972,12 +1018,14 @@ fun seedLock(
     graph: com.abrah.nightmare.Graph,
     nodeId: String,
     detail: (String) -> String?,
+    /** ⭐ The picture's own seed when it came from Results ([CanvasState.openedSeeds]). ⚠ Before the last Run's: that one may have failed. */
+    opened: String? = null,
 ): SeedLock? {
     val sampler = samplerFor(graph, nodeId) ?: return null
-    val typed = graph.byId[sampler]?.params?.get("seed")?.trim().orEmpty()
-    if (typed.isNotEmpty() && typed != "0") return SeedLock(sampler, true, typed)
-    val rolled = seedFor(graph, nodeId, detail) ?: return null
-    return SeedLock(sampler, false, rolled)
+    // ⚠ The number the seed row shows, and closed only while a Run would make it again: 5 typed after a Run that rolled 123 closed the
+    // padlock beside "Seed 123".
+    val shown = opened ?: seedFor(graph, nodeId, detailFor = detail) ?: return null
+    return SeedLock(sampler, graph.byId[sampler]?.params?.get("seed")?.trim() == shown, shown)
 }
 
 /** The param write that flips [lock]: pin its value, or release to `0` (roll). */
@@ -1005,24 +1053,12 @@ fun toggleSeedLock(lock: SeedLock): Pair<String, String> =
 fun seedFor(
     graph: com.abrah.nightmare.Graph,
     nodeId: String,
+    among: Set<String>? = null,
     detailFor: (String) -> String? = { null },
 ): String? {
-    // ⚠ Breadth-first from the node itself, so the NEAREST sampler wins. A graph
-    // with two of them feeding a blend has two seeds and no single answer; the
-    // one that fed this picture most directly is the honest pick.
-    val seen = mutableSetOf<String>()
-    val queue = ArrayDeque(listOf(nodeId))
-    while (queue.isNotEmpty()) {
-        val id = queue.removeFirst()
-        if (!seen.add(id)) continue
-        val node = graph.byId[id] ?: continue
-        if (com.abrah.nightmare.isSampler(node.type)) {
-            ROLLED_SEED.find(detailFor(id).orEmpty())?.let { return it.groupValues[1] }
-            return node.params["seed"]?.trim()?.takeIf { it.isNotBlank() && it != "0" }
-        }
-        node.inputs.values.forEach { queue.addLast(it.node) }
-    }
-    return null
+    val id = samplerFor(graph, nodeId, among) ?: return null
+    ROLLED_SEED.find(detailFor(id).orEmpty())?.let { return it.groupValues[1] }
+    return graph.byId.getValue(id).params["seed"]?.trim()?.takeIf { it.isNotBlank() && it != "0" }
 }
 
 /**
@@ -1063,10 +1099,11 @@ fun videosAfter(
     videos: Map<String, String>,
     outputs: Map<String, com.abrah.nightmare.Value>,
 ): Map<String, String> {
-    val made = outputs.mapNotNull { (id, v) -> (v as? com.abrah.nightmare.Value.Video)?.let { id to it } }
+    // ⭐ A 3D object's file travels here too ([com.abrah.nightmare.Value.fileBehind]); [isObjectFile] tells the two apart.
+    val made = outputs.filterValues { it is com.abrah.nightmare.Value.Video || it is com.abrah.nightmare.Value.Object }
     if (made.isEmpty()) return videos
-    val (stills, clips) = made.partition { it.second.isStill }
-    return videos - stills.map { it.first }.toSet() + clips.associate { (id, v) -> id to v.path }
+    val files = made.mapNotNull { (id, v) -> v.fileBehind()?.let { id to it } }.toMap()
+    return videos - (made.keys - files.keys) + files
 }
 
 /**
@@ -1105,18 +1142,22 @@ fun clipOwner(
 /**
  * ⭐ WHICH sampler feeds [nodeId] — the node a locked seed has to be written to.
  *
- * ⚠ Same breadth-first walk as [seedFor], and deliberately so: the seed shown
+ * ⚠ [seedFor] asks it too, and deliberately so: the seed shown
  * on a picture and the node a lock writes to must be the same sampler, or the
  * lock pins a number the picture did not come from.
+ *
+ * ⚠ Breadth-first from the node itself, so the NEAREST sampler wins. A graph with two of them feeding a blend has two seeds and no
+ * single answer; the one that fed this picture most directly is the honest pick. [among]: the nearest whose type is one of these.
  */
-fun samplerFor(graph: com.abrah.nightmare.Graph, nodeId: String): String? {
+fun samplerFor(graph: com.abrah.nightmare.Graph, nodeId: String, among: Set<String>? = null): String? {
     val seen = mutableSetOf<String>()
     val queue = ArrayDeque(listOf(nodeId))
     while (queue.isNotEmpty()) {
         val id = queue.removeFirst()
         if (!seen.add(id)) continue
         val node = graph.byId[id] ?: continue
-        if (com.abrah.nightmare.isSampler(node.type)) return id
+        // ⭐ Image to 3D has a seed of its own to show and lock. ⚠ Not in [com.abrah.nightmare.isSampler]: it draws no picture.
+        if ((com.abrah.nightmare.isSampler(node.type) || node.type == com.abrah.nightmare.three.ObjectNode.name) && (among == null || node.type in among)) return id
         node.inputs.values.forEach { queue.addLast(it.node) }
     }
     return null
@@ -1248,6 +1289,7 @@ internal val KNOB_RESOURCES = mapOf(
     "adjust_colours" to com.abrah.nightmare.R.string.knob_adjust_colours,
     "brightness" to com.abrah.nightmare.R.string.knob_brightness,
     "contrast" to com.abrah.nightmare.R.string.knob_contrast,
+    "creativity" to com.abrah.nightmare.R.string.knob_creativity,
     "saturation" to com.abrah.nightmare.R.string.knob_saturation,
     "warmth" to com.abrah.nightmare.R.string.knob_warmth,
     "subseed" to com.abrah.nightmare.R.string.knob_subseed,
@@ -1276,6 +1318,8 @@ internal val KNOB_RESOURCES = mapOf(
     "hand_denoise" to com.abrah.nightmare.R.string.knob_detail_denoise,
     "autosave" to com.abrah.nightmare.R.string.knob_autosave,
     "only_masked" to com.abrah.nightmare.R.string.knob_only_masked,
+    com.abrah.nightmare.InpaintFix.PARAM to com.abrah.nightmare.R.string.knob_inpaint_fix,
+    com.abrah.nightmare.three.ObjectNode.REPAINT to com.abrah.nightmare.R.string.knob_repaint_object,
     "tap_select" to com.abrah.nightmare.R.string.knob_tap_select,
     "pick_select" to com.abrah.nightmare.R.string.knob_pick_select,
     "eyebrow_direction" to com.abrah.nightmare.R.string.knob_lp_eyebrow_direction,
@@ -1355,6 +1399,7 @@ private val TITLE_RESOURCES = listOf(
     "Image edit" to com.abrah.nightmare.R.string.flow_flux_edit_name,
     "Inpaint" to com.abrah.nightmare.R.string.palette_node_inpaint,
     "Music" to com.abrah.nightmare.R.string.flow_music_name,
+    "Image to 3D" to com.abrah.nightmare.R.string.flow_image_to_3d_name,
 )
 
 fun String.localizedTitle(context: android.content.Context): String {

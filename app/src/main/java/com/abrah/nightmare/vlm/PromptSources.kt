@@ -18,7 +18,7 @@ import java.io.File
  * The encoders are stock llama.cpp chat GGUFs that keep their output head (`docs/FLORENCE.md` §8):
  * - Qwen3-VL-4B Instruct Q4_0 (bartowski): Krea 2, FLUX.3 Klein, Fibo 2.0, MiniMax H3 Image, H3 and H3 Ref; Fibo's
  *   three entries and H3 Ref also install its f16 vision projector, so Describe can run there too;
- * - Qwen3-VL-8B Instruct Q4_0: Qwen Image 2.1 (bartowski, with its f16 projector) and Ideogram 4 (unsloth, none);
+ * - Qwen3-VL-8B Instruct Q4_0: Qwen Image 2.1 (bartowski, with its f16 projector) and Ideogram 4 and 4.6 (unsloth, none);
  * - Qwen3-8B Q4_0 (bartowski): FLUX.2 Klein 9B; Qwen3.5-9B Q4_0 (unsloth): the four MOSS models. Text only.
  * ⚠ Not FLUX.2 Klein 4B's nor Z-Image's (TG-079): that `llm.gguf` is Qwen3-4B's weights alone. It has no metadata at all (no
  *   architecture, tokenizer or chat template) and PyTorch's tensor names, so llama.cpp cannot load it.
@@ -34,12 +34,14 @@ import java.io.File
 internal object PromptSources {
 
     /** What a source is. [big]: the 8B and 9B files, 4.8 to 5.4 GB, kept off the routes they cannot run on ([usable]). */
-    enum class Kind(val label: String, val big: Boolean, val layers: Int) {
+    enum class Kind(val label: String, val big: Boolean, val layers: Int, internal val kvBytes: Long = KV_BYTES) {
         SHIPPED("Qwen3-VL 4B", false, 36),
         VL4B("Qwen3-VL 4B", false, 36),
         VL8B("Qwen3-VL 8B", true, 36),
         QWEN3_8B("Qwen3 8B", true, 36),
         QWEN35_9B("Qwen3.5 9B", true, 32),
+        /** ⭐ The Chat's own download ([PhoneChat]), never one of [ENCODERS]: Enhance and Describe do not see it. */
+        QWEN35_4B("Qwen3.5 4B", false, 32, QWEN35_4B_KV),
     }
 
     /**
@@ -71,13 +73,13 @@ internal object PromptSources {
 
     private const val HF = "https://huggingface.co/"
 
-    val VL4B = RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen_Qwen3-VL-4B-Instruct-Q4_0.gguf", "llm.gguf", 2_375_774_112L)
-    val VL4B_VISION = RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/main/mmproj-Qwen_Qwen3-VL-4B-Instruct-f16.gguf", "llm_vision.gguf", 836_180_256L)
-    val VL8B = RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-8B-Instruct-GGUF/resolve/main/Qwen_Qwen3-VL-8B-Instruct-Q4_0.gguf", "llm.gguf", 4_787_333_600L)
-    val VL8B_VISION = RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-8B-Instruct-GGUF/resolve/main/mmproj-Qwen_Qwen3-VL-8B-Instruct-f16.gguf", "llm_vision.gguf", 1_159_029_920L)
-    val VL8B_UNSLOTH = RemoteFile(HF + "unsloth/Qwen3-VL-8B-Instruct-GGUF/resolve/main/Qwen3-VL-8B-Instruct-Q4_0.gguf", "llm.gguf", 4_787_333_984L)
-    val QWEN3_8B = RemoteFile(HF + "bartowski/Qwen_Qwen3-8B-GGUF/resolve/main/Qwen_Qwen3-8B-Q4_0.gguf", "llm.gguf", 4_787_332_640L)
-    val QWEN35_9B = RemoteFile(HF + "unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_0.gguf", "llm.gguf", 5_379_417_312L)
+    val VL4B = RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/30cab06d3c6ade289ddc97a9d7c75c2b847ff32a/Qwen_Qwen3-VL-4B-Instruct-Q4_0.gguf", "llm.gguf", 2_375_774_112L)
+    val VL4B_VISION = RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/30cab06d3c6ade289ddc97a9d7c75c2b847ff32a/mmproj-Qwen_Qwen3-VL-4B-Instruct-f16.gguf", "llm_vision.gguf", 836_180_256L)
+    val VL8B = RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-8B-Instruct-GGUF/resolve/6398fcccbd940691854d2cffd85b435ed8eee4ca/Qwen_Qwen3-VL-8B-Instruct-Q4_0.gguf", "llm.gguf", 4_787_333_600L)
+    val VL8B_VISION = RemoteFile(HF + "bartowski/Qwen_Qwen3-VL-8B-Instruct-GGUF/resolve/6398fcccbd940691854d2cffd85b435ed8eee4ca/mmproj-Qwen_Qwen3-VL-8B-Instruct-f16.gguf", "llm_vision.gguf", 1_159_029_920L)
+    val VL8B_UNSLOTH = RemoteFile(HF + "unsloth/Qwen3-VL-8B-Instruct-GGUF/resolve/b93a7ee713758252c555be4210c00540df954dc2/Qwen3-VL-8B-Instruct-Q4_0.gguf", "llm.gguf", 4_787_333_984L)
+    val QWEN3_8B = RemoteFile(HF + "bartowski/Qwen_Qwen3-8B-GGUF/resolve/0b69f75b7472688e6808490aa2b85efdb81b5ce7/Qwen_Qwen3-8B-Q4_0.gguf", "llm.gguf", 4_787_332_640L)
+    val QWEN35_9B = RemoteFile(HF + "unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_0.gguf", "llm.gguf", 5_379_417_312L)
 
     /**
      * ⭐ [SharedFiles.endsDigest] of each published file: the first 4 MiB hold the GGUF header (architecture, tokenizer, chat
@@ -191,9 +193,12 @@ internal object PromptSources {
      * ⭐ Memory a call needs free before it loads, or the checkpoint goes out first ([VisionDescriber.unloadFor]): the files
      * it loads plus 1 GiB (context, compute, the projector's work), never below the 5 GiB the shipped model was measured with.
      */
-    fun needFree(s: Source, withProjector: Boolean, ctxTokens: Int = CTX, split: Boolean = false): Long =
+    fun needFree(s: Source, withProjector: Boolean, ctxTokens: Int = CTX, split: Boolean = false, keep: Boolean = false): Long =
         maxOf(MIN_FREE, s.modelBytes + (if (withProjector) s.mmprojBytes else 0L) + (1L shl 30)) +
-            (ctxTokens - CTX) * KV_BYTES + (if (split) SPLIT_BYTES else 0L)
+            (ctxTokens - CTX) * s.kind.kvBytes + (if (split) SPLIT_BYTES else 0L) + (if (keep) KEPT_BYTES else 0L)
+
+    /** ⭐ What engine 5 keeps of the Chat's beginning, so it is not read again: at most four states of about 50 MB (`engines/vlm/kept_prefix.h`). */
+    private const val KEPT_BYTES = 200L shl 20
 
     /** ⭐ A second working buffer, the CPU's, when a model is split: the NPU's measured 446 MiB (`docs/FLORENCE.md` §6), rounded up. */
     private const val SPLIT_BYTES = 512L shl 20
@@ -220,12 +225,16 @@ internal object PromptSources {
     /** A token's keys and values in a Qwen3 4B or 8B: 36 layers x 8 heads x 128 x 2, 16 bit. */
     private const val KV_BYTES = 36L * 8 * 128 * 2 * 2
 
+    /** Qwen3.5-4B's: one layer in four keeps them (its file's header): 8 layers x 4 heads x 256 x 2, 16 bit. */
+    private const val QWEN35_4B_KV = 8L * 4 * 256 * 2 * 2
+
     /**
      * ⭐ The context [ask] needs: twice the usual one for long instructions of the person's own. Counted from the bytes, 3 to a
-     * token: English has about 4, Russian and Chinese 3 to 5, so it errs toward more room.
+     * token: English has about 4, Russian and Chinese 3 to 5, so it errs toward more room. [picture]: the tokens a picture takes of it.
      */
-    fun ctxFor(ask: VisionPrompts.Ask): Int {
-        val tokens = (ask.system.toByteArray().size + ask.user.toByteArray().size) / 3 + ask.maxTokens
+    fun ctxFor(ask: VisionPrompts.Ask, picture: Int = 0): Int {
+        if (ask.ctx > 0) return ask.ctx
+        val tokens = (ask.system.toByteArray().size + ask.user.toByteArray().size) / 3 + ask.maxTokens + picture
         return if (tokens > CTX) 2 * CTX else CTX
     }
 

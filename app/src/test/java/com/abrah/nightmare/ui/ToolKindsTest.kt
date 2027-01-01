@@ -1,6 +1,5 @@
 package com.abrah.nightmare.ui
 
-import com.abrah.nightmare.Family
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -34,8 +33,16 @@ class ToolKindsTest {
         val half = ModelHit("half", "", false, tool = ToolKind.PROMPT to ToolRow("half", 50L shl 20, false, onDisk = 1L shl 20, partial = true)) {}
         val face = ModelHit("LivePortrait", "", true, onDisk = 500L shl 20) {}
         val tools = listOf(hit("small", ToolKind.MASK, 5), half, hit("big", ToolKind.POST, 900), face, hit("small too", ToolKind.MASK, 5))
-        assertEquals(listOf("big", "LivePortrait", "half", "small", "small too"), InstalledSort.LARGEST.of(tools) { it.shownBytes() }.map { it.name })
-        assertEquals(tools, InstalledSort.IN_USE.of(tools) { it.shownBytes() })
+        assertEquals(listOf("big", "LivePortrait", "half", "small", "small too"), InstalledSort.LARGEST.of(tools, emptyMap()).map { it.name })
+        assertEquals(tools, InstalledSort.RECENT.of(tools, emptyMap()))
+    }
+
+    /** ⭐ The last one that ran is first; those that never ran follow in the order they had. */
+    @Test
+    fun installedToolsByLastUse() {
+        fun t(name: String) = ModelHit(name, "", true, use = name) {}
+        val tools = listOf(t("never"), t("old"), t("never too"), t("new"), ModelHit("no key", "", true) {})
+        assertEquals(listOf("new", "old", "never", "never too", "no key"), InstalledSort.RECENT.of(tools, mapOf("old" to 5L, "new" to 9L, "gone" to 20L)).map { it.name })
     }
 
     /** ⭐ A stopped download takes space too, and says Incomplete on its card. */
@@ -45,16 +52,14 @@ class ToolKindsTest {
         assertEquals(listOf("here", "half"), installedTools(tools).map { it.name })
     }
 
-    /** ⚠ The free space on a family's page is its note's own number, in every language (a comma in Russian). */
+    /** ⚠ The free space an install needs is in the text behind a family's (i), in every language (a comma in Russian): it is nowhere else. */
     @Test
-    fun theFreeSpaceLineAgreesWithTheNote() {
-        val notes = mapOf(Family.ANIMA to "anima", Family.ANIMA_DIT to "animadit", Family.SDXL to "other")
-        assertEquals(notes.keys, Family.entries.filter { familyFreeGb(it) != null }.toSet())
+    fun theFamilysTextSaysTheFreeSpace() {
         for (dir in listOf("values", "values-ja", "values-ko", "values-ru", "values-zh")) {
             val xml = File("src/main/res/$dir/strings.xml").readText()
-            for ((f, n) in notes) {
+            for ((n, gb) in mapOf("anima" to "9", "animadit" to "7.5", "other" to "7.5")) {
                 val note = xml.substringAfter("name=\"models_family_$n\">").substringBefore("</string>").replace(',', '.')
-                assertTrue("$dir $n: $note", Regex("(?<![0-9.])" + Regex.escape(familyFreeGb(f)!!) + " ?(GB|ГБ)").containsMatchIn(note))
+                assertTrue("$dir $n: $note", Regex("(?<![0-9.])" + Regex.escape(gb) + " ?(GB|ГБ)").containsMatchIn(note))
             }
         }
     }

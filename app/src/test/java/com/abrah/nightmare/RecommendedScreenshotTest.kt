@@ -13,6 +13,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import com.abrah.nightmare.ui.LibraryScreen
@@ -22,6 +23,7 @@ import com.abrah.nightmare.ui.ModelRow
 import com.abrah.nightmare.ui.ModelsScreen
 import com.abrah.nightmare.ui.NightmareTheme
 import com.abrah.nightmare.ui.ToolRow
+import com.abrah.nightmare.ui.UpscalerRow
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -29,7 +31,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/** ⭐ Recommended, Music in All and in the Family menu, and the first launch's second step, drawn whole and tapped. */
+/** ⭐ Recommended, Music in All and in the Family list, and the first launch's second step, drawn whole and tapped. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(qualifiers = "w411dp-h891dp-xxhdpi")
@@ -83,7 +85,7 @@ open class RecommendedScreenshotTest {
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(row or hasText(t))
     }
 
-    @Test
+    @Test @AlsoNarrow
     @Config(qualifiers = "+h2300dp")
     fun theSectionSitsBetweenInstalledAndAvailable() {
         models()
@@ -98,37 +100,10 @@ open class RecommendedScreenshotTest {
         assertEquals("not in Available as well", 1, count("DreamShaper XL"))
     }
 
-    /** ⭐ Built-in MOSS as an 8 Gen 2 shows it: MOSS-Image SFT, one card for its modes, and Base, each with the plain line, none of them recommended. */
+    /** ⭐ Wan 2.2 as an 8s Gen 3 shows it (1.6.471): Turbo and Fun Control offered with no line about it, the 14B dimmed as before. */
     @Test
     @Config(qualifiers = "+h1500dp")
-    fun mossOnAn8Gen2SaysItIsExperimental() {
-        val g2 = DeviceProbe.Caps(73, 8, true, "SM8550", ramBytes = 11L shl 30)
-        try {
-            DeviceProbe.measuredForTest(g2)
-            val moss = MossModes.oneCard(ModelCatalog.builtIn.filter { it.family == Family.MOSS && !it.hiddenHere(g2, here = false) }.map { ModelRow(it, it.buildFor(g2), false, false, noHmx = it.noHmxOn(g2)) }, g2)
-            assertEquals(listOf(MossModes.FOUR, "moss_image_base"), moss.map { it.spec.id })
-            show {
-                LibraryScreen(tab = LibraryTab.MODELS, onTab = {}, flows = {}, models = {
-                    ModelsScreen(
-                        rows = moss,
-                        busy = false, error = null,
-                        onInstall = {}, onCancel = {}, onDelete = {}, onSelect = {},
-                        recommended = Recommended.picks(g2), caps = g2,
-                    )
-                })
-            }
-            assertEquals(2, count(text(R.string.moss_experimental, "8 Gen 2")))
-            assertEquals("Z-Image stays the pick", 0, count(text(R.string.rec_why)))
-            capture("models-moss-8gen2")
-        } finally {
-            DeviceProbe.measuredForTest(null)
-        }
-    }
-
-    /** ⭐ Wan 2.2 as an 8s Gen 3 shows it (1.6.471): Turbo and Fun Control offered with one plain line, the 14B dimmed as before. */
-    @Test
-    @Config(qualifiers = "+h1500dp")
-    fun wanOnAnSChipSaysItIsExperimental() {
+    fun wanOnAnSChipIsOfferedPlainly() {
         val s8 = DeviceProbe.Caps(73, 4, true, "SM8635", ramBytes = 11L shl 30)
         try {
             DeviceProbe.measuredForTest(s8)
@@ -142,7 +117,7 @@ open class RecommendedScreenshotTest {
                     )
                 })
             }
-            assertEquals(2, count(text(R.string.wan_int8_experimental, "8s Gen 3")))
+            assertEquals(0, count(text(R.string.experimental_on, "8s Gen 3")))
             assertEquals(0, count(text(R.string.dit_i8_hmx_short, "8s Gen 3")))
             capture("models-video-8s")
         } finally {
@@ -150,32 +125,7 @@ open class RecommendedScreenshotTest {
         }
     }
 
-    /** ⭐ ...and as an 8 Gen 2 shows it: the same two with the plain line, no word of the 8-bit mode. */
-    @Test
-    @Config(qualifiers = "+h1500dp")
-    fun wanOnAn8Gen2SaysItIsExperimental() {
-        val g2 = DeviceProbe.Caps(73, 8, true, "SM8550", ramBytes = 11L shl 30)
-        try {
-            DeviceProbe.measuredForTest(g2)
-            show {
-                LibraryScreen(tab = LibraryTab.MODELS, onTab = {}, flows = {}, models = {
-                    ModelsScreen(
-                        rows = emptyList(), busy = false, error = null,
-                        onInstall = {}, onCancel = {}, onDelete = {}, onSelect = {},
-                        wans = ModelCatalog.video.map { ModelRow(it, it.buildFor(g2), false, false, noHmx = it.noHmxOn(g2)) },
-                        initialKind = ModelKind.VIDEO, caps = g2,
-                    )
-                })
-            }
-            assertEquals(2, count(text(R.string.moss_experimental, "8 Gen 2")))
-            assertEquals(0, count(text(R.string.wan_int8_experimental, "8 Gen 2")))
-            capture("models-video-8gen2")
-        } finally {
-            DeviceProbe.measuredForTest(null)
-        }
-    }
-
-    /** ⭐ GitHub #226: on an 8s Gen 3 Qwen Image 2.1 Turbo is offered as experimental; the base, under "Not for this phone", names that chip and says nothing of how it runs. */
+    /** ⭐ GitHub #226: on an 8s Gen 3 Qwen Image 2.1 Turbo is offered, with no line about it; the base, under "Not for this phone", names that chip and says nothing of how it runs. */
     @Test
     @Config(qualifiers = "+h1500dp")
     fun qwenOnAnSChipOffersTurboAlone() {
@@ -199,10 +149,9 @@ open class RecommendedScreenshotTest {
                 rule.waitForIdle()
                 assertEquals(shown, count(text(R.string.not_on_chip, "8s Gen 3")))
             }
-            assertEquals(1, count(text(R.string.wan_int8_experimental, "8s Gen 3")))
+            assertEquals(0, count(text(R.string.experimental_on, "8s Gen 3")))
             assertEquals(0, count(text(R.string.dit_i8_hmx_short, "8s Gen 3")))
             assertEquals(1, count("8 Gen 2+"))
-            capture("models-qwen-8s")
         } finally {
             DeviceProbe.measuredForTest(null)
         }
@@ -226,6 +175,9 @@ open class RecommendedScreenshotTest {
                     )
                 })
             }
+            // ⭐ None of the three runs here: closed, as on the picture models' chips.
+            rule.onNode(hasText(text(R.string.mb_section_unsupported, 3))).performClick()
+            rule.waitForIdle()
             assertEquals(2, count(text(R.string.wan_int8_blocked, "8s Gen 3")))
             assertEquals("the 14B's own refusal stays", 1, count(text(R.string.cannot_run_it)))
         } finally {
@@ -251,44 +203,181 @@ open class RecommendedScreenshotTest {
         assertEquals(0, count(text(R.string.mb_section_recommended)))
     }
 
-    /** ⭐ Music: a section of All, a row in the Family menu, and a page whose Back comes back to All. */
+    /**
+     * ⭐ All (Abraham, 2027-01-01): a music model this phone cannot run is under "Not for this phone" with the picture and video
+     * models, closed and counted with them, its reason on its card. One that runs stays in Music, one that is here too, with its ⋮.
+     */
+    @Test @AlsoNarrow
+    @Config(qualifiers = "+h1700dp")
+    fun aMusicModelThatCannotRunIsNotForThisPhone() {
+        val s8 = DeviceProbe.Caps(73, 4, true, "SM8635", ramBytes = 11L shl 30)
+        try {
+            DeviceProbe.measuredForTest(s8)
+            val qwen = ModelCatalog.builtIn.filter { it.family == Family.QWEN21 }
+            assertEquals("the control: one of the two does not run here", 1, qwen.count { it.buildFor(s8) == null })
+            show {
+                LibraryScreen(tab = LibraryTab.MODELS, onTab = {}, flows = {}, models = {
+                    ModelsScreen(
+                        rows = qwen.map { ModelRow(it, it.buildFor(s8), false, false, noHmx = it.noHmxOn(s8), needsRam = it.ramNeeded(s8)) },
+                        busy = false, error = null,
+                        onInstall = {}, onCancel = {}, onDelete = {}, onSelect = {}, caps = s8,
+                        music = ToolRow("ACE-Step 1.5", 4_380_940_544L, installed = false, onCpu = true),
+                        musicXl = ToolRow("ACE-Step 1.5 XL", 5_305_828_736L, installed = false, supported = false),
+                        musicYue = ToolRow("YuE2 3B", 4_340_729_408L, installed = true, onDisk = 4_340_729_408L, supported = false, npuWrong = true),
+                        musicFlash = ToolRow("ACE-Music V1 Flash", 4_889_678_528L, installed = false, supported = false, npuWrong = true),
+                    )
+                })
+            }
+            fun cards() = listOf("ACE-Step 1.5", "YuE2 3B", "ACE-Step 1.5 XL", "ACE-Music V1 Flash").map { count(it) }
+            val shut = text(R.string.mb_section_unsupported, 3)
+            assertEquals("shut, and counted together", 1, count(shut))
+            assertEquals(listOf(1, 1, 0, 0), cards())
+            rule.onNodeWithText(shut).performClick()
+            rule.waitForIdle()
+            assertEquals(listOf(1, 1, 1, 1), cards())
+            assertEquals("XL says so", 1, count(text(R.string.cannot_run_it)))
+            assertEquals("Flash its reason, and the YuE2 that is here", 2, count(text(R.string.music_not_here)))
+            fun top(t: String) = rule.onNodeWithText(t).fetchSemanticsNode().positionInRoot.y
+            for (no in listOf("ACE-Step 1.5 XL", "ACE-Music V1 Flash")) org.junit.Assert.assertTrue(no, top(no) > top(shut))
+            for (yes in listOf("ACE-Step 1.5", "YuE2 3B")) org.junit.Assert.assertTrue(yes, top(yes) < top(shut))
+            capture("models-all-not-for-this-phone")
+        } finally {
+            DeviceProbe.measuredForTest(null)
+        }
+    }
+
+    private fun mrj(name: String, fit: MrjCatalog.Fit, resumes: Boolean = false) = HarnessViewModel.MrjRow(
+        MrjCatalog.Entry("Mr-J-369/$name", "$name.gguf", 6_837_000_000L, MrjCatalog.Kind.DIT, MrjCatalog.familyOfName(name), "mrj_$name", name, false, fit = fit),
+        installed = false, progress = null, resumes = resumes,
+    )
+
+    private fun mrjTab(asked: MutableList<String>, kind: ModelKind) = show {
+        LibraryScreen(tab = LibraryTab.MODELS, onTab = {}, flows = {}, models = {
+            ModelsScreen(
+                rows = emptyList(), busy = false, error = null,
+                onInstall = {}, onCancel = {}, onDelete = {}, onSelect = {},
+                mrjRows = listOf(
+                    mrj("moss-runs", MrjCatalog.Fit.OK), mrj("odd-name", MrjCatalog.Fit.UNSURE), mrj("krea2-stopped", MrjCatalog.Fit.UNLIKELY, resumes = true),
+                    mrj("krea2-kromafine", MrjCatalog.Fit.UNLIKELY), mrj("sdxl-other-chip", MrjCatalog.Fit.NO),
+                ),
+                onInstallMrj = { asked += it.label },
+                initialKind = kind, caps = elite,
+            )
+        })
+    }
+
+    /** ⭐ Abraham, 2027-01-01: his models that probably won't run are under "Not for this phone", and Download there asks first. */
+    @Test @AlsoNarrow
+    @Config(qualifiers = "+h1700dp")
+    fun mrJsModelNotForThisPhoneAsksFirst() {
+        val asked = mutableListOf<String>()
+        mrjTab(asked, ModelKind.MRJ)
+        val download = text(R.string.download)
+        assertEquals("three above, none of the two below", 3, count(download))
+        rule.onNodeWithText(text(R.string.mb_section_unsupported, 2)).performClick()
+        rule.waitForIdle()
+        assertEquals("on its card, and on the stopped one's above", 2, count(text(R.string.mrj_unlikely)))
+        capture("models-mrj-not-for-this-phone")
+        val names = listOf("moss-runs", "odd-name", "krea2-stopped", "krea2-kromafine", "sdxl-other-chip").sortedBy { rule.onNodeWithText(it).fetchSemanticsNode().positionInRoot.y }
+        fun tap(name: String) { rule.onAllNodesWithText(download)[names.indexOf(name)].performClick(); rule.waitForIdle() }
+        for (n in listOf("moss-runs", "odd-name", "krea2-stopped")) tap(n)
+        assertEquals("no question above the heading, nor to go on with a stopped one", listOf("moss-runs", "odd-name", "krea2-stopped"), asked)
+        asked.clear()
+        tap("krea2-kromafine")
+        assertEquals("nothing before the answer", emptyList<String>(), asked)
+        assertEquals(1, count(text(R.string.mrj_ask_unlikely)))
+        capture("models-mrj-ask")
+        rule.onNodeWithText(text(R.string.cancel)).performClick()
+        rule.waitForIdle()
+        assertEquals("Cancel is no", emptyList<String>(), asked)
+        assertEquals(0, count(text(R.string.mrj_ask_unlikely)))
+        tap("sdxl-other-chip")
+        assertEquals("its own reason", 1, count(text(R.string.mrj_ask_no_fit)))
+        rule.onNode(hasText(download) and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.isDialog())).performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("sdxl-other-chip"), asked)
+        assertEquals("and it is gone", 0, count(text(R.string.mrj_ask_no_fit)))
+    }
+
+    /** ⭐ …and a search in All has them in the same section: the one of his that no zip fits was left out of it. */
     @Test
-    fun musicIsInAllAndInTheFamilyMenu() {
+    @Config(qualifiers = "+h1700dp")
+    fun aSearchInAllHasMrJsUnderTheSameHeading() {
+        mrjTab(mutableListOf(), ModelKind.ALL)
+        rule.onNode(androidx.compose.ui.test.hasSetTextAction()).performTextInput("mrj")
+        rule.waitForIdle()
+        assertEquals(1, count("moss-runs"))
+        assertEquals(0, count("sdxl-other-chip"))
+        rule.onNodeWithText(text(R.string.mb_section_unsupported, 2)).performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(1, 1), listOf("krea2-kromafine", "sdxl-other-chip").map { count(it) })
+    }
+
+    /** ⭐ The same on the Upscale tab: one with no build for this chip is under that heading, not among the others. */
+    @Test
+    fun anUpscalerThatCannotRunIsNotForThisPhone() {
+        val (a, b) = UpscalerCatalog.ALL
+        show {
+            ModelsScreen(
+                rows = emptyList(), busy = false, error = null,
+                onInstall = {}, onCancel = {}, onDelete = {}, onSelect = {},
+                upscalers = listOf(UpscalerRow(a, null, installed = false), UpscalerRow(b, b.builds.first(), installed = false)),
+                initialKind = ModelKind.UPSCALE, caps = elite,
+            )
+        }
+        assertEquals(0, count(text(R.string.cannot_run_it)))
+        rule.onNodeWithText(text(R.string.mb_section_unsupported, 1)).performClick()
+        rule.waitForIdle()
+        assertEquals(1, count(text(R.string.cannot_run_it)))
+    }
+
+    /** ⭐ Music: a section of All, and its families in All's list under a heading of their own. */
+    @Test @AlsoNarrow
+    fun musicIsInAllAndInTheFamilyList() {
         models()
         scrollTo("ACE-Music V1 Flash")
         capture("models-all-music")
-        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(text(R.string.mb_family, text(R.string.mb_all_families))))
-        rule.onNode(hasText(text(R.string.mb_family, text(R.string.mb_all_families)))).performClick()
+        val button = text(R.string.mb_family, text(R.string.mb_all_families))
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(button))
+        rule.onNode(hasText(button)).performClick()
         rule.waitForIdle()
-        val item = hasText(text(R.string.mb_kind_music)) and hasText("2")
-        rule.onNode(item).performClickAfterScroll()
-        capture("models-music-page")
-        assertEquals(1, count("ACE-Step 1.5"))
-        // ⚠ On the arrow: the row's middle is the (i) beside the name on a 320dp phone.
-        rule.onNode(androidx.compose.ui.test.hasContentDescription(text(R.string.mb_back))).performTouchInput { click(centerLeft + androidx.compose.ui.geometry.Offset(28.dp.toPx(), 0f)) }
-        rule.waitForIdle()
-        assertEquals(1, count(text(R.string.mb_family, text(R.string.mb_all_families))))
-    }
-
-    private fun androidx.compose.ui.test.SemanticsNodeInteraction.performClickAfterScroll() {
-        performScrollTo()
+        rule.onNode(hasText("ACE-Step") and hasClickAction()).performScrollTo()
         capture("models-family-menu-music")
-        performClick()
+        rule.onNode(hasText("ACE-Step") and hasClickAction()).performClick()
+        rule.waitForIdle()
+        capture("models-music-family")
+        assertEquals(1, count("ACE-Step 1.5"))
+        assertEquals(0, count("ACE-Music V1 Flash"))
+        assertEquals(1, count(text(R.string.mb_family, "ACE-Step")))
     }
 
     /** ⭐ A chip we never timed says the picture's size alone. */
     @Test
     fun theStartCardsSayNoTimeWhereThereIsNone() {
         val gen3 = DeviceProbe.Caps(75, 8, true, "SM8650", ramBytes = 11L shl 30)
-        show { com.abrah.nightmare.ui.StartModelDialog(Recommended.start(gen3)!!, gen3) {} }
+        show { com.abrah.nightmare.ui.StartModelDialog(Recommended.start(gen3)!!, gen3, {}) }
         capture("dialog-start-model-no-time")
         assertEquals(1, count(text(R.string.start_model_picture, "1024x1024")))
     }
 
+    /** ⭐ With no usable NPU it is one model, with a way past it. */
     @Test
+    fun aPhoneWithNoNpuIsOfferedOneModel() {
+        val mtk = DeviceProbe.Caps(DeviceProbe.FLOOR_ARCH, 0, true, "MT6989", ramBytes = 11L shl 30, qualcomm = false)
+        var picked: String? = null; var notNow = false
+        show { com.abrah.nightmare.ui.StartModelDialog(Recommended.start(mtk)!!, mtk, { picked = it.id }) { notNow = true } }
+        capture("dialog-start-model-no-npu")
+        assertEquals(1, count("AbsoluteReality"))
+        rule.onNodeWithText(text(R.string.model_not_now)).performClick()
+        assertEquals(true, notNow)
+        rule.onNode(hasText("AbsoluteReality") and hasClickAction()).performClick()
+        assertEquals(V1_MODEL, picked)
+    }
+
+    @Test @AlsoNarrow
     fun theFirstLaunchAsksForAModelInOneTap() {
         var picked: String? = null
-        show { com.abrah.nightmare.ui.StartModelDialog(Recommended.start(elite)!!, elite) { picked = it.id } }
+        show { com.abrah.nightmare.ui.StartModelDialog(Recommended.start(elite)!!, elite, { picked = it.id }) }
         capture("dialog-start-model")
         assertEquals(1, count(text(R.string.start_model_picture_time, "512x512", 3)))
         rule.onNode(hasText(text(R.string.start_model_quality)) and hasClickAction()).performClick()
@@ -296,17 +385,7 @@ open class RecommendedScreenshotTest {
     }
 }
 
-@RunWith(RobolectricTestRunner::class)
-@GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(qualifiers = "w384dp-h832dp-xxhdpi")
-class Narrow384Recommended : RecommendedScreenshotTest()
-
-@RunWith(RobolectricTestRunner::class)
-@GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(qualifiers = "w360dp-h780dp-xxhdpi")
-class Narrow360Recommended : RecommendedScreenshotTest()
-
-@RunWith(RobolectricTestRunner::class)
+@RunWith(NarrowRobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(qualifiers = "w320dp-h690dp-xxhdpi")
 class Narrow320Recommended : RecommendedScreenshotTest()

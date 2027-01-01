@@ -3,7 +3,6 @@ package com.abrah.nightmare.ui
 import com.abrah.nightmare.ui.StudioButton
 import com.abrah.nightmare.ui.StudioOutlinedButton
 import com.abrah.nightmare.ui.StudioTextButton
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -13,6 +12,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -47,6 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -103,19 +105,26 @@ class AgentUi(
     val profiles: List<String> = emptyList(),
     /** ⭐ The picture waiting to go with the next message (a file), or null. */
     val attached: String? = null,
+    /** ⭐ The words in the message box (`AgentSession.draft`). */
+    val draft: String = "",
     /** ⭐ A LoRA the agent is downloading (`download_lora`): its name and live progress, or null. */
     val download: Pair<String, com.abrah.nightmare.ModelInstaller.Progress>? = null,
-    /** ⭐ The aspect of what the canvas's run makes — the live run's frame ([com.abrah.nightmare.canvas.runAspect]). */
-    val runAspect: Float = 1f,
+    /** ⭐ The model on this phone is offered as a provider ([com.abrah.nightmare.vlm.PhoneChat.offered]). */
+    val phoneModel: Boolean = false,
+    /** ⭐ The chat model at work (`AgentSession.atWork`). */
+    val atWork: String? = null,
 )
 
 /** ⭐ What the panel can ask the session to do. */
 class AgentActions(
-    val onSend: (String) -> Unit = {},
+    /** False = not sent: the box keeps the words. */
+    val onSend: (String) -> Boolean = { true },
+    val onDraft: (String) -> Unit = {},
     val onStop: () -> Unit = {},
     val onNewChat: () -> Unit = {},
     val onMode: (AgentMode?) -> Unit = {},
-    val onAnswer: (Int, String) -> Unit = { _, _ -> },
+    /** A question's id and the place of the button tapped. */
+    val onAnswer: (Int, Int) -> Unit = { _, _ -> },
     val onSaveConfig: (SetupInput) -> Unit = {},
     val onLoadModels: (Provider, String, String?) -> Unit = { _, _, _ -> },
     val onUseProfile: (String) -> Unit = {},
@@ -136,6 +145,8 @@ fun AgentScreen(
     ui: AgentUi,
     act: AgentActions,
     modifier: Modifier = Modifier,
+    /** ⭐ The canvas's own frames for its pictures and its Run. Null (a test) draws the picture alone. */
+    frames: com.abrah.nightmare.canvas.ChatFrames? = null,
 ) {
     var setup by rememberSaveable { mutableStateOf(!ui.config.ready) }
     var clearing by remember { mutableStateOf(false) }
@@ -170,17 +181,25 @@ fun AgentScreen(
                 setup = false
             }
         } else {
-            AgentChat(ui, act, Modifier.weight(1f))
+            // ⭐ Abraham, 2026-12-31: "if local model chosen add small warning at top".
+            if (ui.config.provider == Provider.PHONE) Text(
+                stringResource(R.string.chat_phone_slow), style = NoteTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
+            )
+            AgentChat(ui, act, frames, Modifier.weight(1f))
         }
     }
 }
 
 @Composable
-private fun AgentChat(ui: AgentUi, act: AgentActions, modifier: Modifier) {
+private fun AgentChat(ui: AgentUi, act: AgentActions, frames: com.abrah.nightmare.canvas.ChatFrames?, modifier: Modifier) {
     val list = rememberLazyListState()
-    val live = ui.runLog?.takeIf { it.running }
+    val live = ui.runLog?.takeIf { it.running && frames?.running != null }
     // ⭐ Consecutive tool calls fold into ONE row per turn (Violet Studio's accordion).
     val blocks = chatBlocks(ui.items)
+    val took = ui.items.lastOrNull { it is ChatItem.Took }
+    // ⭐ One share for one request: a failed one's is on its error, with the same steps in it.
+    val failed = took != null && (ui.items.getOrNull(ui.items.indexOfLast { it === took } - 1) as? ChatItem.Error)?.log != null
     // ⭐⭐ Follow the chat only while the person is at its end (the user, 2026-10-09: it force-
     // scrolled away from what they were reading). A drag up stops following; reaching the end again,
     // or sending, resumes it. What arrives meanwhile is counted on a pill instead.
@@ -218,12 +237,12 @@ private fun AgentChat(ui: AgentUi, act: AgentActions, modifier: Modifier) {
             // empty — the agent reads whether to run from the wording (`AgentTools.systemPrompt`).
             itemsIndexed(blocks, key = { _, b -> b.key }) { _, b ->
                 when (b) {
-                    is ChatBlock.One -> ChatRow(b.item, act)
+                    is ChatBlock.One -> ChatRow(b.item, act, frames, last = b.item === took && !failed)
                     is ChatBlock.Tools -> ToolGroup(b.tools)
                 }
             }
-            // ⭐ The run as its picture's frame, log inside ([com.abrah.nightmare.canvas.RunFrame]).
-            if (live != null) item { com.abrah.nightmare.canvas.RunFrame(live, ui.runAspect, Modifier.fillMaxWidth()) }
+            // ⭐ The run as its Output's page shows it ([com.abrah.nightmare.canvas.ChatRun]).
+            if (live != null) item { frames?.running?.invoke() }
             // ⭐⭐ A LoRA download the agent started shows the Models card's progress — bytes, bar,
             // phase, Cancel (the user, 2026-10-10: only an endless bar said anything was happening).
             ui.download?.let { (name, p) ->
@@ -234,11 +253,20 @@ private fun AgentChat(ui: AgentUi, act: AgentActions, modifier: Modifier) {
                     ) { StudioOutlinedButton(onClick = act.onCancelDownload) { Text(stringResource(R.string.cancel)) } }
                 }
             }
-            if (ui.busy && live == null && ui.download == null) item { StudioLinearProgress(null, Modifier.fillMaxWidth().padding(vertical = 8.dp)) }
+            if (ui.busy && live == null && ui.download == null) item {
+                // ⭐ An update of the engine comes first, once ([com.abrah.nightmare.vlm.VlmEngine.update]); the message goes on by itself.
+                val coming by com.abrah.nightmare.vlm.VlmEngine.coming.collectAsState()
+                Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (coming != null) Text(stringResource(R.string.prompt_engine_coming), style = MaterialTheme.typography.bodyMedium)
+                    else ui.atWork?.let { WorkLine(it) }
+                    StudioLinearProgress(coming?.let { p -> { p.fraction } }, Modifier.fillMaxWidth())
+                }
+            }
         }
         // ⭐ "N new messages" — a tap goes to the FIRST of them, not the end.
         firstUnseen?.let { from ->
-            val n = blocks.size - from
+            // ⚠ The time under an answer is no message.
+            val n = blocks.drop(from).count { it !is ChatBlock.One || it.item !is ChatItem.Took }
             if (n > 0) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)) {
                 Pill(pluralStringResource(R.plurals.agent_new_messages, n, n), selected = true) {
                     firstUnseen = null
@@ -248,7 +276,6 @@ private fun AgentChat(ui: AgentUi, act: AgentActions, modifier: Modifier) {
             }
         }
       }
-        var text by rememberSaveable { mutableStateOf("") }
         // ⭐ A picture to go with the message — the harness describes and tags it on the phone.
         ui.attached?.let { path ->
             Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -270,8 +297,8 @@ private fun AgentChat(ui: AgentUi, act: AgentActions, modifier: Modifier) {
                 Icon(Icons.Filled.Add, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             androidx.compose.material3.TextField(
-                value = text,
-                onValueChange = { text = it },
+                value = ui.draft,
+                onValueChange = act.onDraft,
                 placeholder = { Text(stringResource(R.string.agent_input_hint)) },
                 maxLines = 5,
                 colors = androidx.compose.material3.TextFieldDefaults.colors(
@@ -281,12 +308,12 @@ private fun AgentChat(ui: AgentUi, act: AgentActions, modifier: Modifier) {
                     focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
                     unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
                 ),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).flingStaysInside(),
             )
-            val canSend = text.isNotBlank() || ui.attached != null
+            val canSend = ui.draft.isNotBlank() || ui.attached != null
             HintFilledIconButton(
                 hint = stringResource(if (ui.busy) R.string.agent_stop else R.string.agent_send),
-                onClick = { if (ui.busy) act.onStop() else { act.onSend(text); text = "" } },
+                onClick = { if (ui.busy) act.onStop() else if (act.onSend(ui.draft)) act.onDraft("") },
                 enabled = ui.busy || canSend,
                 modifier = Modifier.size(44.dp),
             ) {
@@ -371,15 +398,17 @@ private fun ToolGroup(tools: List<ChatItem.Tool>) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ChatRow(item: ChatItem, act: AgentActions) {
+private fun ChatRow(item: ChatItem, act: AgentActions, frames: com.abrah.nightmare.canvas.ChatFrames?, last: Boolean) {
     when (item) {
         is ChatItem.User -> if (item.text.isNotBlank()) UserMessage(item.text)
         is ChatItem.Assistant -> AgentMessage(item.text)
         // ⚠ Tools are drawn by [ToolGroup]; a lone one never reaches here.
         is ChatItem.Tool -> Unit
-        is ChatItem.Picture -> ChatPicture(item.path)
-        is ChatItem.Error -> ErrorNotice(item.text)
+        is ChatItem.Picture -> if (item.image != null && frames != null) frames.picture(item) else ChatPicture(item.path)
+        is ChatItem.Took -> TookLine(item, last)
+        is ChatItem.Error -> ErrorNotice(item.text, log = item.log?.let { l -> { l } })
         is ChatItem.Log -> Column(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(12.dp),
         ) {
@@ -394,21 +423,47 @@ private fun ChatRow(item: ChatItem, act: AgentActions) {
         ) {
             Text(item.question, style = MaterialTheme.typography.bodyMedium)
             if (item.answer == null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // ⚠ Wraps: three buttons are wider than a narrow phone in some languages.
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     // ⚠ The safe option first and the action last, where the thumb lands — §8.1's order.
                     item.options.asReversed().forEachIndexed { i, o ->
-                        if (i == item.options.size - 1) {
-                            StudioButton(onClick = { act.onAnswer(item.id, o) }) { Text(o) }
+                        val place = item.options.lastIndex - i
+                        if (place == 0) {
+                            StudioButton(onClick = { act.onAnswer(item.id, place) }) { Text(o) }
                         } else {
-                            StudioOutlinedButton(onClick = { act.onAnswer(item.id, o) }) { Text(o) }
+                            StudioOutlinedButton(onClick = { act.onAnswer(item.id, place) }) { Text(o) }
                         }
                     }
                 }
             } else {
-                Text("→ " + item.answer, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("→ " + item.options.getOrNull(item.answer).orEmpty(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
+}
+
+/**
+ * ⭐ What the request took, under its answer: the whole time, and without the pictures when it made some (Abraham, 2026-12-31). The [last] one has
+ * the log too, in the Run bar's own box.
+ */
+@Composable
+private fun TookLine(took: ChatItem.Took, last: Boolean) = Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    val all = com.abrah.nightmare.canvas.formatMs(took.ms)
+    Text(
+        took.withoutMs?.let {
+            val words = if (took.clips > 0) R.string.chat_took_run else if (took.pictures > 1) R.string.chat_took_pictures else R.string.chat_took_picture
+            stringResource(words, all, com.abrah.nightmare.canvas.formatMs(it))
+        } ?: all,
+        style = NoteTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f).padding(start = MESSAGE_PAD, end = 8.dp),
+    )
+    if (last) com.abrah.nightmare.canvas.LogAndShare(took.log, more = took.runs, moreLabel = R.string.chat_log_runs)
+}
+
+/** ⭐ [model] at work: the name is cut where it has no room, never the word after it. */
+@Composable
+private fun WorkLine(model: String) = Row(Modifier.fillMaxWidth()) {
+    Text(model, Modifier.weight(1f, fill = false), style = NoteTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+    Text(" · " + stringResource(R.string.status_working), style = NoteTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, softWrap = false)
 }
 
 /** ⭐ The person's message: a violet bubble on the right, with Copy under it. */
@@ -429,32 +484,26 @@ private fun UserMessage(text: String) {
     }
 }
 
-/** ⭐ The agent's message: Markdown on a plum card, with Copy under it. */
+/** ⭐ The agent's message: Markdown on a plum card, its text selectable, with Copy under it. */
 @Composable
 private fun AgentMessage(text: String) {
     Column(Modifier.fillMaxWidth()) {
-        MarkdownText(
-            text,
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant).padding(14.dp),
-        )
-        CopyAction(text)
+        androidx.compose.foundation.text.selection.SelectionContainer {
+            MarkdownText(
+                text,
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant).padding(MESSAGE_PAD),
+            )
+        }
+        CopyAction(text, Modifier.padding(start = MESSAGE_PAD - 8.dp)) // ⚠ 8: its icon stands that far inside its target.
     }
 }
 
-/** ⚠ Decoded off the main thread at most 1024 px — a result can be 2048². */
+/** ⚠ Decoded off the main thread, and smaller: a camera photo can be 4000 px ([com.abrah.nightmare.ImageStore.forChat]). */
 @Composable
 private fun ChatPicture(path: String) {
     val bmp by produceState<ImageBitmap?>(null, path) {
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(path, o)
-                var s = 1
-                while (maxOf(o.outWidth, o.outHeight) / (s * 2) >= 1024) s *= 2
-                BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = s })?.asImageBitmap()
-            }.getOrNull()
-        }
+        value = withContext(Dispatchers.IO) { com.abrah.nightmare.ImageStore.forChat(java.io.File(path))?.asImageBitmap() }
     }
     bmp?.let {
         Image(it, contentDescription = null, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)))
@@ -468,7 +517,7 @@ private fun ChatPicture(path: String) {
  * has focus. ⚠ The key field is never filled back: a saved key shows as "saved".
  */
 @Composable
-private fun AgentSetup(ui: AgentUi, act: AgentActions, onSave: (SetupInput) -> Unit) {
+internal fun AgentSetup(ui: AgentUi, act: AgentActions, onSave: (SetupInput) -> Unit) {
     val config = ui.config
     // ⚠⚠ Keyed on the CONFIG, like [instructions]: tapping a saved setup reloads it, and unkeyed fields kept
     // showing the old provider and model, which Save then wrote over the setup just applied.
@@ -483,7 +532,7 @@ private fun AgentSetup(ui: AgentUi, act: AgentActions, onSave: (SetupInput) -> U
     val ctx = androidx.compose.ui.platform.LocalContext.current
     // ⭐ A server on the Wi-Fi needs Android 17's permission first ([com.abrah.nightmare.LocalNetwork]); then its models are listed.
     val askLan = rememberLanAsk { act.onLoadModels(provider, base, key.ifBlank { null }) }
-    fun needsLan() = provider == Provider.CUSTOM && com.abrah.nightmare.LocalNetwork.blocked(ctx, base)
+    fun needsLan() = provider == Provider.CUSTOM && com.abrah.nightmare.LocalNetwork.blocked(ctx, AgentConfig.addressOf(provider, base))
     forgetting?.let { name ->
         ConfirmDelete(
             title = stringResource(R.string.agent_profile_delete_title, name),
@@ -499,7 +548,11 @@ private fun AgentSetup(ui: AgentUi, act: AgentActions, onSave: (SetupInput) -> U
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 4.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        NameWithInfo(stringResource(R.string.agent_note_short), stringResource(R.string.agent_note), style = NoteTextStyle)
+        val phone = provider == Provider.PHONE
+        NameWithInfo(
+            stringResource(if (phone) R.string.chat_phone_note_short else R.string.agent_note_short),
+            stringResource(if (phone) R.string.chat_phone_note else R.string.agent_note), style = NoteTextStyle,
+        )
         // ⭐ Saved setups — tap one to use it, ✕ to forget it (the user's call, 2026-10-08).
         if (ui.profiles.isNotEmpty()) {
             Text(stringResource(R.string.agent_profiles), style = MaterialTheme.typography.labelLarge)
@@ -512,16 +565,22 @@ private fun AgentSetup(ui: AgentUi, act: AgentActions, onSave: (SetupInput) -> U
                 }
             }
         }
+        val phoneName = stringResource(R.string.agent_provider_phone)
+        val providers = providersOffered(ui.phoneModel, provider)
+            .map { it to if (it == Provider.PHONE) phoneName else it.label }
         com.abrah.nightmare.canvas.Chooser(
             label = stringResource(R.string.agent_provider),
             hint = null,
-            options = Provider.entries.map { it.label },
-            current = provider.label,
+            options = providers.map { it.second },
+            current = providers.first { it.first == provider }.second,
             onPick = { label ->
-                Provider.entries.firstOrNull { it.label == label }?.let {
-                    if (it != provider) model = ""
+                providers.firstOrNull { it.second == label }?.first?.takeIf { it != provider }?.let {
+                    // ⚠⚠ A key typed for one provider never goes along: a tap on the Model box sent it to the next one's address.
+                    key = ""
+                    val filled = setupOf(it, config, base)
                     provider = it
-                    base = it.baseUrl.ifBlank { base }
+                    base = filled.baseUrl
+                    model = filled.model
                 }
             },
         )
@@ -534,7 +593,8 @@ private fun AgentSetup(ui: AgentUi, act: AgentActions, onSave: (SetupInput) -> U
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-        StudioTextField(
+        // ⭐ The phone's model has no key and no list to pick from: it is one download.
+        if (!phone) StudioTextField(
             value = key, onValueChange = { key = it.trim() }, singleLine = true,
             label = { Text(stringResource(R.string.agent_key)) },
             placeholder = { if (config.keySavedFor(provider, base)) Text(stringResource(R.string.agent_key_saved)) },
@@ -544,7 +604,7 @@ private fun AgentSetup(ui: AgentUi, act: AgentActions, onSave: (SetupInput) -> U
         provider.keyPage?.let { page ->
             StudioTextButton(onClick = { runCatching { uri.openUri(page) } }) { Text(stringResource(R.string.agent_get_key, provider.label)) }
         }
-        StudioTextField(
+        if (!phone) StudioTextField(
             value = model, onValueChange = { model = it.trim() }, singleLine = true,
             label = { Text(stringResource(R.string.agent_model)) },
             placeholder = { Text(stringResource(R.string.agent_model_search)) },
@@ -553,7 +613,7 @@ private fun AgentSetup(ui: AgentUi, act: AgentActions, onSave: (SetupInput) -> U
                 if (f.isFocused) { if (needsLan()) askLan() else act.onLoadModels(provider, base, key.ifBlank { null }) }
             },
         )
-        if (modelFocus) {
+        if (modelFocus && !phone) {
             val all = ui.models[provider]
             when {
                 ui.modelsLoading && all == null -> Text(stringResource(R.string.agent_models_loading), style = NoteTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -592,7 +652,7 @@ private fun AgentSetup(ui: AgentUi, act: AgentActions, onSave: (SetupInput) -> U
             modifier = Modifier.fillMaxWidth(),
         )
         StudioButton(
-            onClick = { onSave(SetupInput(provider, base, model, key.ifBlank { null }, instructions, profileName.ifBlank { null })) },
+            onClick = { onSave(SetupInput(provider, base, if (phone) com.abrah.nightmare.vlm.PhoneChat.label else model, key.ifBlank { null }, instructions, profileName.ifBlank { null })) },
             // ⚠ A cloud provider needs a key, typed now or saved before: without one the setup closed
             // and every Send was refused in silence, the box clearing (the user, 2026-10-12).
             enabled = canSaveSetup(provider, base, model, key, ui.config),
@@ -606,7 +666,34 @@ private fun AgentSetup(ui: AgentUi, act: AgentActions, onSave: (SetupInput) -> U
  * key removes the stored one (a rule that is right), and the working key was gone. Some providers show a key once.
  */
 internal fun canSaveSetup(provider: Provider, base: String, model: String, key: String, saved: AgentConfig): Boolean =
-    model.isNotBlank() && (provider != Provider.CUSTOM || base.isNotBlank()) &&
+    provider == Provider.PHONE || model.isNotBlank() && (provider != Provider.CUSTOM || base.isNotBlank()) &&
         (provider == Provider.CUSTOM || key.isNotBlank() || saved.keySavedFor(provider, base))
 
+/**
+ * ⭐ Pure: what the form holds once [chosen] is picked: the setup in use when it is its provider, else the one the phone's model
+ * took the place of. ⚠ A look at another provider emptied the model, and left that one's address in the box of a server at home.
+ */
+internal fun setupOf(chosen: Provider, config: AgentConfig, base: String): AgentConfig.Cloud {
+    if (chosen == config.provider) return AgentConfig.Cloud(chosen, config.baseUrl, config.model)
+    val before = config.before?.takeIf { it.provider == chosen }
+    return AgentConfig.Cloud(
+        chosen, chosen.baseUrl.ifBlank { if (chosen != Provider.CUSTOM) "" else before?.baseUrl ?: base }, before?.model.orEmpty(),
+    )
+}
+
+/** ⭐ Pure: the phone's model only where it runs ([phoneModel]), or where a setup already names it. */
+internal fun providersOffered(phoneModel: Boolean, current: Provider): List<Provider> =
+    Provider.entries.filter { it != Provider.PHONE || phoneModel || current == it }
+
+/** Where a message's words start, and what stands under them. */
+private val MESSAGE_PAD = 14.dp
 private const val MAX_SUGGESTIONS = 40
+
+/**
+ * ⭐ The half-written message ([read], [write]) goes with the screen's saved state: Android ends an app in the background, and the words were
+ * gone when it opened again. ⚠ For the whole screen, not in the Chat: the Chat may not be the view that opens.
+ */
+@Composable
+internal fun KeptDraft(read: () -> String, write: (String) -> Unit) {
+    rememberSaveable(saver = androidx.compose.runtime.saveable.Saver<Unit, String>(save = { read() }, restore = { write(it) })) { }
+}

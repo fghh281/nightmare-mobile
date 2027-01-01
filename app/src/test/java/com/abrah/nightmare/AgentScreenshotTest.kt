@@ -30,7 +30,8 @@ class AgentScreenshotTest {
 
     private val ready = AgentConfig(Provider.OPENROUTER, Provider.OPENROUTER.baseUrl, "openai/gpt-4o-mini", hasKey = true)
 
-    private fun shoot(name: String, ui: AgentUi) =
+    /** [setup]: the setup itself; [AgentScreen] opens on the chat once a setup is ready, as the phone's always is. */
+    private fun shoot(name: String, ui: AgentUi, setup: Boolean = false) =
         drawGolden(filePath = goldenPath(this, name)) {
             NightmareTheme(darkTheme = true) {
                 androidx.compose.material3.Surface(
@@ -39,7 +40,12 @@ class AgentScreenshotTest {
                     // no content colour and drew every unstyled text black.
                     color = androidx.compose.material3.MaterialTheme.colorScheme.background,
                 ) {
-                    AgentScreen(ui, AgentActions(), androidx.compose.ui.Modifier.padding(16.dp))
+                    if (setup) androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.padding(16.dp)) { com.abrah.nightmare.ui.AgentSetup(ui, AgentActions()) {} }
+                    else AgentScreen(ui, AgentActions(), androidx.compose.ui.Modifier.padding(16.dp), com.abrah.nightmare.canvas.ChatFrames({}, ui.runLog?.let { run -> {
+                        androidx.compose.runtime.CompositionLocalProvider(com.abrah.nightmare.canvas.LocalRunShare provides 0.66f) {
+                            com.abrah.nightmare.canvas.ChatRun(com.abrah.nightmare.canvas.CanvasState(com.abrah.nightmare.canvas.defaultWorkflow()), NODE_TYPES, run) { null }
+                        }
+                    } }))
                 }
             }
         }
@@ -61,8 +67,32 @@ class AgentScreenshotTest {
         ),
     )
 
+    /** ⭐ The model on this phone: no key, no model box, and what stays here. At 360 dp, where the provider's name must keep to one line. */
+    @Test
+    @Config(qualifiers = "w360dp-h780dp-xxhdpi")
+    fun setupPhone() = shoot("agent-setup-phone", phoneSetup, setup = true)
+
+    /** …and in Russian, the longest of the five. */
+    @Test
+    @Config(qualifiers = "ru-w360dp-h780dp-xxhdpi")
+    fun setupPhoneRu() = shoot("agent-setup-phone-ru", phoneSetup, setup = true)
+
+    private val phoneSetup = AgentUi(
+        emptyList(), false, AgentConfig(Provider.PHONE, "", "", hasKey = false),
+        null, emptyMap(), false, null, null, phoneModel = true,
+    )
+
     @Test
     fun start() = shoot("agent-start", ui(mode = AgentMode.CREATE_RUN))
+
+    /** ⭐ A newer engine comes before the answer: one line over the bar, in the longest of the five. */
+    @Test
+    @Config(qualifiers = "ru-w360dp-h780dp-xxhdpi")
+    fun engineComing() {
+        val coming = com.abrah.nightmare.vlm.VlmEngine.coming
+        coming.value = ModelInstaller.Progress("downloading", 3, 5)
+        try { shoot("agent-engine-coming-ru", ui(items = listOf(ChatItem.User("маяк на скале")), mode = AgentMode.CREATE_RUN, busy = true)) } finally { coming.value = null }
+    }
 
     @Test
     fun chat() {
@@ -75,7 +105,7 @@ class AgentScreenshotTest {
                     ChatItem.User("a lighthouse on a cliff at sunset"),
                     ChatItem.Tool("list_models", "", true),
                     ChatItem.Tool("new_flow", "txt2img · absolutereality", true),
-                    ChatItem.Ask(1, "The flow on the canvas has unsaved changes. Save it before opening txt2img?", listOf("Save first", "Discard", "Cancel"), answer = "Save first"),
+                    ChatItem.Ask(1, "The flow on the canvas has unsaved changes. Save it before opening txt2img?", listOf("Save first", "Discard", "Cancel"), answer = 0),
                     ChatItem.Tool("set_params", "“a lighthouse on a cliff at sunset” · steps 20", true),
                     ChatItem.Assistant("## Your flow is ready\nI set up **Text to image** on *AbsoluteReality*:\n- 20 steps, CFG 7.5\n- seed `random`\n\nRunning it now."),
                     ChatItem.Tool("run", "", true),

@@ -1,5 +1,6 @@
 package com.abrah.nightmare.agent
 
+import com.abrah.nightmare.R
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -9,11 +10,21 @@ sealed interface ChatItem {
     data class Assistant(val text: String) : ChatItem
     /** A tool the agent used, in a few words; [ok] false = it was refused or failed. */
     data class Tool(val name: String, val summary: String, val ok: Boolean) : ChatItem
-    /** A picture a render made, on disk. */
-    data class Picture(val path: String) : ChatItem
-    data class Error(val text: String) : ChatItem
-    /** ⭐ A question with buttons; [answer] is set once tapped (`AgentSession.answer`). */
-    data class Ask(val id: Int, val question: String, val options: List<String>, val answer: String? = null) : ChatItem
+    /**
+     * A picture on disk. [image]: a Run made it, under this id in the picture store, on the Output [node]; null for one the person attached.
+     * [clip]: it is the still of this clip or song.
+     */
+    data class Picture(val path: String, val clip: String? = null, val node: String? = null, val image: String? = null) : ChatItem
+    /** ⭐ What a request took from the tap on Send: the whole, and without the Runs when they made [pictures]. [log]: [ChatLog]'s. */
+    data class Took(
+        val ms: Long, val withoutMs: Long?, val pictures: Int, val clips: Int, val log: String,
+        /** The lines of the Runs that made [pictures], for the log's tick; null when it made none. */
+        val runs: String? = null,
+    ) : ChatItem
+    /** [log]: its report, behind the share icon; null for a refusal, before anything was asked. */
+    data class Error(val text: String, val log: String? = null) : ChatItem
+    /** ⭐ A question with buttons; [answer], the place of the one chosen in [options], is set once tapped (`AgentSession.answer`). */
+    data class Ask(val id: Int, val question: String, val options: List<String>, val answer: Int? = null) : ChatItem
     /** A finished run's log, kept in the chat (the live one is drawn from the canvas's own). */
     data class Log(val lines: List<String>) : ChatItem
 }
@@ -29,6 +40,12 @@ class ToolResult(
     val pictures: List<String> = emptyList(),
     /** A run's log, for the chat. */
     val log: List<String> = emptyList(),
+    /** ⭐ Which of [pictures] is the still of a clip or a song, and its file. */
+    val clips: Map<String, String> = emptyMap(),
+    /** ⭐ The Output each of [pictures] is on, and its id in the picture store. */
+    val made: Map<String, Pair<String, String>> = emptyMap(),
+    /** ⭐ A run's log as it may be shared ([CanvasHost.sharedLog]). */
+    val shared: List<String> = emptyList(),
 ) {
     val ok get() = !json.has("error")
 }
@@ -52,7 +69,13 @@ interface ToolBox {
  * ⚠ Blocking — the model and the tools both are. [cancelled] is checked between steps.
  * ⚠⚠ What is SENT never has two user turns in a row ([closeOpenTurn]): a turn that got no answer is closed with a note.
  */
-class Agent(private val model: ChatModel, private val tools: ToolBox, system: String) {
+class Agent(
+    private val model: ChatModel,
+    private val tools: ToolBox,
+    system: String,
+    /** ⭐ An error as the person reads it: [Said]'s text in their language, else the English one ([AgentSession]). */
+    private val words: (english: String, said: Said?) -> String = { english, _ -> english },
+) {
 
     val history = JSONArray().put(JSONObject().put("role", "system").put("content", system))
 
@@ -71,7 +94,7 @@ class Agent(private val model: ChatModel, private val tools: ToolBox, system: St
                 model.complete(history, tools.specs)
             } catch (e: LlmError) {
                 // ⚠ A request the person's Stop cut is no failure.
-                if (cancelled()) stopped = true else emit(ChatItem.Error(e.message.orEmpty()))
+                if (cancelled()) stopped = true else emit(ChatItem.Error(words(e.message.orEmpty(), e.said)))
                 return
             }
             val content = msg.optString("content").takeIf { !msg.isNull("content") && it.isNotBlank() }
@@ -80,7 +103,7 @@ class Agent(private val model: ChatModel, private val tools: ToolBox, system: St
             // history, where providers refuse an assistant message with neither, so every later message failed too. Said only
             // when the turn did nothing: after a tool, some models end with an empty answer and the work is there to see.
             if (content == null && calls == null) {
-                if (step == 0) emit(ChatItem.Error(EMPTY_ANSWER))
+                if (step == 0) emit(ChatItem.Error(words(EMPTY_ANSWER, Said(R.string.agent_empty_answer))))
                 return
             }
             // ⚠ Echoed back as the provider sent it, minus fields some providers refuse on input.
@@ -96,7 +119,10 @@ class Agent(private val model: ChatModel, private val tools: ToolBox, system: St
                 val call = calls.getJSONObject(i)
                 val name = call.getJSONObject("function").optString("name")
                 val args = asked[i]
-                val result = if (args == null) {
+                val refused = call.optString(QwenChat.REFUSED)
+                val result = if (refused.isNotEmpty()) {
+                    ToolResult(JSONObject().put("error", refused))
+                } else if (args == null) {
                     ToolResult(JSONObject().put("error", "the arguments were not JSON"))
                 } else if (cancelled()) {
                     ToolResult(JSONObject().put("error", "cancelled by the person"))
@@ -109,14 +135,14 @@ class Agent(private val model: ChatModel, private val tools: ToolBox, system: St
                 }
                 emit(ChatItem.Tool(name, args?.let { tools.summary(name, it) } ?: name, result.ok))
                 if (result.log.isNotEmpty()) emit(ChatItem.Log(result.log))
-                result.pictures.forEach { emit(ChatItem.Picture(it)) }
+                result.pictures.forEach { emit(ChatItem.Picture(it, result.clips[it], result.made[it]?.first, result.made[it]?.second)) }
                 history.put(
                     JSONObject().put("role", "tool").put("tool_call_id", call.optString("id"))
                         .put("content", result.json.toString()),
                 )
             }
         }
-        emit(ChatItem.Error("stopped after $MAX_STEPS steps. Say \"go on\" to let it continue"))
+        emit(ChatItem.Error(words("stopped after $MAX_STEPS steps. Say \"go on\" to let it continue", Said(R.string.agent_out_of_steps, MAX_STEPS))))
     }
 
     /**
