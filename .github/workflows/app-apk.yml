@@ -7,6 +7,7 @@
 #   以及 1.6.485 新增的 values-ru app_name 覆盖），否则相应界面会显示 Nightmare 或生硬的 "%1$d"。
 #   主补丁共 10 个文件，已在干净 main 上通过 git apply 往返校验。
 #   ⚠ 上游合并后若本工作流在"打上改动"一步变红：上游又改了补丁附近的代码，按同样流程重新生成补丁。
+# ⚠ 2027-01-02 维护：加了「Maven Central 镜像优先」一步 + gradle 重试——runner IP 被 Maven Central 429 限流时不再红。
 # ⚠ 必须在 GitHub 的 x86-64 runner 上编：aapt2 只有 x86-64 的 ELF，NDK 也没有 aarch64 Linux 宿主。
 name: app-apk
 on:
@@ -358,10 +359,45 @@ jobs:
       # ⚠⚠ 固定签名（Secret WENSIGN_KEYSTORE_B64）：在就用它签 —— 以后新包能直接覆盖安装；
       #   不在就退回 runner 的临时 debug 密钥（每次构建都不一样 —— 升级前必须先卸载，否则「签名不同」）。
       #   2026-12-25 的 1.6.485 装不上 1.6.484 就是这个原因：12-24 重写工作流时签名段被丢了。
+      # ⚠⚠ Maven Central 镜像优先（2027-01-02 维护）：runner 的出口 IP 被 repo.maven.apache.org 限流（429 请求过多），
+      #    1.6.501 的两次构建都卡在 robolectric 的 nativeruntime-dist-compat-1.0.16.jar。Gradle 遇到非 404 的错误不会
+      #    退到下一个仓库，所以用初始化脚本把 Google 的 Maven Central 镜像插到所有仓库列表的最前面（settings 层：
+      #    项目用 dependencyResolutionManagement + FAIL_ON_PROJECT_REPOS，不能加项目级仓库）。镜像里没有的工件返回
+      #    404，Gradle 照常去后面的 google()/mavenCentral() 找；对项目本身零改动。
+      - name: Maven Central 镜像（防 429 限流）
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/central-mirror.init.gradle" <<'EOF'
+          // ⭐ CI only: Google's Maven Central mirror first, so a 429 from repo.maven.apache.org cannot stop the build.
+          beforeSettings { settings ->
+              def mirror = 'https://maven-central.storage-download.googleapis.com/maven2'
+              settings.pluginManagement.repositories.maven { name = 'CentralMirrorPlugins'; url = mirror }
+              settings.dependencyResolutionManagement.repositories.maven { name = 'CentralMirror'; url = mirror }
+          }
+          allprojects {
+              buildscript { repositories { maven { name = 'CentralMirrorBuildscript'; url = 'https://maven-central.storage-download.googleapis.com/maven2' } } }
+          }
+          EOF
+          echo "已写入 $HOME/.gradle/init.d/central-mirror.init.gradle"
+          # 探测用真实工件路径（robolectric 那个 pom）：镜像根路径本来就是 404，不能拿来判断可达性
+          PROBE=https://maven-central.storage-download.googleapis.com/maven2/org/robolectric/nativeruntime-dist-compat/1.0.16/nativeruntime-dist-compat-1.0.16.pom
+          curl -s -o /dev/null -m 20 -w "镜像可达（robolectric 1.0.16 的 pom）：%{http_code}\n" "$PROBE" || echo "::warning::镜像探测失败，仍继续（还有 gradle 重试兜底）"
+
       - name: 单元测试与编译
         env:
           KEYSTORE_B64: ${{ secrets.WENSIGN_KEYSTORE_B64 }}
         run: |
+          # ⚠⚠ gradle 重试（2027-01-01 维护）：Maven Central 对 runner 的出口 IP 偶发 429「请求过多」——1.6.501 的第一次构建
+          #    在下 robolectric 的 nativeruntime-dist-compat-1.0.16.jar 时 3 分半就红了。依赖缓存留在作业里，重试只补没下到的；
+          #    最多 4 次，间隔 1 / 2 / 3 分钟。⚠ until 的条件里失败不触发 set -e；4 次都失败才 return 1 把步骤弄红。
+          gradle_retry() {
+            local n=1
+            until "$@"; do
+              if [ "$n" -ge 4 ]; then echo "::error::gradle 第 $n 次仍失败，放弃"; return 1; fi
+              echo "::warning::gradle 第 $n 次失败，$((n * 60)) 秒后重试（多半是仓库 429 限流）"
+              sleep $((n * 60)); n=$((n + 1))
+            done
+          }
           # 补丁改的就是 BatchParams 的上限逻辑，先跑它的单测再出包
           SIGN=""
           if [ -n "$KEYSTORE_B64" ]; then
@@ -372,8 +408,8 @@ jobs:
             echo "::warning::签名：runner 临时 debug 密钥 —— 与已装版本签名不同，需先卸载才能装"
           fi
           # ⚠ bash, not ./gradlew: gradlew is committed 100644 (no exec bit) -> exit code 126 (run #19)
-          bash ./gradlew :app:testDebugUnitTest --tests "com.abrah.nightmare.BatchParamsTest"
-          bash ./gradlew --no-daemon --stacktrace $SIGN assembleDebug
+          gradle_retry bash ./gradlew :app:testDebugUnitTest --tests "com.abrah.nightmare.BatchParamsTest"
+          gradle_retry bash ./gradlew --no-daemon --stacktrace $SIGN assembleDebug
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk 2>&1 | head -4
 
       - name: 验明正身
